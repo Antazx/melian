@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+bun=node_modules/@oven/bun-darwin-aarch64/bin/bun
+printf '%s  %s\n' e0c90ec15d33363e6b70713d56bc3b2c7585c17f40a0fe0f8fd9305901d4e233 "$bun" | shasum -a 256 -c - >/dev/null
+test "$("$bun" --version)" = 1.3.14
+exec "$bun" --no-install mission.ts "$@"
