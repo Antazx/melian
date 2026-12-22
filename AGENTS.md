@@ -159,6 +159,11 @@ Apply these rules even when no skill is invoked.
 
 ### Implementation and review
 
+Apply [Ponytail](.agents/skills/ponytail/SKILL.md) in `full` mode for
+implementation and code review across the application, loop and CI. Use
+`ultra` for architecture and scope reviews. Preserve all required checks,
+security controls, accessibility and acceptance criteria.
+
 Use the relevant project skill under `.agents/skills/` for each change.
 
 | Skill | When to use it |
