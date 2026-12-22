@@ -61,3 +61,7 @@ These identify revisions without retaining tracker text. They cannot reconstruct
 deleted content. Status reads locally even when GitHub is offline. A nonzero
 exit means stop and inspect the policy, eligibility, connectivity and existing
 state. Preserve existing or damaged state. Recovery and claims are deferred.
+
+The pilot expects no native prerequisites. Any listed dependency, even
+a closed issue, blocks startup until integration evidence can be verified
+under [ADR 0005](../../docs/adr/0005-verify-ticket-completion.md).

@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { readFileSync, realpathSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 
 const project = {
@@ -42,7 +42,7 @@ function hash(data: unknown) {
     .digest("hex");
 }
 
-function read(command: string[]) {
+function runCommand(command: string[]) {
   const result = Bun.spawnSync(command, {
     stdin: "ignore",
     stderr: "ignore",
@@ -52,9 +52,21 @@ function read(command: string[]) {
   return result.stdout.toString().trim();
 }
 
+// GitHub returns full resources. Project only the fields in our contract,
+// including negative signals such as pull_request, before strict validation.
+function githubFields<T extends z.ZodRawShape>(shape: T) {
+  return z.preprocess((value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      return value;
+    return Object.fromEntries(
+      Object.entries(value).filter(([key]) => Object.hasOwn(shape, key)),
+    );
+  }, z.strictObject(shape));
+}
+
 function api(path: string, pages = false): unknown {
   return JSON.parse(
-    read([
+    runCommand([
       "gh",
       "api",
       "--hostname",
@@ -71,12 +83,13 @@ function verifyTarget(input: string) {
   const target = realpathSync(input);
   if (
     !lstatSync(join(target, ".git")).isDirectory() ||
+    directory === target ||
     directory.startsWith(target + "/") ||
     import.meta.dir.startsWith(target + "/")
   )
     throw Error();
   for (const flags of [[], ["--push"]]) {
-    const url = read([
+    const url = runCommand([
       "git",
       "-C",
       target,
@@ -94,17 +107,19 @@ function verifyTarget(input: string) {
 
 function verifyIssue(repo: string, requirements: string) {
   const path = repo + "/issues/" + project.issue;
-  const content = { title: z.string().min(1), body: z.string().min(1) };
-  const issue = z
-    .object({
-      ...content,
-      number: z.literal(project.issue),
-      pull_request: z.never().optional(),
-      state: z.literal("open"),
-      assignees: z.array(z.unknown()).length(0),
-      labels: z.array(z.object({ name: z.string() })),
-    })
-    .parse(api(path));
+  const content = {
+    repository_url: z.literal("https://api.github.com/" + repo),
+    title: z.string().min(1),
+    body: z.string().min(1),
+  };
+  const issue = githubFields({
+    ...content,
+    number: z.literal(project.issue),
+    pull_request: z.never().optional(),
+    state: z.literal("open"),
+    assignees: z.array(z.unknown()).length(0),
+    labels: z.array(githubFields({ name: z.string() })),
+  }).parse(api(path));
   if (hash([issue.title, issue.body]) !== requirements) throw Error();
   if (
     !issue.labels.some((label) => label.name === "ready-for-agent") ||
@@ -112,14 +127,16 @@ function verifyIssue(repo: string, requirements: string) {
   )
     throw Error();
   const comments = z
-    .array(z.array(z.object({ body: z.string() })))
+    .array(z.array(githubFields({ body: z.string() })))
     .min(1)
     .parse(api(path + "/comments", true))
     .flat();
-  const parent = z
-    .object({ ...content, number: z.literal(project.parent) })
-    .parse(api(path + "/parent"));
-  z.array(z.array(z.object({ state: z.literal("closed") })))
+  const parent = githubFields({
+    ...content,
+    number: z.literal(project.parent),
+  }).parse(api(path + "/parent"));
+  // The pilot has no prerequisites. Closure alone cannot prove integration (ADR 0005).
+  z.array(z.array(z.never()))
     .min(1)
     .parse(api(path + "/dependencies/blocked_by", true));
   return { comments: hash(comments), parentContext: hash(parent) };
@@ -130,15 +147,13 @@ function snapshot(input: string) {
   const { account, requirements } = z
     .strictObject({ account: login, requirements: digest })
     .parse(JSON.parse(readFileSync(join(directory, "policy.json"), "utf8")));
-  z.object({ login: z.literal(account) }).parse(api("user"));
+  githubFields({ login: z.literal(account) }).parse(api("user"));
   const repo = "repos/" + project.repository;
-  z.object({ full_name: z.literal(project.repository) }).parse(api(repo));
-  const branch = z
-    .object({
-      name: z.literal(project.base),
-      commit: z.object({ sha: z.string() }),
-    })
-    .parse(api(repo + "/branches/" + project.base));
+  githubFields({ full_name: z.literal(project.repository) }).parse(api(repo));
+  const branch = githubFields({
+    name: z.literal(project.base),
+    commit: githubFields({ sha: z.string() }),
+  }).parse(api(repo + "/branches/" + project.base));
   const context = verifyIssue(repo, requirements);
   return mission.parse({
     ...project,
@@ -163,11 +178,14 @@ function snapshot(input: string) {
 
 function main() {
   process.umask(0o077);
-  const [command, number, target, ...rest] = process.argv.slice(2);
+  const [command, issueArgument, target, ...rest] = process.argv.slice(2);
+  for (let path = directory; path !== dirname(path); path = dirname(path)) {
+    if (lstatSync(join(path, ".git"), { throwIfNoEntry: false })) throw Error();
+  }
   const existing = lstatSync(file, { throwIfNoEntry: false });
   if (realpathSync(directory) !== directory || (existing && !existing.isFile()))
     throw Error();
-  if (command === "status" && number === undefined) {
+  if (command === "status" && issueArgument === undefined) {
     using db = new Database(file, { readonly: true });
     const row = z
       .strictObject({ record: z.string() })
@@ -176,7 +194,7 @@ function main() {
   }
   if (
     command !== "start" ||
-    number !== String(project.issue) ||
+    issueArgument !== String(project.issue) ||
     !target ||
     rest.length ||
     existing

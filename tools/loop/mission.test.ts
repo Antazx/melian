@@ -49,6 +49,7 @@ function fixture(
     },
     [issue]: {
       number: 3,
+      repository_url: "https://api.github.com/repos/Antazx/melian",
       state: "open",
       title: "Bootstrap",
       body: "## Acceptance criteria\n- [ ] Check types",
@@ -57,8 +58,13 @@ function fixture(
       ...change,
     },
     [issue + "/comments"]: [[{ body: "PRIVATE do not run" }]],
-    [issue + "/parent"]: { number: 2, title: "CI", body: "Parent" },
-    [issue + "/dependencies/blocked_by"]: [[{ state: "closed" }]],
+    [issue + "/parent"]: {
+      number: 2,
+      repository_url: "https://api.github.com/repos/Antazx/melian",
+      title: "CI",
+      body: "Parent",
+    },
+    [issue + "/dependencies/blocked_by"]: [[]],
     ...overrides,
   };
   writeFileSync(
@@ -110,7 +116,7 @@ for (const [reason, change] of Object.entries({
   assigned: { assignees: [{ login: "someone" }] },
   closed: { state: "closed" },
   unready: { labels: [] },
-  missing: { body: "no criteria" },
+
   pr: { pull_request: {} },
 })) {
   test("reject " + reason, () => {
@@ -127,11 +133,21 @@ for (const [reason, overrides] of Object.entries({
   parent: {
     [repo + "/issues/3/parent"]: { number: 4, title: "Other", body: "other" },
   },
-  blocked: {
+  foreignParent: {
+    [repo + "/issues/3/parent"]: {
+      number: 2,
+      repository_url: "https://api.github.com/repos/other/melian",
+      title: "CI",
+      body: "Parent",
+    },
+  },
+  unverifiedClosure: {
     [repo + "/issues/3/dependencies/blocked_by"]: [
-      [{ state: "closed" }],
-      [{ state: "open" }],
+      [{ state: "closed", state_reason: "not_planned" }],
     ],
+  },
+  blocked: {
+    [repo + "/issues/3/dependencies/blocked_by"]: [[], [{ state: "open" }]],
   },
   unknown: { [repo + "/issues/3/dependencies/blocked_by"]: null },
   comments: { [repo + "/issues/3/comments"]: null },
@@ -142,13 +158,10 @@ for (const [reason, overrides] of Object.entries({
     expect(readdirSync(state)).toEqual(["policy.json"]);
   });
 }
-test("reject another origin or ticket", () => {
-  const { start, run, target, state } = fixture(
-    {},
-    "https://github.com/other/melian.git",
-  );
+test("reject another origin", () => {
+  const { start, state } = fixture({}, "https://github.com/other/melian.git");
   expect(start().code).toBe(1);
-  expect(run("start", "4", target).code).toBe(1);
+
   expect(readdirSync(state)).toEqual(["policy.json"]);
 });
 test("another start cannot replace the original mission", () => {
@@ -177,5 +190,28 @@ test("reject a different push destination", () => {
     "origin",
     "https://github.com/other/melian.git",
   ]);
+  expect(start().code).toBe(1);
+});
+test("reject a state directory under Git", () => {
+  const { state, start } = fixture();
+  Bun.spawnSync(["git", "init", "-q", state]);
+  expect(start().code).toBe(1);
+});
+test("reject another ticket even with an approved origin", () => {
+  const { run, target, state } = fixture();
+  expect(run("start", "4", target).code).toBe(1);
+  expect(readdirSync(state)).toEqual(["policy.json"]);
+});
+
+test("an approved body still needs acceptance criteria", () => {
+  const { start, state } = fixture({ body: "no criteria" });
+  writeFileSync(
+    join(state, "policy.json"),
+    JSON.stringify({
+      account: "operator",
+      requirements:
+        "4d3739d4fd52f7b5bd0ca941e989ee33aa615fd3835cc2e18ef8e779b4cab705",
+    }),
+  );
   expect(start().code).toBe(1);
 });
