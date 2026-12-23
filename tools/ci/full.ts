@@ -119,6 +119,7 @@ function main(home: string) {
   const plan = Bun.SHA256.hash(content, "hex");
   writeFileSync(file, content, { flag: "wx" });
   console.log("Evidence: " + dir);
+  let pendingFormat: ReturnType<typeof formatCache>;
   const jobs = [];
   for (const {
     job,
@@ -136,7 +137,11 @@ function main(home: string) {
     const verdict: Verdict = entry?.hit
       ? { outcome: "cached", reason: "cache-hit", counts: null }
       : execute(job, files, file, join(dir, job + ".xml"), home);
-    if (verdict.outcome === "passed") entry?.save();
+    if (entry && cache && verdict.outcome === "passed") {
+      if (formatCache(cache, expected.candidate.files)?.key !== entry.key)
+        throw Error();
+      pendingFormat = entry;
+    }
     const record = evidence.parse({
       version: 1,
       candidate: expected.candidate,
@@ -194,6 +199,13 @@ function main(home: string) {
     },
   );
   if (!gate.success && !process.exitCode) process.exitCode = 2;
+  if (
+    gate.success &&
+    cache &&
+    pendingFormat &&
+    formatCache(cache, expected.candidate.files)?.key === pendingFormat.key
+  )
+    pendingFormat.save();
 }
 try {
   const home = mkdtempSync(join(tmpdir(), "melian-full-home-"));

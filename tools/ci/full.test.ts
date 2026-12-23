@@ -406,6 +406,10 @@ test("format cache reuses only identical successful static work and always execu
       recursive: true,
     });
   }
+  writeFileSync(
+    file(".gitignore"),
+    "node_modules/\ntmp/\ntools/loop/ignored.ts\n",
+  );
   const cold = check();
   expect(cold.report("loop-format").outcome).toBe("passed");
   expect(cold.result.exitCode).toBe(0);
@@ -432,6 +436,18 @@ test("format cache reuses only identical successful static work and always execu
     outcome: "passed",
     counts: { passed: rootTests.length },
   });
+  writeFileSync(file("tools/loop/ignored.ts"), "const x=1;");
+  expect(check().report("loop-format").outcome).toBe("failed");
+  rmSync(file("tools/loop/ignored.ts"));
+  const source = file("tools/loop/authority.ts");
+  const validSource = readFileSync(source, "utf8");
+  writeFileSync(source, "const x=1;");
+  expect(check().report("loop-format").outcome).toBe("failed");
+  writeFileSync(source, validSource);
+  expect(check().report("loop-format").outcome).toBe("cached");
+  writeFileSync(file("tools/loop/.prettierrc"), '{"singleQuote":true}');
+  expect(check().report("loop-format").outcome).toBe("failed");
+  rmSync(file("tools/loop/.prettierrc"));
   const [entry] = readdirSync(cache);
   if (!entry) throw Error("missing cache");
   const path = join(cache, entry);
@@ -448,7 +464,19 @@ test("format cache reuses only identical successful static work and always execu
   writeFileSync(path, "corrupt");
   expect(gate("--local-cache", cache)).toBe(4);
   expect(check().report("loop-format").outcome).toBe("passed");
-  writeFileSync(file("tools/loop/authority.ts"), "const x=1;");
+  // A concurrent edit can make the formatter see different bytes from the lookup.
+  const cli = file("tools/loop/node_modules/prettier/bin/prettier.cjs");
+  writeFileSync(
+    cli,
+    `const fs=require("node:fs");
+    if (fs.existsSync("../../tmp/edit")) fs.writeFileSync("authority.ts","const x = 1;\\n");
+    if (fs.readFileSync("authority.ts","utf8")==="const x=1;") process.exit(1);`,
+  );
+  writeFileSync(source, "const x=1;");
+  writeFileSync(file("tmp/edit"), "change");
+  expect(check().result.exitCode).toBe(2);
+  rmSync(file("tmp/edit"));
+  writeFileSync(source, "const x=1;");
   expect(check().report("loop-format").outcome).toBe("failed");
 }, 20_000);
 test("ci:gate reconciles the runner receipt without trusting the report directory", () => {

@@ -8,7 +8,7 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
-import { join, sep, isAbsolute } from "node:path";
+import { dirname, join, sep, isAbsolute } from "node:path";
 import { fullCommands } from "./commands";
 
 export function cacheDirectory(args: string[]): string | undefined {
@@ -36,16 +36,43 @@ export function cacheDirectory(args: string[]): string | undefined {
   return dir;
 }
 
-export function formatCache(dir: string, files: string) {
+type Entry = { key: string; hit: boolean; save: () => void };
+
+// A config can load plugins or read external files. Run Prettier normally in that case.
+function hasConfiguration(loop: string) {
+  const root = realpathSync(".");
+  for (let dir = realpathSync(loop); ; dir = dirname(dir)) {
+    for (const name of readdirSync(dir)) {
+      if (
+        /^(?:\.prettierrc|prettier\.config\.|\.editorconfig$|package\.ya?ml$|bunfig\.toml$)/i.test(
+          name,
+        )
+      )
+        return true;
+      if (name.toLowerCase() !== "package.json") continue;
+      if (dir !== root && !dir.startsWith(root + sep)) return true;
+      const config: unknown = JSON.parse(readFileSync(join(dir, name), "utf8"));
+      if (!config || typeof config !== "object" || "prettier" in config)
+        return true;
+    }
+    if (dir === dirname(dir)) return false;
+  }
+}
+
+export function formatCache(
+  dir: string,
+  candidateFilesDigest: string,
+): Entry | undefined {
   try {
     const loop = "tools/loop";
+    if (hasConfiguration(loop)) return;
     const command = fullCommands.find(([id]) => id === "loop-format");
     const hash = createHash("sha256");
     hash.update(
       JSON.stringify([
         1,
         realpathSync("."),
-        files,
+        candidateFilesDigest,
         command,
         process.platform,
         process.arch,
@@ -78,6 +105,10 @@ export function formatCache(dir: string, files: string) {
       if (name.endsWith(".ts")) include(join(loop, name));
     for (const name of ["tsconfig.json", "package.json", "package-lock.json"])
       include(join(loop, name));
+    for (const name of [".prettierignore", ".gitignore"]) {
+      const path = join(loop, name);
+      if (lstatSync(path, { throwIfNoEntry: false })) include(path);
+    }
     const key = hash.digest("hex");
     const path = join(dir, key);
     const content =
@@ -89,7 +120,7 @@ export function formatCache(dir: string, files: string) {
       }) + "\n";
     const stat = lstatSync(path, { throwIfNoEntry: false });
     const hit =
-      stat?.isFile() &&
+      !!stat?.isFile() &&
       stat.uid === process.getuid?.() &&
       (stat.mode & 0o077) === 0 &&
       stat.nlink === 1 &&

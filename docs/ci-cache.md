@@ -25,8 +25,10 @@ job executes normally. CI and GitHub Actions ignore local reuse requests.
 - The static key includes the physical checkout, candidate file digest
   (including both lockfiles and CI configuration), the loop TypeScript
   inputs even when ignored, tsconfig, Bun and Prettier bytes, file modes,
-  command, fixed environment, OS and architecture. The isolated formatter
-  has no ambient configuration, editorconfig or ignore file. A changed
+  command, fixed environment, OS and architecture. A detected Prettier or EditorConfig
+  configuration disables reuse so the original command still applies it.
+  The key includes the loop ignore files. The runner rechecks the key after
+  formatting and saves only after the gate accepts the unchanged candidate. A changed
   input requires a new successful check.
 - Only a successful format check can populate this cache. Entries contain
   a version, job, key and outcome. They contain no source, environment
