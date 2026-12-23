@@ -249,7 +249,7 @@ acknowledgement against the remaining budget, including downtime.
 ./loop resume MISSION_UUID /absolute/path/to/clone --reviewed-edits
 ```
 
-For worker-reported provider and connectivity waits, `retryAt` is the
+For tracker transport failures and worker-reported transient waits, `retryAt` is the
 earliest dispatch time in Unix milliseconds. Consecutive waits use 30, 120,
 300, 900 and then 1800 seconds, extended by a longer `retryAfterSeconds`.
 There is no scheduled retry. Denials and ambiguous exits need inspection.
@@ -268,7 +268,7 @@ outside Git, synced folders and worker access.
 
 This continues existing work without gh. It can stage a local proposal.
 The mission retains `connectivity` and the local outcome in `prior`.
-Reconnect and resume to verify ownership and the exact candidate before
+After the tracker delay expires, reconnect and resume to verify ownership and the exact candidate before
 continuing. Offline mode grants no assignment or commit permission.
 
 ### Damaged state

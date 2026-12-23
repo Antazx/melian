@@ -1,9 +1,16 @@
 import type { Database } from "bun:sqlite";
-import { destination, git, writeGit, verifyTree } from "./worktree";
+import {
+  GitUnavailable,
+  destination,
+  git,
+  writeGit,
+  verifyTree,
+} from "./worktree";
 import {
   guard,
   held,
   workerLock,
+  backoff,
   suspended,
   rejectIncident,
   Denied,
@@ -411,20 +418,30 @@ function observeCommit(
   });
 }
 
+function executionContext(db: Database, target: string, id: string) {
+  const saved = progress(db);
+  const previous = saved?.prior
+    ? { ...saved, reason: saved.prior, prior: undefined }
+    : saved;
+  const { path, branch } = destination(id);
+  const verify = (head: string) =>
+    verifyTree(target, path, "refs/heads/" + branch, head);
+  return { saved, previous, path, verify };
+}
+
 export function reconcileExecution(
   db: Database,
   target: string,
   record: Assignment,
   files: string[],
   reviewed: boolean,
-): void {
-  const saved = progress(db);
-  const current = saved?.prior
-    ? { ...saved, reason: saved.prior, prior: undefined }
-    : saved;
-  const { path, branch } = destination(record.id);
-  const verify = (head: string) =>
-    verifyTree(target, path, "refs/heads/" + branch, head);
+): boolean {
+  const {
+    saved,
+    previous: current,
+    path,
+    verify,
+  } = executionContext(db, target, record.id);
   if (current?.reason === "running") {
     if (
       !reviewed ||
@@ -446,12 +463,12 @@ export function reconcileExecution(
       next: "supervised-implementation",
       resume: "verify",
     });
-    return;
+    return true;
   }
   if (reviewed) throw Error();
   if (current?.reason === "committing") {
     observeCommit(db, path, current, verify);
-    return;
+    return true;
   }
   if (current?.next === "operator-review") throw Error();
   const candidate = current?.candidate ?? record.revision;
@@ -467,6 +484,7 @@ export function reconcileExecution(
         throw Error();
     } else if (pending(path, files).edits !== current?.edits) throw Error();
   } catch (error) {
+    if (error instanceof GitUnavailable || error instanceof Denied) throw error;
     save(db, {
       candidate,
       attempts: current?.attempts ?? 0,
@@ -476,9 +494,10 @@ export function reconcileExecution(
       reason: "manual-changes",
       next: "operator-review",
     });
-    throw error;
+    return false;
   }
   if (current && saved?.prior) save(db, current);
+  return true;
 }
 
 function fingerprint(text: string) {
@@ -526,19 +545,19 @@ export function execute(
   checkScope: () => Scope,
   permit: (evidence: string) => void,
   offline: boolean,
+  files: string[],
 ): Checkpoint {
-  const saved = progress(db);
-  const previous = saved?.prior
-    ? { ...saved, reason: saved.prior, prior: undefined }
-    : saved;
-  const { path, branch } = destination(record.id);
-  const verify = (head: string) =>
-    verifyTree(target, path, "refs/heads/" + branch, head);
+  const { previous, path, verify } = executionContext(db, target, record.id);
   const diagnose = command === "diagnose";
 
   if (previous?.retryAt && Date.now() < previous.retryAt) throw Error();
   const returnedFinding =
     command === "commit" ? undefined : authorize(args, previous, diagnose);
+  if (command !== "commit" && previous?.reason === "handoff") {
+    verify(previous.candidate);
+    if (pending(path, files).edits !== previous.edits)
+      rejectIncident("tampering");
+  }
   let scope: Scope;
   try {
     scope = checkScope();
@@ -650,7 +669,10 @@ export function execute(
       return save(db, { ...current, reason: "budget" });
     verify(candidate);
     const observed = pending(path, policy.files);
-    if (!diagnose && (held(db) || suspended()?.incident === "emergency-stop"))
+    if (diagnose && observed.edits !== previous?.edits) throw Error();
+    if (held(db) || suspended()?.incident === "emergency-stop") {
+      if (diagnose && previous)
+        return save(db, { ...previous, elapsedMs: current.elapsedMs });
       return save(db, {
         ...current,
         reason: "handoff",
@@ -658,8 +680,8 @@ export function execute(
         resume: "verify",
         edits: observed.edits,
       });
-    if ((diagnose && observed.edits !== previous?.edits) || !result)
-      throw Error();
+    }
+    if (!result) throw Error();
     let disconnected = offline;
     try {
       checkScope();
@@ -745,8 +767,10 @@ function resolveReport(
     case "wait": {
       const transient =
         result.reason === "provider" || result.reason === "connectivity";
-      const backoff = transient ? ([30, 120, 300, 900][run.waits] ?? 1800) : 0;
-      const delay = Math.max(result.retryAfterSeconds ?? 0, backoff);
+      const delay = Math.max(
+        result.retryAfterSeconds ?? 0,
+        transient ? backoff(run.waits) : 0,
+      );
       return save(db, {
         ...current,
         edits,

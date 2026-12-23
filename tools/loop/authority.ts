@@ -60,8 +60,47 @@ export function suspended(): Suspension | undefined {
 }
 
 export function initializeControl(): void {
-  control().close();
+  using db = control();
+  db.run(
+    "CREATE TABLE IF NOT EXISTS tracker_wait(id INTEGER PRIMARY KEY, attempts INTEGER NOT NULL, retryAt INTEGER NOT NULL)",
+  );
   guard();
+}
+
+export function backoff(waits: number): number {
+  return [30, 120, 300, 900][waits] ?? 1800;
+}
+
+type TrackerWait = { attempts: number; retryAt: number };
+export function trackerWait(): TrackerWait | undefined {
+  if (!lstatSync(file, { throwIfNoEntry: false })) return;
+  using db = new Database(file, { readonly: true });
+  if (
+    !db.query("SELECT name FROM sqlite_master WHERE name='tracker_wait'").get()
+  )
+    return;
+  const row = db
+    .query("SELECT attempts,retryAt FROM tracker_wait WHERE id=1")
+    .get();
+  if (!row) return;
+  return z
+    .strictObject({ attempts: z.int().positive(), retryAt: z.int().positive() })
+    .parse(row);
+}
+
+export function recordTransportFailure(): void {
+  const count = trackerWait()?.attempts ?? 0;
+  using db = control();
+  db.run("INSERT OR REPLACE INTO tracker_wait VALUES (1,?,?)", [
+    count + 1,
+    Date.now() + 1000 * backoff(count),
+  ]);
+}
+
+export function clearTrackerWait(): void {
+  if (!trackerWait()) return;
+  using db = control();
+  db.run("DELETE FROM tracker_wait");
 }
 
 export function workerLock(): Database {
@@ -81,7 +120,9 @@ const hold = z.enum([
   "recovered",
   "unverified",
 ]);
-export function held(db: Database) {
+export function held(
+  db: Database,
+): Exclude<z.infer<typeof hold>, "resumed"> | undefined {
   if (
     !db
       .query(
@@ -181,6 +222,7 @@ const entry = z.strictObject({
     "pause",
     "stop",
     "resume",
+    "recover",
   ]),
   policy: digest,
   revision: sha,
@@ -208,6 +250,8 @@ const entry = z.strictObject({
     "stopped",
     "paused",
     "resumed",
+    "recovered",
+    "unverified",
     "reactivated",
     "unconfirmed",
     "provider",

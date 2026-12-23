@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { test, expect } from "bun:test";
 import { pilot } from "./fixture";
 import { join } from "node:path";
@@ -64,8 +65,30 @@ function supervised(script: string) {
   };
 }
 
+// Move only the disposable CLI process's clock. Production has no clock override.
+function runAt(
+  p: ReturnType<typeof supervised>,
+  now: number,
+  ...args: string[]
+) {
+  const clock = join(p.home, "clock.ts");
+  writeFileSync(clock, "Date.now=()=>" + now);
+  return Bun.spawnSync(
+    [
+      process.execPath,
+      "--no-install",
+      "--preload",
+      clock,
+      "mission.ts",
+      ...args,
+    ],
+    { env: p.env },
+  );
+}
+
+const report = `echo '{"kind":"ready","checks":{"regression":"red-green","negative":"passed","types":"passed","suite":"passed","diff":"reviewed"},"acceptance":["passed"],"gaps":[]}'`;
 const proposed = `echo pending > value.ts
-echo '{"kind":"ready","checks":{"regression":"red-green","negative":"passed","types":"passed","suite":"passed","diff":"reviewed"},"acceptance":["passed"],"gaps":[]}'`;
+${report}`;
 
 test("resuming with manual changes invalidates a proposal and preserves both versions", () => {
   const p = supervised(proposed);
@@ -126,14 +149,25 @@ test("provider retry-after survives pause and restart without spending a functio
   expect(p.run("stop", p.id).code).toBe(0);
   expect(p.restart().code).toBe(0);
   expect(p.invoke().code).toBe(1);
+  const retry = z.number().parse(p.status().retryAt);
+  expect(runAt(p, retry - 1, ...p.args).exitCode).toBe(1);
   expect(readFileSync(join(p.tree, "../worker/count"), "utf8")).toBe(
     "invoked\n",
+  );
+  expect(runAt(p, retry, ...p.args).exitCode).toBe(1);
+  expect(p.status().retryAt).toBe(retry + 120000);
+  expect(readFileSync(join(p.tree, "../worker/count"), "utf8")).toBe(
+    "invoked\ninvoked\n",
   );
 }, 15000);
 
 test("offline continuation uses the approved local input only after work began and cannot commit", () => {
   const p = supervised(`if test -f value.ts; then
     echo continued >> value.ts
+    if test -f "$HOME/ready"; then
+      ${report}
+      exit 0
+    fi
   else
     echo partial > value.ts
   fi
@@ -153,6 +187,9 @@ test("offline continuation uses the approved local input only after work began a
   expect(p.invoke().code).toBe(1);
   const calls = () => readFileSync(join(p.home, "calls"), "utf8");
   const before = calls();
+  const deadline = z.number().parse(p.status().retryAt);
+  expect(p.restart().code).toBe(1);
+  expect(p.invoke().code).toBe(1);
   expect(offline().code).toBe(0);
   expect(p.status()).toMatchObject({
     reason: "connectivity",
@@ -160,15 +197,23 @@ test("offline continuation uses the approved local input only after work began a
     attempts: 0,
   });
   expect(calls()).toBe(before);
+  const approved = readFileSync(context);
   writeFileSync(context, '{"title":"Changed","body":"Other"}');
   expect(offline().code).toBe(1);
   expect(readFileSync(join(p.tree, "value.ts"), "utf8")).toBe(
     "partial\ncontinued\n",
   );
   expect(p.posts()).toBe(1);
+  writeFileSync(context, approved);
+  writeFileSync(join(p.tree, "../worker/ready"), "");
+  expect(offline().code).toBe(0);
+  const tree = z.string().parse(p.status().tree);
+  expect(p.run("commit", p.id, p.target, tree).code).toBe(1);
+  expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.sha);
+  expect(calls()).toBe(before);
   unlinkSync(join(p.home, "offline"));
-  expect(p.restart().code).toBe(0);
-  expect(p.status().reason).toBe("handoff");
+  expect(runAt(p, deadline, "resume", p.id, p.target).exitCode).toBe(0);
+  expect(p.status().reason).toBe("proposed");
 }, 20000);
 
 test("recover a damaged SQLite file without replaying the assignment or trusting old evidence", () => {
@@ -197,6 +242,9 @@ test("recover a damaged SQLite file without replaying the assignment or trusting
     reason: "recovered",
     next: "manual-resume",
   });
+  expect(JSON.parse(p.run("audit").out)).toContainEqual(
+    expect.objectContaining({ operation: "recover", outcome: "recovered" }),
+  );
   expect(p.claim().code).toBe(1);
   expect(p.restart().code).toBe(0);
   expect(p.status()).toMatchObject({
@@ -285,6 +333,77 @@ test("resume verifies an interrupted commit exactly once and refuses ownership d
   );
   expect(p.restart().code).toBe(1);
   expect(p.status().reason).toBe("stopped");
+  expect(JSON.parse(p.run("audit").out)).toContainEqual(
+    expect.objectContaining({ operation: "resume", decision: "deny" }),
+  );
   expect(p.status()).not.toHaveProperty("evidence");
   expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(head);
 }, 16000);
+
+test("a busy database is never replaced as damaged", () => {
+  const p = pilot();
+  const state = join(
+    p.home,
+    "Library/Application Support/melian-loop/Antazx/melian",
+  );
+  using writer = new Database(join(state, "mission.sqlite"), {
+    readwrite: true,
+  });
+  writer.run("BEGIN EXCLUSIVE");
+  expect(p.run("recover", p.id).code).toBe(1);
+  writer.run("ROLLBACK");
+  expect(
+    readdirSync(state).some((name) => name.includes(".damaged-")),
+  ).toBeFalse();
+  expect(p.claim().code).toBe(0);
+}, 10000);
+
+test("pausing independent diagnosis retains the third failure and the read-only next step", async () => {
+  const p =
+    supervised(`if grep -q 'Independent read-only diagnosis only' "$HOME/request"; then
+    touch "$HOME/entered"
+    exec sleep 12
+  fi
+  echo '{"kind":"failed","check":"types","caseId":"example"}'`);
+  for (let i = 0; i < 3; i++) expect(p.invoke().code).toBe(1);
+  const marker = join(p.tree, "../worker/entered");
+  const proc = Bun.spawn(["./loop", ...p.args, "diagnose"], {
+    env: p.env,
+    stderr: "ignore",
+  });
+  try {
+    for (let i = 0; i < 200 && !existsSync(marker); i++) await Bun.sleep(20);
+    expect(existsSync(marker)).toBeTrue();
+    expect(p.run("pause", p.id).code).toBe(0);
+    expect(await proc.exited).toBe(1);
+    expect(p.restart().code).toBe(0);
+    expect(p.status()).toMatchObject({
+      attempts: 3,
+      next: "independent-diagnosis",
+    });
+    expect(p.invoke().code).toBe(1);
+  } finally {
+    if (proc.exitCode === null) proc.kill();
+  }
+}, 20000);
+
+test("temporary Git inspection failure keeps the paused proposal for reconciliation", () => {
+  const p = supervised(proposed);
+  expect(p.invoke().code).toBe(0);
+  const tree = p.status().tree;
+  expect(p.run("pause", p.id).code).toBe(0);
+  const git = join(p.home, "git");
+  const script = readFileSync(git, "utf8");
+  writeFileSync(
+    git,
+    script.replace(
+      'case " $* " in',
+      'case " $* " in\n*" worktree list "*) exit 1;;',
+    ),
+  );
+  expect(p.restart().code).toBe(1);
+  expect(p.status().reason).toBe("paused");
+  writeFileSync(git, script);
+  expect(p.restart().code).toBe(0);
+  expect(p.status()).toMatchObject({ reason: "proposed", tree });
+}, 15000);

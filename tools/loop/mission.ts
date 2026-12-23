@@ -16,6 +16,7 @@ import {
 } from "./implementation";
 import {
   protect,
+  damaged,
   backup,
   readBackup,
   restore,
@@ -30,6 +31,9 @@ import {
   missionFile as file,
   project,
   initializeControl,
+  trackerWait,
+  recordTransportFailure,
+  clearTrackerWait,
   guard,
   suspend,
   suspended,
@@ -82,6 +86,8 @@ function githubFields<T extends z.ZodRawShape>(shape: T) {
 
 function api(path: string, pages = false): unknown {
   guard(true);
+  const retry = trackerWait();
+  if (retry && Date.now() < retry.retryAt) throw new TrackerUnavailable();
   const response = Bun.spawnSync(
     [
       "gh",
@@ -98,11 +104,14 @@ function api(path: string, pages = false): unknown {
   if (response.exitCode !== 0) {
     // Retry only recognizable transport failures. Denials and ambiguous errors stop.
     if (
+      response.exitedDueToTimeout ||
       /dial tcp: .*no such host|network is unreachable|connection timed out|i\/o timeout/i.test(
         response.stderr.toString(),
       )
-    )
+    ) {
+      if (lstatSync(file, { throwIfNoEntry: false })) recordTransportFailure();
       throw new TrackerUnavailable();
+    }
     throw Error();
   }
   return JSON.parse(response.stdout.toString());
@@ -273,6 +282,7 @@ function snapshot(
     next: "supervised-claim",
     permissions: "read-only",
   });
+  clearTrackerWait();
   return { record, issue, implementation };
 }
 
@@ -573,6 +583,7 @@ function runOperation(db: Database, args: string[]) {
       check,
       permit,
       offline,
+      grant.implementation?.files ?? [],
     );
     guard();
     const outcome = result.reason;
@@ -615,7 +626,18 @@ function inspect(db: Database) {
     ...(phase === "prepared" ? progress(db) : undefined),
   };
   const reason = held(db);
-  if (!reason || current.reason === "manual-changes") return current;
+  if (current.reason === "manual-changes") return current;
+  if (!reason) {
+    const waiting = trackerWait();
+    if (waiting && Date.now() < waiting.retryAt)
+      return {
+        ...current,
+        reason: "connectivity",
+        retryAt: Math.max(waiting.retryAt, current.retryAt ?? 0),
+        next: "wait-for-connectivity",
+      };
+    return current;
+  }
   if (reason === "recovered" || reason === "unverified")
     return {
       ...status(record, phase),
@@ -638,64 +660,85 @@ function controlMission(
   reviewed = false,
 ) {
   const { record, phase } = load(db);
-  if (record.id !== id) throw Error();
-  const prior = held(db);
-  if (prior === "unverified" || (prior === "recovered" && command !== "resume"))
-    throw Error();
-  let confirmed: Phase | undefined;
-  if (command === "resume") {
-    guard(true);
-    if (phase === "denied" || phase === "contested") throw Error();
-    if (!target || process.env["MELIAN_LOOP_READ_ONLY"] !== undefined)
+  try {
+    if (record.id !== id) throw Error();
+    const prior = held(db);
+    let reconcile: (() => boolean) | undefined;
+    if (
+      prior === "unverified" ||
+      (prior === "recovered" && command !== "resume")
+    )
       throw Error();
-    verifyGrants(record);
-    const root = verifyTarget(target);
-    if (hash(root) !== record.target) throw Error();
-    const observed = snapshot(
-      root,
-      phase === "eligible" ? undefined : record.account,
-      id,
-    );
-    if (hash(observed.record) !== hash(record)) throw Error();
-    if (phase === "prepared") {
-      reconcileExecution(
-        db,
+    let confirmed: Phase | undefined;
+    if (command === "resume") {
+      guard(true);
+      if (phase === "denied" || phase === "contested") throw Error();
+      if (!target || process.env["MELIAN_LOOP_READ_ONLY"] !== undefined)
+        throw Error();
+      verifyGrants(record);
+      const root = verifyTarget(target);
+      if (hash(root) !== record.target) throw Error();
+      const observed = snapshot(
         root,
-        record,
-        observed.implementation?.files ?? [],
-        reviewed,
+        phase === "eligible" ? undefined : record.account,
+        id,
       );
-    } else {
-      if (reviewed) throw Error();
-      const { path, branch } = destination(id);
-      const ref = "refs/heads/" + branch;
-      const exists = lstatSync(path, { throwIfNoEntry: false });
-      if (phase === "verifying" || (phase === "creating" && exists)) {
-        verifyTree(root, path, ref, record.revision);
-        confirmed = "prepared";
+      if (hash(observed.record) !== hash(record)) throw Error();
+      if (phase === "prepared") {
+        reconcile = () =>
+          reconcileExecution(
+            db,
+            root,
+            record,
+            observed.implementation?.files ?? [],
+            reviewed,
+          );
       } else {
-        if (exists || git(root, "for-each-ref", "--format=%(refname)", ref))
-          throw Error();
-        if (phase === "claiming") confirmed = "claimed";
+        if (reviewed) throw Error();
+        const { path, branch } = destination(id);
+        const ref = "refs/heads/" + branch;
+        const exists = lstatSync(path, { throwIfNoEntry: false });
+        if (phase === "verifying" || (phase === "creating" && exists)) {
+          verifyTree(root, path, ref, record.revision);
+          confirmed = "prepared";
+        } else {
+          if (exists || git(root, "for-each-ref", "--format=%(refname)", ref))
+            throw Error();
+          if (phase === "claiming") confirmed = "claimed";
+        }
       }
-    }
-    guard(true);
-  } else if (target || (prior === "stopped" && command === "pause"))
-    throw Error();
-  const decision = (
-    { pause: "paused", stop: "stopped", resume: "resumed" } as const
-  )[command];
-  db.transaction(() => {
-    if (held(db) !== prior) throw Error();
-    if (confirmed)
-      db.run(
-        "INSERT INTO checkpoint(phase, decision) VALUES (?, 'confirmed')",
-        [confirmed],
-      );
-    db.run("INSERT INTO operator_control(decision) VALUES (?)", [decision]);
-    recordDecision(db, record, command, "validated", decision);
-  }).immediate();
-  return inspect(db);
+      guard(true);
+    } else if (target || (prior === "stopped" && command === "pause"))
+      throw Error();
+    const decision = (
+      { pause: "paused", stop: "stopped", resume: "resumed" } as const
+    )[command];
+    db.transaction(() => {
+      if (held(db) !== prior) throw Error();
+      if (reconcile && !reconcile()) {
+        recordDecision(db, record, command, "invalid", "manual-changes");
+        process.exitCode = 1;
+        return;
+      }
+      if (confirmed)
+        db.run(
+          "INSERT INTO checkpoint(phase, decision) VALUES (?, 'confirmed')",
+          [confirmed],
+        );
+      db.run("INSERT INTO operator_control(decision) VALUES (?)", [decision]);
+      recordDecision(db, record, command, "validated", decision);
+    }).immediate();
+    return inspect(db);
+  } catch (error) {
+    recordDecision(
+      db,
+      record,
+      command,
+      error instanceof Denied ? error.reason : "invalid",
+      "blocked",
+    );
+    throw error;
+  }
 }
 
 function latestBackup() {
@@ -705,17 +748,6 @@ function latestBackup() {
     audit(db);
     return record.id;
   });
-}
-function damaged() {
-  try {
-    using db = new Database(file, { readonly: true });
-    integrity(db);
-    return !db
-      .query("SELECT name FROM sqlite_master WHERE name='mission'")
-      .get();
-  } catch {
-    return true;
-  }
 }
 
 function main() {
@@ -747,13 +779,26 @@ function main() {
     }
     return stopped;
   }
-  if (existing && command === "recover" && issueArgument && !target) {
+  if (
+    existing &&
+    command === "recover" &&
+    issueArgument &&
+    target === undefined
+  ) {
     return exclusive(() => {
       if (!damaged() || process.env["MELIAN_LOOP_READ_ONLY"] !== undefined)
         throw Error();
       const copy = latestBackup();
       if (copy.id !== issueArgument) throw Error();
-      restore(copy.data, copy.current);
+      restore(copy.data, copy.current, (db) =>
+        recordDecision(
+          db,
+          load(db).record,
+          "recover",
+          "validated",
+          copy.current ? "recovered" : "unverified",
+        ),
+      );
       using db = new Database(file, { readonly: true });
       return { ...inspect(db), ...suspended() };
     });
@@ -861,8 +906,8 @@ function main() {
     db.run(
       "INSERT INTO checkpoint(phase,decision) VALUES ('eligible','confirmed')",
     );
+    protect(db, true);
   })();
-  protect(db, true);
   backup(db);
   return record;
 }
