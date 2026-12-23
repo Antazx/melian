@@ -3,6 +3,7 @@ import {
   copyFileSync,
   cpSync,
   readFileSync,
+  readdirSync,
   symlinkSync,
   mkdirSync,
   mkdtempSync,
@@ -11,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { measurement } from "./metrics";
 
 test("docs check heading structure, formatting and local anchors without touching examples", () => {
   const project = mkdtempSync(join(tmpdir(), "melian-docs-"));
@@ -58,6 +60,7 @@ test("docs check heading structure, formatting and local anchors without touchin
 });
 
 test("check:fast reports type, lint, dependency and architecture failures in a disposable project", () => {
+  const home = mkdtempSync(join(tmpdir(), "melian-fast-home-"));
   const project = mkdtempSync(join(tmpdir(), "melian-fast-"));
   try {
     mkdirSync(join(project, "tools/ci"), { recursive: true });
@@ -69,6 +72,9 @@ test("check:fast reports type, lint, dependency and architecture failures in a d
       "knip.json",
       "tools/ci/fast.ts",
       "tools/ci/commands.ts",
+      "tools/ci/metrics.ts",
+      "tools/ci/manifest.ts",
+      "tools/ci/junit.ts",
       "tools/ci/docs.ts",
       "tools/loop/boundaries.ts",
     ])
@@ -85,7 +91,7 @@ test("check:fast reports type, lint, dependency and architecture failures in a d
       );
     writeFileSync(
       join(project, "unknown.test.ts"),
-      'import { test } from "bun:test";\ntest("fixture", () => { throw Error("synthetic-test-failure"); });\n',
+      'import { test } from "bun:test";\ntest("fixture", () => { throw Error("synthetic-test-failure"); });\ntest.skip("skipped", () => {});\n',
     );
     writeFileSync(
       join(project, "README.md"),
@@ -108,7 +114,7 @@ test("check:fast reports type, lint, dependency and architecture failures in a d
       [process.execPath, "--no-install", "run", "check:fast"],
       {
         cwd: project,
-        env: { HOME: project, PATH: "/usr/bin:/bin" },
+        env: { HOME: home, TMPDIR: home, PATH: "/usr/bin:/bin" },
       },
     );
     const output = result.stdout.toString() + result.stderr.toString();
@@ -129,7 +135,30 @@ test("check:fast reports type, lint, dependency and architecture failures in a d
     expect(output).toContain("Unused files");
     expect(output).toContain("FAIL tests");
     expect(output).toContain("synthetic-test-failure");
+    const artifact = output.match(/^Metrics: (.+)$/m)?.[1];
+    if (!artifact) throw Error("missing fast metrics");
+    const raw = readFileSync(artifact, "utf8");
+    expect(raw).not.toContain("synthetic-test-failure");
+    expect(raw).not.toContain("unknown.test.ts");
+    const sample = measurement.parse(JSON.parse(raw));
+    expect(sample.mode).toBe("fast");
+    expect(sample.jobs.find((row) => row.job === "tests")).toMatchObject({
+      outcome: "failed",
+      discovered: 2,
+      executed: 1,
+      skipped: 1,
+    });
+    const history = join(home, ".local/state/melian/ci");
+    const [file] = readdirSync(history);
+    if (!file) throw Error("missing fast history");
+    expect(readFileSync(join(history, file), "utf8")).toBe(raw);
+    expect(
+      readdirSync(home, { recursive: true, encoding: "utf8" }).some((name) =>
+        name.endsWith(".xml"),
+      ),
+    ).toBe(false);
   } finally {
+    rmSync(home, { recursive: true, force: true });
     rmSync(project, { recursive: true, force: true });
   }
 }, 30000);

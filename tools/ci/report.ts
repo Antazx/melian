@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { testSuite } from "./manifest";
 import { historyDirectory, measurement, type Measurement } from "./metrics";
 
 const budgetsMs = {
@@ -58,24 +59,38 @@ function status(row: Measurement) {
     return "infrastructure_failure";
   if (row.jobs.some((j) => j.outcome === "failed")) return "failed";
   if (row.jobs.some((j) => j.outcome === "flaky")) return "flaky";
-  return "passed";
+  if (row.jobs.some((j) => j.outcome === "passed")) return "passed";
+  if (row.jobs.some((j) => j.outcome === "cached")) return "cached";
+  if (row.jobs.some((j) => j.outcome === "not_affected")) return "not_affected";
+  return "intentionally_skipped";
 }
 
 function report(current: Measurement, folder: string | undefined) {
   const prior = comparable(current, folder);
   const { jobs } = current;
-  const sum = (key: "discovered" | "executed" | "skipped") =>
-    jobs.reduce((total, row) => total + (row[key] ?? 0), 0);
+  const target = current.mode === "full" ? "integration" : current.mode;
+  const targetMs = budgetsMs[target];
+  const suites = jobs.filter(
+    (row) => row.job in testSuite && row.outcome !== "not_affected",
+  );
+  function sum(key: "discovered" | "executed" | "skipped") {
+    if (!suites.length) return null;
+    let total = 0;
+    for (const row of suites) {
+      if (row[key] === null) return null;
+      total += row[key];
+    }
+    return total;
+  }
   const scope = (r: Measurement) =>
     r.jobs
       .filter((job) => job.outcome !== "not_affected")
-      .map((job) => job.job)
+      .map((job) => job.job + ":" + job.outcome)
       .sort();
   const samples = prior
     .filter(
       (row) =>
         row.mode === current.mode &&
-        status(row) === status(current) &&
         isDeepStrictEqual(scope(row), scope(current)),
     )
     .map((row) => row.durationMs)
@@ -95,6 +110,9 @@ function report(current: Measurement, folder: string | undefined) {
     },
     summary: {
       status: status(current),
+      target,
+      targetMs,
+      deviationMs: current.durationMs - targetMs,
       discovered: sum("discovered"),
       executed: sum("executed"),
       skipped: sum("skipped"),
@@ -122,12 +140,13 @@ function lines({ current, history, summary }: Report) {
       cpus,
       "CPUs",
     ].join(" "),
+    `Advisory target · ${summary.target} ${summary.targetMs} ms · deviation ${summary.deviationMs > 0 ? "+" : ""}${summary.deviationMs} ms`,
     `History ${history.state} · n=${history.samples} · p50 ${history.p50Ms ?? "—"} ms · p95 ${history.p95Ms ?? "—"} ms · full ${history.fullRuns}/${history.totalRuns}`,
-    `Tests · discovered ${summary.discovered} · executed ${summary.executed} · skipped ${summary.skipped} · flaky jobs ${summary.flakes} · cache hits ${summary.cacheHits}`,
-    `Estimated avoidable job time · ${summary.avoidableJobMs ?? "unavailable"} ms`,
+    `Tests · discovered ${summary.discovered ?? "—"} · executed ${summary.executed ?? "—"} · skipped ${summary.skipped ?? "—"} · flaky jobs ${summary.flakes} · cache hits ${summary.cacheHits}`,
+    `Estimated avoidable job time · ${summary.avoidableJobMs === null ? "unavailable" : summary.avoidableJobMs + " ms"}`,
     "Advisory targets (ms) · " +
       Object.entries(budgetsMs)
-        .map(([name, value]) => name + " " + value)
+        .map(([name, value]) => name + " <" + value)
         .join(" · "),
   ];
 }

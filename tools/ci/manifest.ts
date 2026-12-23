@@ -30,7 +30,7 @@ const requiredFiles = {
     "tools/loop/review.test.ts",
   ],
 };
-const testSuite = {
+export const testSuite = {
   tests: "root",
   "hooks-tests": "hooks",
   "loop-tests": "loop",
@@ -41,8 +41,12 @@ const candidate = z.strictObject({
   head: z.string().regex(/^[a-f0-9]{40}$/),
   files: digest,
 });
+export const jobName = z.enum([
+  ...fullCommands.map(([job]) => job),
+  ...products,
+]);
 const identity = {
-  job: z.enum([...fullCommands.map(([job]) => job), ...products]),
+  job: jobName,
   suite: z.enum(Object.values(testSuite)).nullable(),
   shard: z.int().positive().nullable(),
 };
@@ -107,8 +111,8 @@ const common = {
   durationMs: count,
   counts: counts.nullable(),
 };
-export const evidence = z
-  .discriminatedUnion("outcome", [
+export function jobResult<T extends z.ZodRawShape>(common: T) {
+  return z.discriminatedUnion("outcome", [
     z.strictObject({
       ...common,
       outcome: z.literal("passed"),
@@ -148,45 +152,50 @@ export const evidence = z
       outcome: z.literal("infrastructure_failure"),
       reason: z.enum(["missing-runtime", "invalid-report", "interrupted"]),
     }),
-  ])
-  .refine((record) => {
-    const job = obligations.find((item) => item.job === record.job);
-    if (!job || job.suite !== record.suite || job.shard !== record.shard)
-      return false;
-    const { counts: observed, outcome } = record;
-    if (!job.required)
-      return outcome === "intentionally_skipped" && observed === null;
-    if (outcome === "intentionally_skipped") return false;
-    if (
-      outcome === "infrastructure_failure" ||
-      outcome === "not_affected" ||
-      record.reason === "required-capability-missing"
+  ]);
+}
+
+export const evidence = jobResult(common).refine((record) => {
+  const job = obligations.find((item) => item.job === record.job);
+  if (!job || job.suite !== record.suite || job.shard !== record.shard)
+    return false;
+  const { counts: observed, outcome } = record;
+  if (!job.required)
+    return outcome === "intentionally_skipped" && observed === null;
+  if (outcome === "intentionally_skipped") return false;
+  if (
+    outcome === "infrastructure_failure" ||
+    outcome === "not_affected" ||
+    record.reason === "required-capability-missing"
+  )
+    return observed === null;
+  if (!job.suite) return observed === null && record.reason !== "empty-suite";
+  if (
+    !observed ||
+    !isDeepStrictEqual(
+      observed.byFile.map((row) => row.file),
+      job.files,
     )
-      return observed === null;
-    if (!job.suite) return observed === null && record.reason !== "empty-suite";
+  )
+    return false;
+  for (const key of ["passed", "failed", "skipped"] as const)
     if (
-      !observed ||
-      !isDeepStrictEqual(
-        observed.byFile.map((row) => row.file),
-        job.files,
-      )
+      observed.byFile.reduce(
+        (total, row) => total + row[key],
+        observed.additional[key],
+      ) !== observed[key]
     )
       return false;
-    for (const key of ["passed", "failed", "skipped"] as const)
-      if (
-        observed.byFile.reduce(
-          (total, row) => total + row[key],
-          observed.additional[key],
-        ) !== observed[key]
-      )
-        return false;
-    const empty = observed.byFile.some((row) => !row.passed && !row.failed);
-    if (record.reason === "empty-suite") return empty;
-    if (empty) return false;
-    return (
-      outcome === "failed" || (observed.failed === 0 && observed.passed > 0)
-    );
-  });
+  const empty = observed.byFile.some((row) => !row.passed && !row.failed);
+  if (record.reason === "empty-suite") return empty;
+  if (empty) return false;
+  return outcome === "failed" || (observed.failed === 0 && observed.passed > 0);
+});
+
+type Result = z.infer<typeof evidence>;
+export type Verdict<T extends Result = Result> = T extends Result
+  ? Pick<T, "outcome" | "reason" | "counts">
+  : never;
 
 function git(...args: string[]) {
   const result = Bun.spawnSync(["/usr/bin/git", ...args], {

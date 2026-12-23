@@ -8,90 +8,73 @@ import {
 import { availableParallelism } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
 import { z } from "zod";
-import { fullCommands } from "./commands";
-import { products, type evidence } from "./manifest";
+import {
+  jobName,
+  jobResult,
+  products,
+  testSuite,
+  type evidence,
+  type Verdict,
+} from "./manifest";
 
 const count = z.int().nonnegative();
-const job = z
-  .strictObject({
-    job: z.enum([...fullCommands.map(([name]) => name), ...products]),
-    outcome: z.enum([
-      "passed",
-      "failed",
-      "cached",
-      "flaky",
-      "not_affected",
-      "intentionally_skipped",
-      "infrastructure_failure",
-    ]),
-    reason: z.enum([
-      "completed",
-      "nonzero-exit",
-      "required-capability-missing",
-      "empty-suite",
-      "cache-hit",
-      "outside-scope",
-      "never-introduced",
-      "retry-passed",
-      "missing-runtime",
-      "invalid-report",
-      "interrupted",
-    ]),
-    durationMs: count,
-    queueMs: count,
-    cpuUs: count.nullable(),
-    peakBytes: count.nullable(),
-    discovered: count.nullable(),
-    executed: count.nullable(),
-    skipped: count.nullable(),
-  })
-  .refine((row) => {
-    const allowed = {
-      passed: ["completed"],
-      failed: ["nonzero-exit", "required-capability-missing", "empty-suite"],
-      cached: ["cache-hit"],
-      flaky: ["retry-passed"],
-      not_affected: ["outside-scope"],
-      intentionally_skipped: ["never-introduced"],
-      infrastructure_failure: [
-        "missing-runtime",
-        "invalid-report",
-        "interrupted",
-      ],
-    };
-    if (!allowed[row.outcome].includes(row.reason)) return false;
-    if (row.discovered === null)
-      return row.executed === null && row.skipped === null;
-    if (row.executed === null || row.skipped === null) return false;
-    if (row.outcome === "cached")
-      return row.executed === 0 && row.skipped <= row.discovered;
-    if (
-      row.outcome === "not_affected" ||
-      row.outcome === "intentionally_skipped"
-    )
-      return false;
-    return row.discovered === row.executed + row.skipped;
-  });
-export const measurement = z.strictObject({
-  version: z.literal(1),
-  run: z.uuid(),
-  candidate: z.string().regex(/^[a-f0-9]{64}$/),
-  recordedAt: z.iso.datetime(),
-  cohort: z.strictObject({
-    location: z.enum(["local", "hosted"]),
-    execution: z.enum(["native", "emulated", "unknown"]),
-    os: z.enum(["darwin", "linux"]),
-    arch: z.enum(["arm64", "x64"]),
-    bun: z.string().regex(/^\d+\.\d+\.\d+$/),
-    cpus: z.int().positive(),
-  }),
-  mode: z.enum(["full", "affected"]),
+const jobMeasurement = jobResult({
+  job: jobName,
   durationMs: count,
-  jobs: z
-    .array(job)
-    .min(1)
-    .refine((rows) => new Set(rows.map((r) => r.job)).size === rows.length),
+  queueMs: count,
+  cpuUs: count.nullable(),
+  peakBytes: count.nullable(),
+  discovered: count.nullable(),
+  executed: count.nullable(),
+  skipped: count.nullable(),
+}).refine((row) => {
+  const { outcome, reason, discovered, executed, skipped } = row;
+  const absent = products.some((product) => product === row.job);
+  if (absent !== (outcome === "intentionally_skipped")) return false;
+  const suite = row.job in testSuite;
+  if (!suite && (reason === "empty-suite" || reason === "invalid-report"))
+    return false;
+  if (
+    !suite ||
+    outcome === "not_affected" ||
+    outcome === "infrastructure_failure" ||
+    reason === "required-capability-missing"
+  ) {
+    return discovered === null && executed === null && skipped === null;
+  }
+  if (discovered === null || executed === null || skipped === null)
+    return false;
+  if (outcome === "cached") return executed === 0 && skipped < discovered;
+  return (
+    discovered === executed + skipped &&
+    (executed > 0 || reason === "empty-suite")
+  );
 });
+export const measurement = z
+  .strictObject({
+    version: z.literal(1),
+    run: z.uuid(),
+    candidate: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .nullable(),
+    recordedAt: z.iso.datetime(),
+    cohort: z.strictObject({
+      location: z.enum(["local", "hosted"]),
+      execution: z.enum(["native", "emulated", "unknown"]),
+      os: z.enum(["darwin", "linux"]),
+      arch: z.enum(["arm64", "x64"]),
+      bun: z.string().regex(/^\d+\.\d+\.\d+$/),
+      cpus: z.int().positive(),
+    }),
+    mode: z.enum(["fast", "full", "affected"]),
+    durationMs: count,
+    jobs: z
+      .array(jobMeasurement)
+      .min(1)
+      .refine((rows) => new Set(rows.map((r) => r.job)).size === rows.length),
+  })
+  .refine((sample) => sample.mode === "fast" || sample.candidate !== null);
 export type Measurement = z.infer<typeof measurement>;
 
 export function historyDirectory(): string | undefined {
@@ -110,7 +93,7 @@ export function historyDirectory(): string | undefined {
 export type Usage = { cpuUs: number | null; peakBytes: number | null };
 export type JobMeasurement = Measurement["jobs"][number];
 export function observed(
-  record: z.infer<typeof evidence>,
+  record: Verdict & Pick<z.infer<typeof evidence>, "job" | "durationMs">,
   queueMs: number,
   usage: Usage,
 ): JobMeasurement {
@@ -120,7 +103,7 @@ export function observed(
     : null;
   let executed = counts ? counts.passed + counts.failed : null;
   if (outcome === "cached" && counts) executed = 0;
-  return {
+  return jobMeasurement.parse({
     job,
     outcome,
     reason,
@@ -130,13 +113,13 @@ export function observed(
     discovered,
     executed,
     skipped: counts?.skipped ?? null,
-  };
+  });
 }
 
 export function recordMetrics(
   directory: string,
   run: string,
-  revision: z.infer<typeof evidence>["candidate"],
+  revision: z.infer<typeof evidence>["candidate"] | null,
   mode: Measurement["mode"],
   durationMs: number,
   jobs: JobMeasurement[],
@@ -146,7 +129,9 @@ export function recordMetrics(
   const sample = measurement.parse({
     version: 1,
     run,
-    candidate: Bun.SHA256.hash(JSON.stringify(revision), "hex"),
+    candidate: revision
+      ? Bun.SHA256.hash(JSON.stringify(revision), "hex")
+      : null,
     recordedAt: new Date().toISOString(),
     mode,
     durationMs,

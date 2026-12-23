@@ -94,6 +94,137 @@ test("reports the observed execution without manufacturing a baseline", () => {
   }
 });
 
+test("missing JUnit keeps aggregate counts unknown even alongside measured suites", () => {
+  const f = fixture();
+  try {
+    const missing = {
+      ...current.jobs[0],
+      job: "loop-tests",
+      outcome: "infrastructure_failure",
+      reason: "invalid-report",
+      discovered: null,
+      executed: null,
+      skipped: null,
+    };
+    for (const jobs of [[missing], [...current.jobs, missing]]) {
+      f.save({ ...current, jobs });
+      expect(JSON.parse(f.run().stdout.toString())).toMatchObject({
+        summary: {
+          status: "infrastructure_failure",
+          discovered: null,
+          executed: null,
+          skipped: null,
+        },
+      });
+      expect(f.run("terminal").stdout.toString()).toContain("executed —");
+    }
+  } finally {
+    f.clean();
+  }
+});
+
+test("unrun and cached jobs retain their outcome and never skew uncached timings", () => {
+  const f = fixture();
+  try {
+    const lint = {
+      ...current.jobs[0],
+      job: "lint",
+      discovered: null,
+      executed: null,
+      skipped: null,
+      cpuUs: null,
+      peakBytes: null,
+    };
+    const cached = { ...lint, outcome: "cached", reason: "cache-hit" };
+    const ignored = {
+      ...lint,
+      outcome: "not_affected",
+      reason: "outside-scope",
+    };
+    const absent = {
+      ...lint,
+      job: "local-filter",
+      outcome: "intentionally_skipped",
+      reason: "never-introduced",
+    };
+    for (const job of [cached, ignored, absent]) {
+      f.save({ ...current, jobs: [job] });
+      expect(JSON.parse(f.run().stdout.toString())).toMatchObject({
+        summary: { status: job.outcome, executed: null },
+      });
+    }
+    mkdirSync(f.history);
+    writeFileSync(
+      join(f.history, "hit.json"),
+      JSON.stringify({
+        ...current,
+        run: crypto.randomUUID(),
+        jobs: [...current.jobs, cached],
+      }),
+    );
+    f.save({ ...current, jobs: [...current.jobs, lint] });
+    expect(JSON.parse(f.run().stdout.toString())).toMatchObject({
+      summary: { status: "passed", executed: 9 },
+      history: { samples: 0, p50Ms: null, p95Ms: null },
+    });
+  } finally {
+    f.clean();
+  }
+});
+
+test("rejects contradictory job evidence without echoing input", () => {
+  const f = fixture();
+  try {
+    const unknown = { discovered: null, executed: null, skipped: null };
+    for (const patch of [
+      unknown,
+      { discovered: 1, executed: 0, skipped: 1 },
+      {
+        outcome: "intentionally_skipped",
+        reason: "never-introduced",
+        ...unknown,
+      },
+      { job: "static-demo", ...unknown },
+      { job: "lint" },
+      { outcome: "cached", reason: "cache-hit" },
+      { outcome: "infrastructure_failure", reason: "invalid-report" },
+      { outcome: "failed", reason: "completed" },
+    ]) {
+      f.save({ ...current, jobs: [{ ...current.jobs[0], ...patch }] });
+      const result = f.run();
+      expect(result.exitCode).toBe(2);
+      expect(result.stdout.toString()).toBe("");
+      expect(result.stderr.toString().trim()).toBe("ci:report invalid input");
+    }
+  } finally {
+    f.clean();
+  }
+});
+
+test("reports the applicable advisory target and signed deviation without blocking", () => {
+  const f = fixture();
+  try {
+    for (const [mode, target, targetMs] of [
+      ["full", "integration", 300000],
+      ["affected", "affected", 30000],
+      ["fast", "fast", 10000],
+    ] as const) {
+      f.save({ ...current, mode, durationMs: targetMs + 50 });
+      const result = f.run();
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout.toString())).toMatchObject({
+        summary: { status: "passed", target, targetMs, deviationMs: 50 },
+      });
+      for (const format of ["terminal", "html"])
+        expect(f.run(format).stdout.toString()).toContain(
+          `Advisory target · ${target} ${targetMs} ms · deviation +50 ms`,
+        );
+    }
+  } finally {
+    f.clean();
+  }
+});
+
 test("compares only matching execution cohorts, separates modes and counts avoidable work", () => {
   const f = fixture();
   try {
@@ -165,6 +296,7 @@ test("offline HTML is self-contained and rejects untrusted labels without echoin
     const text = html.stdout.toString();
     expect(text).toContain("<!doctype html>");
     expect(text).toContain("default-src 'none'");
+    expect(text).toContain("fast &lt;10000");
     expect(text).toContain("tests");
     expect(text).not.toMatch(/<script|https?:|<iframe|<img/i);
     f.save({

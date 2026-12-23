@@ -15,14 +15,16 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import type { z } from "zod";
 import { fullCommands, commandDirectory } from "./commands";
-import { parseJUnit } from "./junit";
-import { currentCandidate, evidence, fullPlan, products } from "./manifest";
+import { jobVerdict } from "./junit";
+import {
+  currentCandidate,
+  evidence,
+  fullPlan,
+  products,
+  type Verdict,
+} from "./manifest";
 
 type Result = z.infer<typeof evidence>;
-type Verdict<T extends Result = Result> = T extends Result
-  ? Pick<T, "outcome" | "reason" | "counts">
-  : never;
-
 function execute(
   job: Result["job"],
   files: string[],
@@ -80,33 +82,13 @@ function execute(
     );
     usage.cpuUs = Number(result.resourceUsage.cpuTime.total);
     usage.peakBytes = result.resourceUsage.maxRSS;
-    if (result.signalCode)
-      return {
-        outcome: "infrastructure_failure",
-        reason: "interrupted",
-        counts: null,
-      };
-    let totals = null;
-    if (tool === "test") {
-      try {
-        totals = parseJUnit(
-          new TextDecoder("utf8", { fatal: true }).decode(readFileSync(report)),
-          files,
-          cwd,
-        );
-      } catch {
-        return {
-          outcome: "infrastructure_failure",
-          reason: "invalid-report",
-          counts: null,
-        };
-      }
-      if (totals.byFile.some((row) => !row.passed && !row.failed))
-        return { outcome: "failed", reason: "empty-suite", counts: totals };
-    }
-    if (result.exitCode !== 0 || totals?.failed)
-      return { outcome: "failed", reason: "nonzero-exit", counts: totals };
-    return { outcome: "passed", reason: "completed", counts: totals };
+    return jobVerdict(
+      result.exitCode,
+      Boolean(result.signalCode),
+      tool === "test" ? report : null,
+      files,
+      cwd,
+    );
   } catch {
     return {
       outcome: "infrastructure_failure",

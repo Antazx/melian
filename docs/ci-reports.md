@@ -1,12 +1,14 @@
 # Inspect validation history
 
-From a provisioned checkout, run full validation and copy the path printed
-after `Metrics`. The process writes one private JSON file beside the evidence
-directory, including for unsuccessful jobs. The metrics file is diagnostic.
+From a provisioned checkout, run fast or full validation and copy the path
+printed after `Metrics`. Both commands write a private JSON file in the
+temporary directory, including for unsuccessful jobs. Full metrics sit beside
+the evidence directory. The metrics file is diagnostic.
 The gate must always verify the original execution evidence independently.
 
 ```sh
 bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
+MELIAN_EXECUTION=native "$bun" --no-install run check:fast
 MELIAN_EXECUTION=native "$bun" --no-install run check:full
 "$bun" --no-install run ci:report "$sample"
 "$bun" --no-install run ci:report "$sample" json
@@ -24,8 +26,11 @@ labels and malformed data without copying input values into errors.
 Local runs also keep one aggregate file per run in
 `$HOME/.local/state/melian/ci`. An inaccessible history produces a warning.
 A history inside the checkout is disabled. Hosted runs with
-`GITHUB_ACTIONS=true` only write the sibling file. Retain it as a workflow
-artifact. A hosted run does not read or append local history by default.
+`GITHUB_ACTIONS=true` only write the temporary JSON file. The workflow
+in #13 should retain just the file at the printed `Metrics` path as a
+version 1 metrics artifact, including on failure. Download prior samples
+as `<run UUID>.json` in one directory, keeping the raw evidence separate.
+A hosted run does not read or append local history by default.
 Pass a directory of downloaded metrics as the last argument to
 `ci:report "$sample" terminal "$history"` to compare earlier hosted runs.
 The directory must contain only compatible metrics JSON files. An invalid
@@ -33,26 +38,39 @@ file fails the report. No network request or provider credential is needed.
 
 The record contains a random run ID, a digest of candidate identity, the
 UTC observation time, platform, toolchain, execution mode and aggregate
-job data. It excludes paths, test names, command output and payloads.
+job data. Fast validation also works outside a Git checkout, where the
+candidate is null. The metrics exclude paths, test names, command output
+and payloads. Both commands parse temporary Bun JUnit reports locally
+and remove the XML after collecting counts.
 A missing history is insufficient evidence for trends. It never clears
 [deferred decisions](adr/0002-review-deferred-ci-capabilities.md).
 
 ## Reading the numbers
 
 - Compare prior runs with the same location, execution mode, OS, CPU
-  architecture, available CPU count, Bun version, plan scope and outcome.
+  architecture, available CPU count, Bun version, validation mode, selected
+  jobs and outcome per job. Cache hits stay separate from executed jobs.
   The p50 and p95 use nearest rank. Each run ID counts once. The full-run
-  frequency also includes affected runs on the same platform.
+  frequency includes fast and affected runs on the same platform.
 - The advisory targets are 10 seconds for fast checks, 30 for affected
   checks and documentation PRs, 120 for ordinary PRs, 300 for integration
-  and 900 for release. They do not determine the exit status.
-- Duration uses the monotonic clock. For the serial runner, queue time
-  starts when the plan becomes ready. Excluded products have no queue.
+  and 900 for release. Full validation uses the integration target. The
+  report subtracts the applicable target from the observed duration.
+  A positive deviation means the run exceeded its target. The other PR
+  and release targets are reference values for future producers. None
+  of these targets determine the exit status.
+- Duration uses the monotonic clock. Queue time starts when the jobs
+  become ready and ends when the worker starts the job. Excluded products
+  have no queue.
   CPU microseconds and peak resident bytes come from Bun's per-child
   resource accounting. These figures do not measure simultaneous whole-tree
   memory or total machine utilization. Missing observations remain null.
 - Discovered tests include skipped cases. Executed tests exclude skips
-  and cache hits. Flakes and hits are job counts. A full run can estimate
+  and cache hits. If no suite was selected or any selected suite lacks
+  a valid report, totals are unknown (`null` in JSON and `—` in the
+  terminal and HTML). Available counts remain visible per job. Runs with
+  only cached or excluded jobs retain that status. Flakes and hits are
+  job counts. A full run can estimate
   avoidable job time from earlier affected selections of the same candidate.
   It sums job durations excluded by every paired selection. Wall-clock
   savings remain unknown. Without a paired selection the estimate is null.

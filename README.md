@@ -38,7 +38,8 @@ After bootstrap, run this from the repository root, even when offline.
 ```
 
 The command prints each result, the working directory and command for
-each failure, and total elapsed time. Any failure makes the command exit
+each failure, total elapsed time and a path to the
+[offline metrics report](docs/ci-reports.md). Any failure makes the command exit
 nonzero. It runs two checks at a time by default. Set `MELIAN_FAST_JOBS`
 to an integer from 1 to 4 to adjust concurrency.
 
