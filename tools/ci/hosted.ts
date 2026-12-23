@@ -85,9 +85,16 @@ function run() {
   const schema = evidenceFor(plan.obligations);
   const jobs = plan.obligations.map((item) => {
     const row = schema.parse(read(join(dir, item.artifact)));
-    const sample = metrics.jobs.find((job) => job.job === item.job);
+    const shard =
+      item.job === "tests" && metrics.testShards ? item.shard : undefined;
+    const sample = metrics.jobs.find(
+      (job) => job.job === item.job && job.shard === shard,
+    );
     if (
       !sample ||
+      row.job !== item.job ||
+      row.shard !== item.shard ||
+      sample.queueMs !== row.queueMs ||
       sample.executed !==
         (row.counts ? row.counts.passed + row.counts.failed : null) ||
       sample.skipped !== (row.counts?.skipped ?? null) ||
@@ -98,6 +105,7 @@ function run() {
       throw Error();
     return {
       job: item.job,
+      shard: sample.shard,
       selection: item.reason,
       outcome: row.outcome,
       reason: row.reason,
@@ -138,7 +146,7 @@ function run() {
       "| --- | --- | --- | --- | ---: | ---: | ---: |",
       ...jobs.map(
         (job) =>
-          `| ${job.job} | ${job.selection} | ${job.outcome} | ${job.reason} | ${job.queueMs} | ${job.durationMs} | ${job.tests ?? "unknown"} |`,
+          `| ${job.job}${job.shard ? "-" + job.shard : ""} | ${job.selection} | ${job.outcome} | ${job.reason} | ${job.queueMs} | ${job.durationMs} | ${job.tests ?? "unknown"} |`,
       ),
       "",
       "Task cache hits · " +

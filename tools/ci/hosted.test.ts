@@ -309,6 +309,7 @@ test("the PR runner binds an actual docs-only stack to its base and exports safe
       reason: "documentation",
       tests: 0,
     });
+    expect(summary).toContain("Queue ms");
     expect(summary).toContain("docs");
     expect(summary).toContain("not_affected");
     const failed = join(root, "failure");
