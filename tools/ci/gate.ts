@@ -10,7 +10,12 @@ import {
 import { join } from "node:path";
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
-import { currentCandidate, evidenceFor, gateManifest } from "./manifest";
+import {
+  currentCandidate,
+  evidenceFor,
+  gateManifest,
+  matchesObligations,
+} from "./manifest";
 
 const receipt = z.strictObject({
   version: z.literal(1),
@@ -72,14 +77,27 @@ async function ready(path: string, run: string, timeoutMs: number) {
   return false;
 }
 
-async function expectedPlan(raw: unknown) {
-  if (!raw || typeof raw !== "object" || !("impact" in raw))
-    return gateManifest.parse(raw);
+async function parsePlan(raw: unknown) {
+  if (!raw || typeof raw !== "object" || !("impact" in raw)) {
+    const plan = gateManifest.parse(raw);
+    return {
+      plan,
+      isCurrent: () => isDeepStrictEqual(plan.candidate, currentCandidate()),
+    };
+  }
   const { affectedManifest, affectedPlan } = await import("./impact");
   const plan = affectedManifest.parse(raw);
-  const expected = affectedPlan(plan.impact.base, plan.run);
-  if (!isDeepStrictEqual(expected, plan)) throw Error();
-  return plan;
+  return {
+    plan,
+    isCurrent: () => {
+      const expected = affectedPlan(plan.impact.base, plan.run);
+      return (
+        isDeepStrictEqual(expected.candidate, plan.candidate) &&
+        isDeepStrictEqual(expected.impact, plan.impact) &&
+        matchesObligations(plan.obligations, expected.obligations)
+      );
+    },
+  };
 }
 
 async function gate() {
@@ -88,7 +106,7 @@ async function gate() {
     .parse(process.argv.slice(2));
   if (!lstatSync(dir).isDirectory()) throw Error();
   const control = receipt.parse(read(source));
-  const plan = await expectedPlan(
+  const { plan, isCurrent } = await parsePlan(
     read(join(dir, "manifest.json"), control.plan),
   );
   if (
@@ -104,7 +122,7 @@ async function gate() {
     ...plan.obligations.map((item) => item.artifact),
   ];
   if (
-    !isDeepStrictEqual(plan.candidate, currentCandidate()) ||
+    !isCurrent() ||
     control.jobs.length !== plan.obligations.length ||
     !isDeepStrictEqual(readdirSync(dir).sort(), files.sort())
   )

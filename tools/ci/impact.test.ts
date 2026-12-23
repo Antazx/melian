@@ -475,10 +475,22 @@ test("the manifest refuses contradictory history, files, components or obligatio
   expect(affectedManifest.safeParse({ ...plan, obligations: [] }).success).toBe(
     false,
   );
+  const excluded = plan.obligations.find((job) => job.job === "tests");
+  if (!excluded || excluded.required) throw Error();
+  const shards = [excluded.files.slice(0, 1), excluded.files.slice(1)].map(
+    (files, index) => ({
+      ...excluded,
+      files,
+      shard: index + 1,
+      artifact: "tests-" + (index + 1) + ".json",
+    }),
+  );
+  plan.obligations.splice(plan.obligations.indexOf(excluded), 1, ...shards);
+  expect(affectedManifest.safeParse(plan).success).toBe(false);
 });
 
-test("ci:gate rejects stale affected plans even when HEAD and working files stay unchanged", () => {
-  const { put, git, commit, check, run, base } = project();
+test("ci:gate rejects a base moved while waiting for readiness with unchanged HEAD and working files", () => {
+  const { put, git, commit, check, run, base, file } = project();
   put("docs/layer.md", "# Layer\n");
   const head = commit();
   git("branch", "stack", base);
@@ -487,7 +499,38 @@ test("ci:gate rejects stale affected plans even when HEAD and working files stay
   const gate = () =>
     run(process.execPath, "--no-install", "run", "ci:gate", dir, receipt);
   expect(gate().exitCode).toBe(0);
-  git("update-ref", "refs/heads/stack", head, base);
+  const control: unknown = JSON.parse(readFileSync(receipt, "utf8"));
+  if (!control || typeof control !== "object") throw Error();
+  writeFileSync(
+    receipt,
+    JSON.stringify({ ...control, startup: { timeoutMs: 1000 } }),
+  );
+  const plan = affectedManifest.parse(
+    JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")),
+  );
+  // Move the ref on the very first wait, before publishing the run marker.
+  put(
+    "tmp/ready.ts",
+    `
+    import { writeFileSync } from "node:fs";
+    Bun.sleep = async () => {
+      const moved = Bun.spawnSync(["/usr/bin/git", "update-ref", "refs/heads/stack", "${head}", "${base}"]);
+      if (!moved.success) throw Error();
+      writeFileSync(${JSON.stringify(receipt + ".ready")}, JSON.stringify("${plan.run}"));
+    };
+  `,
+  );
+  const resultAfterWait = run(
+    process.execPath,
+    "--no-install",
+    "--preload",
+    file("tmp/ready.ts"),
+    "./tools/ci/gate.ts",
+    dir,
+    receipt,
+  );
+  expect(git("rev-parse", "stack")).toBe(head);
+  expect(resultAfterWait.exitCode).toBe(4);
   expect(gate().exitCode).toBe(4);
 });
 

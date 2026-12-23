@@ -1,6 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { fullPlan, git, manifest, obligation, obligations } from "./manifest";
+import {
+  fullPlan,
+  git,
+  manifest,
+  matchesObligations,
+  obligation,
+  obligations,
+} from "./manifest";
 import { classify, componentScope, directScope } from "./impact-graph";
 import { runPlan } from "./full";
 
@@ -49,10 +56,12 @@ const selected = obligation.extend({
   ),
 });
 
+export type SelectedJob = z.infer<typeof selected>;
+
 function select(
   impact: z.infer<typeof scope>,
   jobs: z.infer<typeof manifest>["obligations"],
-): z.infer<typeof selected>[] {
+): SelectedJob[] {
   return jobs.map((item) => {
     if (!item.required) return item;
     const { reason, components } = impact;
@@ -83,7 +92,7 @@ export const affectedManifest = manifest
     obligations: z.array(selected),
   })
   .refine((plan) =>
-    isDeepStrictEqual(plan.obligations, select(plan.impact, obligations)),
+    matchesObligations(plan.obligations, select(plan.impact, obligations)),
   );
 
 function resolveBase(base: string): string {

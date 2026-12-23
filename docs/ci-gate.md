@@ -45,8 +45,9 @@ first matching condition below determines the result.
 
 A full plan permits `intentionally_skipped` only for the two products marked
 `never-introduced`. A cache hit or `not_affected` cannot satisfy required work.
-For affected runs the gate recalculates the entire plan against the named
-base and the current checkout using the original run ID. Only jobs excluded
+After any readiness wait the gate verifies the current candidate. For affected
+runs it also recalculates the plan against the named base and current checkout
+using the original run ID. Only jobs excluded
 as `outside-scope` may report `not_affected`. Missing or changed evidence
 blocks the run even if a different plan would have selected the same jobs.
 The gate never reruns a job, switches providers or fills in absent reports.
@@ -74,8 +75,9 @@ or two-space `JSON.stringify(value, null, 2)` with an optional final LF.
 The decoded value must reproduce the input in one of these forms. This
 rejects duplicate keys, including contradictory outcomes in the same object.
 
-A provider may split a suite in the original plan by replacing its obligation
-in place with consecutive nonempty shards numbered from 1. Use filenames
+In either a full or affected plan a provider may split a required suite
+in place into consecutive nonempty shards numbered from 1. Excluded jobs
+must keep their original, unsplit obligations. Use filenames
 such as `tests-1.json` and `tests-2.json`. Every registered file must occur
 exactly once and each report must account for its own files in plan order.
 The gate sums the validated reports. The local runner currently uses one

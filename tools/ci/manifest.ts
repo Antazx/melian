@@ -1,4 +1,4 @@
-import type { affectedManifest } from "./impact";
+import type { SelectedJob } from "./impact";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { z } from "zod";
@@ -89,28 +89,35 @@ export const manifest = z.strictObject({
 });
 // A provider may partition a suite. Rebuild the expected identities from
 // the registry and require every registered file exactly once.
-export const gateManifest = manifest.extend({
-  obligations: z.array(obligation).refine((items) => {
-    const expected = obligations.flatMap((job) => {
-      const parts = items.filter((item) => item.job === job.job);
-      if (!job.suite || parts.length < 2) return [job];
-      if (
-        parts.some((part) => !part.files.length) ||
-        !isDeepStrictEqual(
-          parts.flatMap((part) => part.files).sort(),
-          [...job.files].sort(),
-        )
+export function matchesObligations(
+  items: readonly ExpectedJob[],
+  registry: readonly ExpectedJob[],
+): boolean {
+  const expected = registry.flatMap((job) => {
+    const parts = items.filter((item) => item.job === job.job);
+    if (!job.required || !job.suite || parts.length < 2) return [job];
+    if (
+      parts.some((part) => !part.files.length) ||
+      !isDeepStrictEqual(
+        parts.flatMap((part) => part.files).sort(),
+        [...job.files].sort(),
       )
-        return [job];
-      return parts.map(({ files }, index) => ({
-        ...job,
-        files,
-        shard: index + 1,
-        artifact: job.job + "-" + (index + 1) + ".json",
-      }));
-    });
-    return isDeepStrictEqual(items, expected);
-  }),
+    )
+      return [job];
+    return parts.map(({ files }, index) => ({
+      ...job,
+      files,
+      shard: index + 1,
+      artifact: job.job + "-" + (index + 1) + ".json",
+    }));
+  });
+  return isDeepStrictEqual(items, expected);
+}
+
+export const gateManifest = manifest.extend({
+  obligations: z
+    .array(obligation)
+    .refine((items) => matchesObligations(items, obligations)),
 });
 
 const count = z.int().nonnegative();
@@ -177,9 +184,7 @@ const report = z.discriminatedUnion("outcome", [
   }),
 ]);
 
-type ExpectedJob =
-  | z.infer<typeof obligation>
-  | z.infer<typeof affectedManifest>["obligations"][number];
+type ExpectedJob = z.infer<typeof obligation> | SelectedJob;
 
 export function evidenceFor(expected: readonly ExpectedJob[]): typeof report {
   return report.refine((record) => {
