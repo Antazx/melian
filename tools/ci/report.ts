@@ -43,9 +43,13 @@ function comparable(current: Measurement, folder: string | undefined) {
 
 // A paired selection can estimate avoidable job time, never elapsed time saved.
 function avoidable(current: Measurement, history: Measurement[]) {
-  if (current.mode !== "full") return null;
+  if (current.mode !== "full" || current.gate === "invalid_evidence")
+    return null;
   const paired = history.filter(
-    (row) => row.candidate === current.candidate && row.mode === "affected",
+    (row) =>
+      row.candidate === current.candidate &&
+      row.mode === "affected" &&
+      row.gate !== "invalid_evidence",
   );
   if (!paired.length) return null;
   return current.jobs
@@ -124,7 +128,10 @@ function report(current: Measurement, folder: string | undefined) {
       discovered: sum("discovered"),
       executed: sum("executed"),
       skipped: sum("skipped"),
-      flakes: jobs.filter((job) => job.outcome === "flaky").length,
+      flakes:
+        current.gate === "flaky" && jobs.some((job) => job.outcome === "failed")
+          ? null
+          : jobs.filter((job) => job.outcome === "flaky").length,
       cacheHits: jobs.filter((job) => job.outcome === "cached").length,
       avoidableJobMs: avoidable(current, prior),
     },
@@ -153,7 +160,7 @@ function lines({ current, history, summary }: Report) {
     ].join(" "),
     `Advisory target · ${summary.target} ${summary.targetMs} ms · deviation ${summary.deviationMs > 0 ? "+" : ""}${summary.deviationMs} ms`,
     `History ${history.state} · n=${history.samples} · p50 ${history.p50Ms ?? "—"} ms · p95 ${history.p95Ms ?? "—"} ms · full ${history.fullRuns}/${history.totalRuns}`,
-    `Tests · discovered ${summary.discovered ?? "—"} · executed ${summary.executed ?? "—"} · skipped ${summary.skipped ?? "—"} · flaky jobs ${summary.flakes} · cache hits ${summary.cacheHits}`,
+    `Tests · discovered ${summary.discovered ?? "—"} · executed ${summary.executed ?? "—"} · skipped ${summary.skipped ?? "—"} · flaky jobs ${summary.flakes ?? "—"} · cache hits ${summary.cacheHits}`,
     `Estimated avoidable job time · ${summary.avoidableJobMs === null ? "unavailable" : summary.avoidableJobMs + " ms"}`,
     "Advisory targets (ms) · " +
       Object.entries(budgetsMs)

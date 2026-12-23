@@ -129,6 +129,7 @@ test("unrun and cached jobs retain their outcome and never skew uncached timings
     const lint = {
       ...current.jobs[0],
       job: "lint",
+      queueMs: 0,
       discovered: null,
       executed: null,
       skipped: null,
@@ -225,42 +226,55 @@ test("reports the applicable advisory target and signed deviation without blocki
   }
 });
 
+function fullJobs() {
+  const job = {
+    ...current.jobs[0],
+    discovered: null,
+    executed: null,
+    skipped: null,
+  };
+  return [
+    ...[
+      "format",
+      "lint",
+      "types",
+      "knip",
+      "docs",
+      "architecture",
+      "loop-format",
+      "loop-types",
+    ].map((name) => ({ ...job, job: name })),
+    ...["tests", "hooks-tests", "loop-tests"].map((name) => ({
+      ...current.jobs[0],
+      job: name,
+    })),
+    ...["local-filter", "static-demo"].map((name) => ({
+      ...job,
+      job: name,
+      queueMs: 0,
+      cpuUs: null,
+      peakBytes: null,
+      outcome: "intentionally_skipped",
+      reason: "never-introduced",
+    })),
+  ];
+}
+
 test("a gate pass allows only local loop-format reuse and planned product exclusions", () => {
   const f = fixture();
   try {
-    const job = {
-      ...current.jobs[0],
-      discovered: null,
-      executed: null,
-      skipped: null,
-    };
-    const jobs = [
-      ...[
-        "format",
-        "lint",
-        "types",
-        "knip",
-        "docs",
-        "architecture",
-        "loop-format",
-        "loop-types",
-      ].map((name) => ({ ...job, job: name })),
-      ...["tests", "hooks-tests", "loop-tests"].map((name) => ({
-        ...current.jobs[0],
-        job: name,
-      })),
-      ...["local-filter", "static-demo"].map((name) => ({
-        ...job,
-        job: name,
-        outcome: "intentionally_skipped",
-        reason: "never-introduced",
-      })),
-    ];
+    const jobs = fullJobs();
     f.save({ ...current, gate: "passed", jobs });
     expect(f.run().exitCode).toBe(0);
     for (const patch of [
       { outcome: "cached", reason: "cache-hit" },
-      { outcome: "not_affected", reason: "outside-scope" },
+      {
+        outcome: "not_affected",
+        reason: "outside-scope",
+        queueMs: 0,
+        cpuUs: null,
+        peakBytes: null,
+      },
       { outcome: "failed", reason: "nonzero-exit" },
       { outcome: "flaky", reason: "retry-passed" },
       { outcome: "infrastructure_failure", reason: "interrupted" },
@@ -350,6 +364,95 @@ test("fast timings compare equal worker counts while full frequency spans the pl
     expect(f.run("terminal").stdout.toString()).toContain("4 workers");
     f.save({ ...current, cohort: single.cohort });
     expect(f.run().exitCode).toBe(2);
+  } finally {
+    f.clean();
+  }
+});
+
+test("rejected affected evidence cannot establish avoidable work", () => {
+  const f = fixture();
+  try {
+    mkdirSync(f.history);
+    writeFileSync(
+      join(f.history, "rejected.json"),
+      JSON.stringify({
+        ...current,
+        run: crypto.randomUUID(),
+        mode: "affected",
+        gate: "invalid_evidence",
+        jobs: [
+          {
+            ...current.jobs[0],
+            outcome: "not_affected",
+            reason: "outside-scope",
+            queueMs: 0,
+            cpuUs: null,
+            peakBytes: null,
+            discovered: null,
+            executed: null,
+            skipped: null,
+          },
+        ],
+      }),
+    );
+    expect(JSON.parse(f.run().stdout.toString())).toMatchObject({
+      summary: { avoidableJobMs: null },
+    });
+  } finally {
+    f.clean();
+  }
+});
+
+test("a retry known only from the gate never reports zero flaky jobs", () => {
+  const f = fixture();
+  try {
+    for (const [outcome, reason, flakes] of [
+      ["failed", "nonzero-exit", null],
+      ["flaky", "retry-passed", 1],
+    ] as const) {
+      const jobs = fullJobs().map((row) =>
+        row.job === "lint" ? { ...row, outcome, reason } : row,
+      );
+      f.save({ ...current, jobs, gate: "flaky" });
+      expect(JSON.parse(f.run().stdout.toString())).toMatchObject({
+        summary: { status: "flaky", flakes },
+      });
+      for (const format of ["terminal", "html"])
+        expect(f.run(format).stdout.toString()).toContain(
+          `flaky jobs ${flakes ?? "—"}`,
+        );
+    }
+  } finally {
+    f.clean();
+  }
+});
+
+test("excluded jobs cannot claim queue time or child resource usage even without a gate", () => {
+  const f = fixture();
+  try {
+    const excluded = fullJobs().find((row) => row.job === "local-filter");
+    if (!excluded) throw Error();
+    for (const job of [
+      excluded,
+      {
+        ...excluded,
+        job: "tests",
+        outcome: "not_affected",
+        reason: "outside-scope",
+      },
+    ]) {
+      for (const patch of [{ queueMs: 1 }, { cpuUs: 0 }, { peakBytes: 1 }]) {
+        for (const gate of [undefined, "invalid_evidence"]) {
+          f.save({
+            ...current,
+            mode: "affected",
+            gate,
+            jobs: [{ ...job, ...patch }],
+          });
+          expect(f.run().exitCode).toBe(2);
+        }
+      }
+    }
   } finally {
     f.clean();
   }

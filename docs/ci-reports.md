@@ -5,7 +5,9 @@ the path printed after `Metrics`. Each command writes a private diagnostic
 JSON file in the temporary directory, including for unsuccessful jobs.
 Affected and full validation write it beside the evidence directory.
 Both run the [independent gate](ci-gate.md) before writing
-metrics. Its decision is recorded in `gate`. A rejection determines the
+metrics. Affected checks also recheck the selected base after the gate.
+If it changed, the command exits without publishing a stale sample.
+The gate decision is recorded in `gate`. A rejection determines the
 report status even when every job passed. Earlier samples without a gate
 decision are read separately for timing comparisons. A declared pass requires
 all selected checks to pass, subject to the planned product exclusions.
@@ -73,7 +75,8 @@ A missing history is insufficient evidence for trends. It never clears
   of these targets determine the exit status.
 - Duration uses the monotonic clock. Queue time starts when the jobs
   become ready and ends when the worker starts the job. Excluded products
-  and jobs outside the [affected plan](impact.md) record zero queue time.
+  and jobs outside the [affected plan](impact.md) record zero queue time
+  and null child CPU and memory measurements.
   The affected command retains mode `affected` and the 30-second target
   even if the selector requires all jobs.
   CPU microseconds and peak resident bytes come from Bun's per-child
@@ -84,7 +87,9 @@ A missing history is insufficient evidence for trends. It never clears
   a valid report, totals are unknown (`null` in JSON and `—` in the
   terminal and HTML). Available counts remain visible per job. Runs with
   only cached or excluded jobs retain that status. Flakes and hits are
-  job counts. A full run can estimate
-  avoidable job time from earlier affected selections of the same candidate.
+  job counts. If only the gate identifies a successful retry and the
+  original failure is preserved, the flaky job count is unknown.
+  A full run can estimate avoidable job time from earlier affected
+  selections of the same candidate. Invalid evidence is excluded.
   It sums job durations excluded by every paired selection. Wall-clock
   savings remain unknown. Without a paired selection the estimate is null.

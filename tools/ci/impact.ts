@@ -188,8 +188,9 @@ if (import.meta.main)
     const plan = affectedPlan(base);
     console.log(JSON.stringify(plan, null, 2));
     if (mode === "affected") {
-      runPlan(plan, started);
-      if (!isDeepStrictEqual(changes(base), plan.impact)) throw Error();
+      runPlan(plan, started, () => {
+        if (!isDeepStrictEqual(changes(base), plan.impact)) throw Error();
+      });
     }
   } catch {
     console.error(

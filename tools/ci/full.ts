@@ -100,10 +100,9 @@ function execute(
 
 type Selection = ReturnType<typeof fullPlan> | ReturnType<typeof affectedPlan>;
 
-function executePlan(expected: Selection, home: string, started: number) {
-  const mode = "impact" in expected ? "affected" : "full";
+function executePlan(expected: Selection, home: string) {
   const cache =
-    mode === "full" ? cacheDirectory(process.argv.slice(2)) : undefined;
+    "impact" in expected ? undefined : cacheDirectory(process.argv.slice(2));
   const measurements = [];
   const dir = mkdtempSync(join(tmpdir(), "melian-full-"));
   const file = join(dir, "manifest.json");
@@ -212,6 +211,27 @@ function executePlan(expected: Selection, home: string, started: number) {
   )
     pendingFormat.save();
 
+  return { dir, gate, measurements };
+}
+
+export function runPlan(
+  expected: Selection,
+  started: number,
+  verifyImpact?: () => void,
+): void {
+  const home = mkdtempSync(join(tmpdir(), "melian-full-home-"));
+  let execution;
+  try {
+    execution = executePlan(expected, home);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+  const { dir, gate, measurements } = execution;
+  const mode = "impact" in expected ? "affected" : "full";
+  if (mode === "affected") {
+    if (!verifyImpact) throw Error();
+    verifyImpact();
+  }
   // Metrics are diagnostic. Validate and write them only after the gate has run.
   try {
     const decision = gate.signalCode
@@ -230,14 +250,6 @@ function executePlan(expected: Selection, home: string, started: number) {
   } catch {
     console.error(`check:${mode} infrastructure_failure: metrics unavailable`);
     if (!process.exitCode) process.exitCode = 2;
-  }
-}
-export function runPlan(expected: Selection, started: number): void {
-  const home = mkdtempSync(join(tmpdir(), "melian-full-home-"));
-  try {
-    executePlan(expected, home, started);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
   }
 }
 

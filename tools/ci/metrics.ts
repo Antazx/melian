@@ -31,6 +31,11 @@ const jobMeasurement = jobResult({
   const { outcome, reason, discovered, executed, skipped } = row;
   const absent = products.some((product) => product === row.job);
   if (absent !== (outcome === "intentionally_skipped")) return false;
+  if (
+    (outcome === "not_affected" || outcome === "intentionally_skipped") &&
+    (row.queueMs !== 0 || row.cpuUs !== null || row.peakBytes !== null)
+  )
+    return false;
   const suite = row.job in testSuite;
   if (!suite && (reason === "empty-suite" || reason === "invalid-report"))
     return false;
@@ -107,11 +112,7 @@ export const measurement = z
       jobs.some(
         (row) =>
           row.outcome === "not_affected" &&
-          (mode !== "affected" ||
-            row.job === "docs" ||
-            row.queueMs !== 0 ||
-            row.cpuUs !== null ||
-            row.peakBytes !== null),
+          (mode !== "affected" || row.job === "docs"),
       ) ||
       outcomes.has("infrastructure_failure")
     )

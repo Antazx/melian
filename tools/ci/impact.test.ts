@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import {
   copyFileSync,
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -519,6 +520,31 @@ test("the manifest refuses contradictory history, files, components or obligatio
   );
   plan.obligations.splice(plan.obligations.indexOf(excluded), 1, ...shards);
   expect(affectedManifest.safeParse(plan).success).toBe(false);
+});
+
+test("a base moved after the gate prevents publishing stale affected metrics", () => {
+  const { put, git, commit, check, file } = project();
+  // Move the branch after the real gate checks the original base.
+  put(
+    "tools/ci/gate.ts",
+    readFileSync(file("tools/ci/gate.ts"), "utf8") +
+      `
+    if (!process.exitCode) {
+      const moved = Bun.spawnSync(["/usr/bin/git", "update-ref", "refs/heads/stack", "HEAD"]);
+      if (!moved.success) throw Error();
+    }
+  `,
+  );
+  git("branch", "stack", commit());
+  put("docs/layer.md", "# Layer\n");
+  const head = commit();
+  const result = check("affected", "--base", "stack");
+  const output = result.stdout.toString();
+  expect(output).toContain("ci-gate passed");
+  expect(git("rev-parse", "stack")).toBe(head);
+  expect(result.exitCode).toBe(2);
+  expect(output).not.toContain("Metrics:");
+  expect(existsSync(evidencePaths(output).dir + ".metrics.json")).toBe(false);
 });
 
 test("ci:gate rejects a base moved while waiting for readiness with unchanged HEAD and working files", () => {
