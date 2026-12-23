@@ -364,6 +364,8 @@ test("ci:gate reconciles the runner receipt without trusting the report director
   if (!receipt) throw Error("missing trusted receipt");
   const gate = () =>
     run(process.execPath, "--no-install", "run", "ci:gate", directory, receipt);
+  expect(result.stdout.toString()).toContain("ci-gate infrastructure_failure");
+  expect(result.exitCode).toBe(1);
   const original = gate();
   expect(original.exitCode).toBe(2);
   expect(original.stdout.toString().trim()).toBe(
@@ -375,4 +377,36 @@ test("ci:gate reconciles the runner receipt without trusting the report director
   const path = join(directory, "types.json");
   writeFileSync(path, readFileSync(path, "utf8") + "\n");
   expect(gate().exitCode).toBe(4);
+});
+
+test("check:full blocks a passing job that leaves an unplanned report", () => {
+  const { run, file } = project();
+  // Limit this disposable project to a single real suite, with no missing tools.
+  writeFileSync(
+    file("tools/ci/commands.ts"),
+    `
+    export const fullCommands = [["tests", "test"]];
+    export function commandDirectory() {return ".";}
+  `,
+  );
+  const check = () =>
+    run(process.execPath, "--no-install", "run", "check:full");
+  const clean = check();
+  expect(clean.exitCode).toBe(0);
+  expect(clean.stdout.toString()).toContain("ci-gate passed");
+  writeFileSync(
+    file("tools/ci/gate.test.ts"),
+    `
+    import {test} from "bun:test";
+    import {writeFileSync} from "node:fs";
+    import {dirname,join} from "node:path";
+    test("fixture", () => {
+      writeFileSync(join(dirname(process.env.MELIAN_MANIFEST), "unexpected.json"), "{}");
+    });
+  `,
+  );
+  const altered = check();
+  expect(altered.stdout.toString()).toContain("tests passed completed");
+  expect(altered.stdout.toString()).toContain("ci-gate invalid_evidence");
+  expect(altered.exitCode).toBe(2);
 });

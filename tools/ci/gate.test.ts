@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -103,6 +104,9 @@ function fixture(plan = manifest.parse(originalPlan)) {
   const control = { version: 1, plan: digest, jobs };
   function run(startup?: { timeoutMs: number }) {
     save(receipt, { ...control, startup });
+    return invoke();
+  }
+  function invoke() {
     const result = Bun.spawnSync(
       [process.execPath, "--no-install", "run", "ci:gate", dir, receipt],
       { ...options, timeout: 5000 },
@@ -119,18 +123,20 @@ function fixture(plan = manifest.parse(originalPlan)) {
     if (typeof changes["outcome"] === "string")
       job.outcome = changes["outcome"];
   }
-  return { run, file, control, plan, patch, save, receipt };
+  return { run, invoke, file, control, plan, patch, save, receipt, dir };
+}
+
+function expectedTotal() {
+  return manifest
+    .parse(originalPlan)
+    .obligations.reduce((sum, item) => sum + item.files.length, 0);
 }
 
 test("ci:gate accepts complete reports and the two planned product exclusions", () => {
-  const { run, plan } = fixture();
-  const total = plan.obligations.reduce(
-    (sum, item) => sum + item.files.length,
-    0,
-  );
+  const { run } = fixture();
   expect(run()).toEqual({
     exit: 0,
-    output: "ci-gate passed " + total + " tests",
+    output: "ci-gate passed " + expectedTotal() + " tests",
   });
 });
 
@@ -237,10 +243,6 @@ test("ci:gate aggregates only complete, disjoint shards of the planned suite", (
   const plan = manifest.parse(originalPlan);
   const tests = plan.obligations.find((job) => job.job === "tests");
   if (!tests) throw Error();
-  const total = plan.obligations.reduce(
-    (sum, item) => sum + item.files.length,
-    0,
-  );
   const shards = [tests.files.slice(0, 1), tests.files.slice(1)].map(
     (files, index) => ({
       ...tests,
@@ -254,7 +256,7 @@ test("ci:gate aggregates only complete, disjoint shards of the planned suite", (
   control.jobs.reverse();
   expect(run()).toEqual({
     exit: 0,
-    output: "ci-gate passed " + total + " tests",
+    output: "ci-gate passed " + expectedTotal() + " tests",
   });
   patch("tests-2.json", { shard: 1 });
   expect(run().exit).toBe(4);
@@ -268,4 +270,55 @@ test("ci:gate aggregates only complete, disjoint shards of the planned suite", (
   expect(fixture(plan).run().exit).toBe(4);
   shards[1]?.files.splice(0, 1);
   expect(fixture(plan).run().exit).toBe(4);
+});
+
+test("ci:gate compares every filename exactly, even on a case-insensitive volume", () => {
+  for (const name of ["tests.json", "manifest.json"]) {
+    const { run, file } = fixture();
+    renameSync(file(name), file(name.toUpperCase()));
+    expect(run().exit).toBe(4);
+  }
+});
+
+test("ci:gate rejects duplicated JSON keys even when the last value and digest agree", () => {
+  const { run, invoke, receipt, file, control } = fixture();
+  const duplicate = (text: string) =>
+    text.replace('"outcome":', '"outcome":"failed","outcome":');
+  writeFileSync(receipt, duplicate(JSON.stringify(control)));
+  expect(invoke().exit).toBe(4);
+  const job = control.jobs.find((item) => item.artifact === "tests.json");
+  if (!job) throw Error();
+  const path = file(job.artifact);
+  const malformed = duplicate(readFileSync(path, "utf8"));
+  writeFileSync(path, malformed);
+  job.sha256 = Bun.SHA256.hash(malformed, "hex");
+  expect(run().exit).toBe(4);
+});
+
+test("ci:gate observes readiness published asynchronously within a short deadline", () => {
+  const { dir, receipt, plan, control, save } = fixture();
+  save(receipt, { ...control, startup: { timeoutMs: 25 } });
+  // Schedule publication in the CLI event loop, independent of process startup time.
+  const publisher = receipt + ".ts";
+  writeFileSync(
+    publisher,
+    `
+    import { writeFileSync } from "node:fs";
+    setTimeout(() => writeFileSync(${JSON.stringify(receipt + ".ready")}, JSON.stringify(${JSON.stringify(plan.run)})), 5);
+  `,
+  );
+  const result = Bun.spawnSync(
+    [
+      process.execPath,
+      "--no-install",
+      "--preload",
+      publisher,
+      "./tools/ci/gate.ts",
+      dir,
+      receipt,
+    ],
+    { ...options, timeout: 5000 },
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toContain("ci-gate passed");
 });

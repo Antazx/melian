@@ -1,9 +1,12 @@
 # Independent validation gate
 
-Run both commands from the same trusted checkout. Use the local Bun binary
-and the two paths printed by the same run of [check:full](../README.md).
-Keep the original receipt under the controller's custody. Run the gate even
-if the runner failed. A missing receipt blocks validation.
+[check:full](../README.md#full-local-validation) invokes the gate in a separate
+process as soon as the receipt is complete, including after failed jobs.
+A failed job keeps exit 1. When the jobs pass, a gate failure blocks the
+runner with exit 2. A missing receipt blocks validation.
+
+To repeat the independent check, use the same trusted checkout and both
+paths from one run. Keep the receipt under the controller's custody.
 
 ```sh
 bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
@@ -59,6 +62,12 @@ atomically publishes the plan's run UUID as a JSON string in
 deadline of 1 to 5000 ms. A stale, missing or invalid marker blocks as infrastructure
 failure. The gate never executes a supplied probe or contacts a network
 endpoint. Use regular local files of at most 1 MiB for all inputs.
+
+Filenames must match the plan exactly, including case. Use UTF-8 JSON
+without a byte order mark. The gate accepts compact `JSON.stringify(value)`
+or two-space `JSON.stringify(value, null, 2)` with an optional final LF.
+The decoded value must reproduce the input in one of these forms. This
+rejects duplicate keys, including contradictory outcomes in the same object.
 
 A provider may split a suite in the original plan by replacing its obligation
 in place with consecutive nonempty shards numbered from 1. Use filenames

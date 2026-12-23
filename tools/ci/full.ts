@@ -166,6 +166,23 @@ function main(home: string) {
     mode: 0o600,
   });
   console.log("Receipt: " + receipt);
+  const gate = Bun.spawnSync(
+    [
+      process.execPath,
+      "--no-install",
+      "--no-env-file",
+      "./tools/ci/gate.ts",
+      dir,
+      receipt,
+    ],
+    {
+      env: { HOME: home, PATH: "/usr/bin:/bin" },
+      stdout: "inherit",
+      stderr: "ignore",
+      timeout: 15_000,
+    },
+  );
+  if (!gate.success && !process.exitCode) process.exitCode = 2;
 }
 try {
   const home = mkdtempSync(join(tmpdir(), "melian-full-home-"));

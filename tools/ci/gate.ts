@@ -36,7 +36,19 @@ function read(path: string, digest?: string): unknown {
     if (!stat.isFile() || stat.size > 1024 * 1024) throw Error();
     const bytes = readFileSync(fd);
     if (digest && Bun.SHA256.hash(bytes, "hex") !== digest) throw Error();
-    return JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes));
+    const decoded = new TextDecoder("utf8", {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(bytes);
+    const text = decoded.endsWith("\n") ? decoded.slice(0, -1) : decoded;
+    const value: unknown = JSON.parse(text);
+    // JSON.parse alone discards earlier values of repeated keys.
+    if (
+      JSON.stringify(value) !== text &&
+      JSON.stringify(value, null, 2) !== text
+    )
+      throw Error();
+    return value;
   } finally {
     closeSync(fd);
   }
@@ -53,7 +65,9 @@ async function ready(path: string, run: string, timeoutMs: number) {
     } catch {
       return false;
     }
-    await Bun.sleep(Math.min(25, Math.max(0, end - performance.now())));
+    const remaining = end - performance.now();
+    if (remaining <= 0) return false;
+    await Bun.sleep(Math.min(25, Math.max(1, Math.floor(remaining / 2))));
   } while (performance.now() < end);
   return false;
 }
@@ -75,10 +89,14 @@ async function gate() {
     process.exitCode = 2;
     return;
   }
+  const files = [
+    "manifest.json",
+    ...plan.obligations.map((item) => item.artifact),
+  ];
   if (
     !isDeepStrictEqual(plan.candidate, currentCandidate()) ||
     control.jobs.length !== plan.obligations.length ||
-    readdirSync(dir).length !== plan.obligations.length + 1
+    !isDeepStrictEqual(readdirSync(dir).sort(), files.sort())
   )
     throw Error();
   let passed = 0;
@@ -106,7 +124,12 @@ async function gate() {
       case "infrastructure_failure":
         blocked.add(job.retry === "passed" ? "flaky" : record.outcome);
         break;
+      case "cached":
+      case "intentionally_skipped":
+      case "not_affected":
+        throw Error();
       default:
+        record satisfies never;
         throw Error();
     }
     passed += record.counts?.passed ?? 0;
