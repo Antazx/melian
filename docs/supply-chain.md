@@ -42,7 +42,9 @@ a local action check that cannot turn green. No command queries a provider.
 workflow YAML and every action.yml or action.yaml. It returns the revision,
 a SHA-256 binding paths to file contents and one subject per distinct
 ecosystem, name and version. Every package.json needs its own package-lock.json.
-The verifier rejects npm-shrinkwrap.json because npm gives it precedence.
+Use canonical lowercase filenames even on case-insensitive volumes. The
+verifier rejects every spelling of npm-shrinkwrap.json because npm gives
+it precedence.
 Keep inventory output out of public logs.
 
 Local action paths use the same revision. Remote actions and reusable

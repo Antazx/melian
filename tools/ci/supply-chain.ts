@@ -126,11 +126,17 @@ function inventory(revision: string) {
     if (!entry) continue;
     const [metadata, path, extra] = entry.split("\t");
     if (!metadata || !path || extra !== undefined) throw new Error("tree");
-    if (/(^|\/)npm-shrinkwrap\.json$/.test(path))
+    // Git preserves case even when npm reads these paths case-insensitively.
+    const filename = path.slice(path.lastIndexOf("/") + 1);
+    const normalized = filename.toLowerCase();
+    if (normalized === "npm-shrinkwrap.json")
       throw new Error("unsupported lock");
-    if (/(^|\/)package\.json$/.test(path))
+    if (normalized === "package.json" || normalized === "package-lock.json") {
+      if (filename !== normalized) throw new Error("ambiguous npm filename");
+    }
+    if (filename === "package.json")
       requiredLocks.add(path.replace(/package\.json$/, "package-lock.json"));
-    const isLock = /(^|\/)package-lock\.json$/.test(path);
+    const isLock = filename === "package-lock.json";
     const isWorkflow = /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(path);
     const isAction = /(^|\/)action\.ya?ml$/i.test(path);
     if (!isLock && !isAction && !isWorkflow) continue;

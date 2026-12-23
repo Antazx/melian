@@ -424,3 +424,17 @@ test.each([
     expect(run(["inventory", commit()]).code).toBe(2);
   },
 );
+
+for (const name of [
+  "NPM-SHRINKWRAP.JSON",
+  "Package.json",
+  "Package-Lock.json",
+]) {
+  test(
+    "rejects ambiguous npm filenames on case-insensitive volumes: " + name,
+    () => {
+      file("tools/loop/" + name, '{"lockfileVersion":3,"packages":{"":{}}}');
+      expect(run(["inventory", commit()]).code).toBe(2);
+    },
+  );
+}
