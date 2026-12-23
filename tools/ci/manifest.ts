@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
-import { fullCommands } from "./commands";
+import { execution, fullCommands } from "./commands";
 
 export const products = ["local-filter", "static-demo"] as const;
 const requiredFiles = {
@@ -48,22 +48,26 @@ const identity = {
 const obligation = z.strictObject({
   ...identity,
   files: z.array(testFile),
-  artifact: z.string().regex(/^[a-z-]+\.json$/),
+  artifact: z.string().regex(/^[a-z-]+(?:-[1-4])?\.json$/),
   required: z.boolean(),
   reason: z.enum(["full", "never-introduced"]),
 });
 const obligations: z.infer<typeof obligation>[] = [];
 for (const [job, command] of fullCommands) {
   const suite = command === "test" ? testSuite[job] : null;
-  obligations.push({
-    job,
-    suite,
-    shard: suite ? 1 : null,
-    files: suite ? requiredFiles[suite] : [],
-    artifact: job + ".json",
-    required: true,
-    reason: "full",
-  });
+  const parts = z.literal([1, 2, 4]).parse(execution[job]?.shards ?? 1);
+  const files = suite ? requiredFiles[suite] : [];
+  if (parts > 1 && (job !== "tests" || parts > files.length)) throw Error();
+  for (let index = 0; index < parts; index++)
+    obligations.push({
+      job,
+      suite,
+      shard: suite ? index + 1 : null,
+      files: files.filter((_, offset) => offset % parts === index),
+      artifact: job + (parts > 1 ? "-" + (index + 1) : "") + ".json",
+      required: true,
+      reason: "full",
+    });
 }
 for (const job of products)
   obligations.push({
@@ -103,6 +107,7 @@ const common = {
   candidate,
   plan: digest,
   ...identity,
+  queueMs: count,
   durationMs: count,
   counts: counts.nullable(),
 };
@@ -145,13 +150,20 @@ export const evidence = z
     z.strictObject({
       ...common,
       outcome: z.literal("infrastructure_failure"),
-      reason: z.enum(["missing-runtime", "invalid-report", "interrupted"]),
+      reason: z.enum([
+        "missing-runtime",
+        "invalid-report",
+        "interrupted",
+        "dependency-failed",
+        "timeout",
+      ]),
     }),
   ])
   .refine((record) => {
-    const job = obligations.find((item) => item.job === record.job);
-    if (!job || job.suite !== record.suite || job.shard !== record.shard)
-      return false;
+    const job = obligations.find(
+      (item) => item.job === record.job && item.shard === record.shard,
+    );
+    if (!job || job.suite !== record.suite) return false;
     const { counts: observed, outcome } = record;
     if (!job.required)
       return outcome === "intentionally_skipped" && observed === null;

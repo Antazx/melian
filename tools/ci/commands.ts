@@ -34,8 +34,16 @@ export const fullCommands = [
     "tsconfig.json",
   ],
   ["loop-types", "./node_modules/typescript/lib/tsc.js", "--noEmit"],
-  ["loop-tests", "test", "--parallel=4"],
+  ["loop-tests", "test", "--isolate"],
 ] as const;
+
+type Job = (typeof fullCommands)[number][0];
+export const execution: Record<
+  string,
+  { after?: Job[]; exclusive?: boolean; timeoutMs?: number; shards?: 2 | 4 }
+> = {
+  "loop-tests": { exclusive: true },
+};
 
 export function commandDirectory(
   job: (typeof fullCommands)[number][0],

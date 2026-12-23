@@ -8,8 +8,9 @@ import {
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import type { z } from "zod";
-import { fullCommands, commandDirectory } from "./commands";
+import { fullCommands, commandDirectory, execution } from "./commands";
 import { parseJUnit } from "./junit";
+import { processLimit, schedule } from "./scheduler";
 import { currentCandidate, evidence, fullPlan, products } from "./manifest";
 
 type Result = z.infer<typeof evidence>;
@@ -17,13 +18,14 @@ type Verdict<T extends Result = Result> = T extends Result
   ? Pick<T, "outcome" | "reason" | "counts">
   : never;
 
-function execute(
+async function execute(
   job: Result["job"],
   files: string[],
   file: string,
   report: string,
   home: string,
-): Verdict {
+  limit: number,
+): Promise<Verdict> {
   const command = fullCommands.find(([id]) => id === job);
   if (!command && !products.some((product) => product === job)) throw Error();
   if (!command)
@@ -55,9 +57,24 @@ function execute(
     };
   const reporter =
     tool === "test" ? ["--reporter=junit", "--reporter-outfile=" + report] : [];
+  const workers =
+    job === "loop-tests" && limit > 1 ? ["--parallel=" + limit] : [];
+  const inputs = execution[job]?.shards ? files.map((path) => "./" + path) : [];
+  const deadline = AbortSignal.timeout(
+    execution[job]?.timeoutMs ?? (loop ? 600_000 : 120_000),
+  );
   try {
-    const result = Bun.spawnSync(
-      [bun, "--no-install", "--no-env-file", tool, ...args, ...reporter],
+    const result = Bun.spawn(
+      [
+        bun,
+        "--no-install",
+        "--no-env-file",
+        tool,
+        ...args,
+        ...workers,
+        ...inputs,
+        ...reporter,
+      ],
       {
         cwd,
         env: {
@@ -68,13 +85,15 @@ function execute(
         },
         stdout: "ignore",
         stderr: "ignore",
-        timeout: loop ? 600_000 : 120_000,
+        signal: deadline,
+        killSignal: "SIGKILL",
       },
     );
-    if (result.signalCode)
+    await result.exited;
+    if (deadline.aborted || result.signalCode)
       return {
         outcome: "infrastructure_failure",
-        reason: "interrupted",
+        reason: deadline.aborted ? "timeout" : "interrupted",
         counts: null,
       };
     let totals = null;
@@ -109,8 +128,9 @@ function execute(
   }
 }
 
-function main(home: string) {
+async function main(home: string) {
   if (process.argv.length !== 2) throw Error();
+  const limit = processLimit();
   const expected = fullPlan();
   const dir = mkdtempSync(join(tmpdir(), "melian-full-"));
   const file = join(dir, "manifest.json");
@@ -118,37 +138,72 @@ function main(home: string) {
   const plan = Bun.SHA256.hash(content, "hex");
   writeFileSync(file, content, { flag: "wx" });
   console.log("Evidence: " + dir);
-  for (const {
-    job,
-    suite,
-    shard,
-    artifact,
-    required,
-    files,
-  } of expected.obligations) {
-    const start = performance.now();
-    const verdict = execute(job, files, file, join(dir, job + ".xml"), home);
-    const record = evidence.parse({
-      version: 1,
-      candidate: expected.candidate,
-      plan,
-      job,
-      suite,
-      shard,
-      durationMs: Math.round(performance.now() - start),
-      ...verdict,
-    });
-    writeFileSync(join(dir, artifact), JSON.stringify(record, null, 2) + "\n", {
-      flag: "wx",
-    });
+  const queued = performance.now();
+  const parts: NonNullable<Result["counts"]>[] = [];
+  await schedule(
+    expected.obligations,
+    limit,
+    async ({ job, suite, shard, artifact, required, files }, blocked) => {
+      const start = performance.now();
+      const worker = mkdtempSync(join(home, "worker-"));
+      const verdict: Verdict = blocked
+        ? {
+            outcome: "infrastructure_failure",
+            reason: "dependency-failed",
+            counts: null,
+          }
+        : await execute(
+            job,
+            files,
+            file,
+            join(worker, "result.xml"),
+            worker,
+            limit,
+          );
+      const record = evidence.parse({
+        version: 1,
+        candidate: expected.candidate,
+        plan,
+        job,
+        suite,
+        shard,
+        queueMs: required ? Math.round(start - queued) : 0,
+        durationMs:
+          blocked || !required ? 0 : Math.round(performance.now() - start),
+        ...verdict,
+      });
+      writeFileSync(
+        join(dir, artifact),
+        JSON.stringify(record, null, 2) + "\n",
+        {
+          flag: "wx",
+        },
+      );
+      console.log(
+        job,
+        record.outcome,
+        record.reason,
+        record.queueMs + " ms queued",
+        record.durationMs + " ms",
+        record.counts ?? "",
+      );
+      if (required && record.outcome !== "passed") process.exitCode = 1;
+      if (job === "tests" && record.counts) parts.push(record.counts);
+      return record.outcome === "passed";
+    },
+  );
+  if (execution["tests"]?.shards === parts.length) {
+    const total = (key: "passed" | "failed" | "skipped") =>
+      parts.reduce((sum, part) => sum + part[key], 0);
     console.log(
-      job,
-      record.outcome,
-      record.reason,
-      record.durationMs + " ms",
-      record.counts ?? "",
+      "tests merged",
+      total("passed"),
+      "passed",
+      total("failed"),
+      "failed",
+      total("skipped"),
+      "skipped",
     );
-    if (required && record.outcome !== "passed") process.exitCode = 1;
   }
   if (
     JSON.stringify(expected.candidate) !== JSON.stringify(currentCandidate()) ||
@@ -159,7 +214,7 @@ function main(home: string) {
 try {
   const home = mkdtempSync(join(tmpdir(), "melian-full-home-"));
   try {
-    main(home);
+    await main(home);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

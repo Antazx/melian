@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import {
+  appendFileSync,
   copyFileSync,
   mkdtempSync,
   mkdirSync,
@@ -9,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { parseJUnit } from "./junit";
 import { manifest, evidence } from "./manifest";
@@ -29,7 +30,7 @@ afterEach(() => {
   for (const cwd of fixtures.splice(0)) rmSync(cwd, { recursive: true });
 });
 
-function project() {
+function project(environment: Record<string, string> = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "melian-full-"));
   fixtures.push(cwd);
   const file = (path: string) => join(cwd, path);
@@ -41,6 +42,7 @@ function project() {
         TMPDIR: cwd + "/tmp",
         PATH: "/usr/bin:/bin",
         GH_TOKEN: "synthetic-secret",
+        ...environment,
       },
     });
   mkdirSync(file("tools/ci"), { recursive: true });
@@ -48,6 +50,7 @@ function project() {
   for (const path of [
     "package.json",
     "tools/ci/full.ts",
+    "tools/ci/scheduler.ts",
     "tools/ci/manifest.ts",
     "tools/ci/junit.ts",
     "tools/ci/commands.ts",
@@ -87,11 +90,15 @@ test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeG
     ).exitCode,
   ).toBe(0);
 
-  function check() {
+  function invokeFull() {
     const result = run(process.execPath, "--no-install", "run", "check:full");
     const directory = result.stdout.toString().match(/^Evidence: (.+)$/m)?.[1];
     if (!directory) throw Error("missing evidence directory");
     const raw = (name: string) => readFileSync(join(directory, name), "utf8");
+    return { result, raw };
+  }
+  function check() {
+    const { result, raw } = invokeFull();
     const report = (job: string) =>
       evidence.parse(JSON.parse(raw(job + ".json")));
     const plan = manifest.parse(JSON.parse(raw("manifest.json")));
@@ -101,6 +108,7 @@ test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeG
     file,
     run,
     check,
+    invokeFull,
     head: run("git", "rev-parse", "HEAD").stdout.toString().trim(),
   };
 }
@@ -237,6 +245,7 @@ test("versioned evidence rejects malformed fields and distinguishes each outcome
     { outcome: "intentionally_skipped", reason: "never-introduced" },
     { extra: true },
     { durationMs: -1 },
+    { queueMs: -1 },
     { counts: { passed: 0, failed: -1, skipped: 0 } },
     { plan: "invalid" },
     { outcome: "unknown" },
@@ -354,3 +363,211 @@ test("child jobs get a temporary home without inherited or dotenv credentials", 
   );
   expect(check().report("tests").outcome).toBe("passed");
 });
+
+test("full evidence records queue and execution time for each obligation", () => {
+  const { plan, report } = project().check();
+  for (const { job } of plan.obligations) {
+    expect(report(job).queueMs).toBeGreaterThanOrEqual(0);
+    expect(report(job).durationMs).toBeGreaterThanOrEqual(0);
+  }
+});
+
+test("full validation overlaps independent jobs in isolated homes with the same verdicts as serial execution", () => {
+  const environment = { MELIAN_FULL_JOBS: "1" };
+  const { file, check } = project(environment);
+  appendFileSync(
+    file("tools/ci/commands.ts"),
+    `
+    import os from "node:os";
+    os.availableParallelism = () => 6;
+    os.freemem = () => 8 * 1024 ** 3;
+  `,
+  );
+  for (const [name, path] of [
+    ["format", "prettier/bin/prettier.cjs"],
+    ["lint", "eslint/bin/eslint.js"],
+  ] as const) {
+    mkdirSync(dirname(file("node_modules/" + path)), { recursive: true });
+    writeFileSync(
+      file("node_modules/" + path),
+      `
+      const { appendFileSync, writeFileSync } = require("node:fs");
+      writeFileSync(process.env.HOME + "/worker", "", { flag: "wx" });
+      appendFileSync("tmp/events", "${name} start\\n");
+      Bun.sleepSync(150);
+      appendFileSync("tmp/events", "${name} end\\n");
+    `,
+    );
+  }
+  const events = () =>
+    readFileSync(file("tmp/events"), "utf8").trim().split("\n");
+  const serial = check();
+  const ordered = ["format start", "format end", "lint start", "lint end"];
+  expect(events()).toEqual(ordered);
+  expect(serial.report("lint").queueMs).toBeGreaterThan(0);
+  writeFileSync(file("tmp/events"), "");
+  environment.MELIAN_FULL_JOBS = "2";
+  const parallel = check();
+  expect(events().slice(0, 2).sort()).toEqual(["format start", "lint start"]);
+  for (const { job } of serial.plan.obligations) {
+    const { outcome, reason, counts } = serial.report(job);
+    expect(parallel.report(job)).toMatchObject({ outcome, reason, counts });
+  }
+  for (const constraint of [
+    "os.availableParallelism = () => 2;",
+    "os.availableParallelism = () => 6; os.freemem = () => 1024 ** 3;",
+  ]) {
+    appendFileSync(file("tools/ci/commands.ts"), constraint + "\n");
+    writeFileSync(file("tmp/events"), "");
+    check();
+    expect(events()).toEqual(ordered);
+  }
+}, 15000);
+
+test("full validation refuses invalid process limits before starting jobs", () => {
+  for (const value of ["0", "5", "1.5", "PRIVATE"]) {
+    const { run } = project({ MELIAN_FULL_JOBS: value });
+    const result = run(process.execPath, "--no-install", "run", "check:full");
+    expect(result.exitCode).toBe(2);
+    expect(result.stdout.toString()).not.toContain("Evidence:");
+    expect(result.stderr.toString()).not.toContain("PRIVATE");
+  }
+});
+
+test("dependent jobs wait for success and heavy inference has an exclusive slot", () => {
+  const { file, check } = project({ MELIAN_FULL_JOBS: "4" });
+  appendFileSync(
+    file("tools/ci/commands.ts"),
+    `
+    Object.assign(execution, {
+      format: { after: ["lint"] },
+      types: { exclusive: true },
+      docs: { after: ["types", "format"] },
+    });
+  `,
+  );
+  for (const [name, path] of [
+    ["format", "node_modules/prettier/bin/prettier.cjs"],
+    ["lint", "node_modules/eslint/bin/eslint.js"],
+    ["inference", "node_modules/typescript/lib/tsc.js"],
+    ["docs", "tools/ci/docs.ts"],
+  ] as const) {
+    mkdirSync(dirname(file(path)), { recursive: true });
+    writeFileSync(
+      file(path),
+      `
+      const { appendFileSync } = require("node:fs");
+      appendFileSync("tmp/events", "${name} start\\n");
+      Bun.sleepSync(40);
+      appendFileSync("tmp/events", "${name} end\\n");
+    `,
+    );
+  }
+  const events = () =>
+    readFileSync(file("tmp/events"), "utf8").trim().split("\n");
+  expect(check().report("docs").outcome).toBe("passed");
+  const trace = events();
+  const start = trace.indexOf("inference start");
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(trace[start + 1]).toBe("inference end");
+  expect(trace.indexOf("lint end")).toBeLessThan(trace.indexOf("format start"));
+  expect(trace.slice(-2)).toEqual(["docs start", "docs end"]);
+  writeFileSync(file("tmp/events"), "");
+  writeFileSync(file("node_modules/eslint/bin/eslint.js"), "process.exit(1);");
+  const failure = check();
+  expect(events()).toEqual(["inference start", "inference end"]);
+  for (const job of ["format", "docs"])
+    expect(failure.report(job)).toMatchObject({
+      outcome: "infrastructure_failure",
+      reason: "dependency-failed",
+      durationMs: 0,
+    });
+});
+
+test("a worker that ignores termination times out and leaves independent reports intact", () => {
+  const { file, check } = project();
+  appendFileSync(
+    file("tools/ci/commands.ts"),
+    "execution.docs = { timeoutMs: 100 };\n",
+  );
+  writeFileSync(
+    file("tools/ci/docs.ts"),
+    `
+    process.on("SIGTERM", () => {});
+    await Bun.sleep(1250);
+  `,
+  );
+  const { report } = check();
+  expect(report("docs")).toMatchObject({
+    outcome: "infrastructure_failure",
+    reason: "timeout",
+  });
+  expect(report("tests").outcome).toBe("passed");
+});
+
+test("a malformed shard count cannot remove a required suite from the plan", () => {
+  const { file, run } = project();
+  appendFileSync(
+    file("tools/ci/commands.ts"),
+    "execution.tests = { shards: 0 };\n",
+  );
+  const result = run(process.execPath, "--no-install", "run", "check:full");
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stdout.toString()).not.toContain("Evidence:");
+});
+
+test("synthetic shards merge complete reports only and retain the other workers on failure", () => {
+  const { file, invokeFull } = project();
+  appendFileSync(
+    file("tools/ci/commands.ts"),
+    'execution.docs = { after: ["tests"] };\n',
+  );
+  writeFileSync(file("tools/ci/docs.ts"), "process.exit(0);");
+  function trial() {
+    const { result, raw } = invokeFull();
+    const stdout = result.stdout.toString();
+    const shard = (index: number): unknown =>
+      JSON.parse(raw("tests-" + index + ".json"));
+    const docs: unknown = JSON.parse(raw("docs.json"));
+    return { stdout, shard, docs };
+  }
+  for (const workers of [2, 4]) {
+    appendFileSync(
+      file("tools/ci/commands.ts"),
+      `execution.tests = { shards: ${workers} };\n`,
+    );
+    const { stdout, shard, docs } = trial();
+    expect(docs).toMatchObject({ outcome: "passed" });
+    expect(stdout).toContain(
+      `tests merged ${rootTests.length} passed 0 failed 0 skipped`,
+    );
+    for (let index = 1; index <= workers; index++)
+      expect(shard(index)).toMatchObject({
+        job: "tests",
+        shard: index,
+        outcome: "passed",
+      });
+  }
+  writeFileSync(
+    file("tools/bootstrap.test.ts"),
+    'import {test} from "bun:test";test("fixture",()=>{throw Error()});',
+  );
+  const failed = trial();
+  expect(failed.shard(1)).toMatchObject({
+    outcome: "failed",
+    reason: "nonzero-exit",
+  });
+  expect(failed.shard(4)).toMatchObject({ outcome: "passed" });
+  expect(failed.stdout).toContain(
+    `tests merged ${rootTests.length - 1} passed 1 failed 0 skipped`,
+  );
+  writeFileSync(file("tools/bootstrap.test.ts"), "process.exit(0);");
+  const missing = trial();
+  expect(missing.docs).toMatchObject({ reason: "dependency-failed" });
+  expect(missing.shard(1)).toMatchObject({
+    outcome: "infrastructure_failure",
+    reason: "invalid-report",
+  });
+  expect(missing.shard(4)).toMatchObject({ outcome: "passed" });
+  expect(missing.stdout).not.toContain("tests merged");
+}, 15000);
