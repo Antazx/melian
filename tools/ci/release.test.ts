@@ -2,6 +2,7 @@ import { afterEach, expect, test, setSystemTime } from "bun:test";
 import {
   readFileSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -234,6 +235,52 @@ test("old receipts remain inspectable for rollback but cannot validate changed i
   );
   writeFileSync(file("tsconfig.json"), "{}");
   expect(release(...filter, "--verify", fresh.path, fresh.sha256).code).toBe(1);
+});
+
+test("rollback reads an approved earlier source without executing it or accepting it as current", () => {
+  const { release, file } = project();
+  const demo = ["static-demo", "demo-v0.1.0"] as const;
+  const receipt = receiptSchema.parse(
+    JSON.parse(release(...demo, "--rehearse", "darwin-arm64").output),
+  );
+  const { evidence, ...subject } = verifyCandidate(
+    receipt.path,
+    receipt.sha256,
+  );
+  const marker = file("SENTINEL");
+  const path = join(dirname(receipt.path), "earlier.json");
+  const { binding, ...observed } = evidence;
+  for (const content of [
+    "await Bun.write(" +
+      JSON.stringify(marker) +
+      ',"executed");\n' +
+      subject.artifact.content,
+    'import "./tools/loop/delivery.ts";',
+  ]) {
+    const artifact = { content, sha256: Bun.SHA256.hash(content, "hex") };
+    const prior = { ...subject, artifact };
+    const priorBinding = Bun.SHA256.hash(
+      JSON.stringify([prior, observed]),
+      "hex",
+    );
+    expect(priorBinding).not.toBe(binding);
+    const bytes = JSON.stringify({
+      ...prior,
+      evidence: { binding: priorBinding, ...observed },
+    });
+    const approved = Bun.SHA256.hash(bytes, "hex");
+    writeFileSync(path, bytes);
+    expect(() => verifyCandidate(path, receipt.sha256)).toThrow(
+      /^invalid_evidence$/,
+    );
+    expect(verifyCandidate(path, approved).artifact.content).toBe(content);
+    expect(release(...demo, "--verify", path, approved)).toEqual({
+      code: 1,
+      output: "",
+      error: "check:release stale_evidence\n",
+    });
+    expect(existsSync(marker)).toBe(false);
+  }
 });
 
 test("the approved digest and the product-specific evidence are checked independently", () => {

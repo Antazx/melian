@@ -66,7 +66,7 @@ const subject = z.strictObject({
     model: digest,
     rules: digest,
   }),
-  artifact: z.strictObject({ content: z.string(), sha256: digest }),
+  artifact: z.strictObject({ content: z.string().regex(/\S/), sha256: digest }),
   license: z.string().regex(/\S/),
   notice: z.string().regex(/\S/),
   sbom: z.strictObject({
@@ -244,7 +244,6 @@ export function verifyCandidate(path: string, sha256: string): Candidate {
     const component = sbom.components[0];
     request.parse([product, tag]);
     if (
-      artifact.content !== payload[product] ||
       artifact.sha256 !== hash(artifact.content) ||
       component.name !== product ||
       component.version !== tag ||
@@ -323,6 +322,7 @@ export function checkRelease(args: readonly string[]): Check {
     if (
       product !== candidate.product ||
       tag !== candidate.tag ||
+      candidate.artifact.content !== payload[product] ||
       !isDeepStrictEqual(candidate.provenance, inputs()) ||
       candidate.license !== readFileSync("LICENSE", "utf8") ||
       candidate.notice !== readFileSync("NOTICE", "utf8")

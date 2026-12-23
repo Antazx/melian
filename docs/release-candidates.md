@@ -72,8 +72,12 @@ creation or publication takes place.
   production path. A digest identifies bytes and grants no approval.
 
 The [reader](../tools/ci/release.ts) exposes `verifyCandidate(path, sha256)`
-for inspecting previously approved bytes without rebuilding them or
-requiring the current HEAD. Use `checkRelease` for current validation.
+for inspecting retained bytes without rebuilding, executing them or
+requiring the current HEAD or fixture source. The caller must supply an
+independently approved digest. The reader checks integrity and the evidence
+contract. It cannot grant approval. Use `checkRelease` for current validation.
+Only the exact built-in source for that product is accepted as current,
+which excludes development tools and other replacement programs.
 Rollback still requires compatibility and security review. See
 [ADR 0003](adr/0003-promote-verified-artifacts.md).
 
