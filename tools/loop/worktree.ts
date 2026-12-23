@@ -9,10 +9,11 @@ export function runCommand(command: string[]): string {
     timeout: 15000,
   });
   if (result.exitCode !== 0) throw Error();
-  return result.stdout.toString().trim();
+  const output = result.stdout.toString();
+  return command.includes("-z") ? output : output.trim();
 }
 
-function git(root: string, ...args: string[]) {
+export function git(root: string, ...args: string[]): string {
   return runCommand(["git", "-C", root, ...args]);
 }
 
@@ -75,12 +76,12 @@ export function prepareTree(
   verifyTree(target, path, ref, revision);
 }
 
-function verifyTree(
+export function verifyTree(
   target: string,
   path: string,
   ref: string,
   revision: string,
-) {
+): void {
   const registration = git(target, "worktree", "list", "--porcelain", "-z")
     .split("\0\0")
     .find((entry) => entry.startsWith("worktree " + path + "\0"));

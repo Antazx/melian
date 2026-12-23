@@ -1,6 +1,8 @@
-import { afterEach } from "bun:test";
+import { z } from "zod";
+import { afterEach, expect } from "bun:test";
 import {
   realpathSync,
+  readFileSync,
   mkdtempSync,
   mkdirSync,
   writeFileSync,
@@ -17,6 +19,7 @@ export function fixture(
   change: Record<string, unknown> = {},
   origin = "https://github.com/Antazx/melian.git",
   overrides: Record<string, unknown> = {},
+  implementation?: unknown,
 ) {
   const home = mkdtempSync(join(realpathSync(tmpdir()), "mission-"));
   homes.push(home);
@@ -32,6 +35,7 @@ export function fixture(
     join(state, "policy.json"),
     JSON.stringify({
       account: "operator",
+      implementation,
       requirements:
         "c3bb542e69692beed49a5a9e8b6454b21a93ec01987bb818344ec5286eb9b171",
     }),
@@ -86,6 +90,12 @@ export function fixture(
 set -eu
 echo "$*" >> "$HOME/calls"
 case "$*" in
+"api --hostname github.com --method GET user")
+  if test -f "$HOME/offline"; then echo "dial tcp: lookup api.github.com: no such host" >&2; exit 1; fi
+  if test -f "$HOME/rejected"; then echo '{"status":"403"}'; exit 1; fi
+  if test -f "$HOME/mutate"; then echo manual > "$(cat "$HOME/mutate")/value.ts"; fi
+  cat "$HOME/reply-0";;
+"pr "*|"issue "*) touch "$HOME/unauthorized"; exit 0;;
 "api --hostname github.com --method POST ${issue}/assignees -f assignees[]=operator")
   if test -f "$HOME/pause"; then
     touch "$HOME/entered"
@@ -122,5 +132,86 @@ esac`,
     branch,
     owned,
     start: () => run("start", "3", target),
+  };
+}
+
+export function pilot(implementation?: unknown) {
+  const { run, home, target, start, env, ticket, branch, owned } = fixture(
+    {},
+    undefined,
+    {},
+    implementation,
+  );
+  function git(root: string, ...args: string[]) {
+    const r = Bun.spawnSync(["/usr/bin/git", "-C", root, ...args], {
+      env: { HOME: home, PATH: "/usr/bin:/bin" },
+    });
+    if (r.exitCode !== 0) throw Error(r.stderr.toString());
+    return r.stdout.toString().trim();
+  }
+  const remote = join(home, "remote");
+  git(home, "init", "-b", "develop", remote);
+  writeFileSync(join(remote, "base"), "integrated");
+  git(remote, "add", "base");
+  git(
+    remote,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@ci.example",
+    "commit",
+    "-m",
+    "base",
+  );
+  const sha = git(remote, "rev-parse", "HEAD");
+  writeFileSync(branch, JSON.stringify({ name: "develop", commit: { sha } }));
+  writeFileSync(
+    join(home, "git"),
+    `#!/bin/sh
+set -eu
+echo "$*" >> "$HOME/git-calls"
+case " $* " in
+*" fetch "*)
+ test ! -f "$HOME/fail-fetch" || exit 1
+ exec /usr/bin/git -c "url.file://$HOME/remote.insteadOf=https://github.com/Antazx/melian.git" "$@";;
+*" commit "*)
+ /usr/bin/git "$@"
+ test ! -f "$HOME/interrupt-commit" || kill -KILL "$PPID"
+ exit 0;;
+*" worktree add "*)
+ /usr/bin/git "$@"
+ test ! -f "$HOME/interrupt-tree" || kill -KILL "$PPID"
+ exit 0;;
+esac
+exec /usr/bin/git "$@"`,
+    { mode: 0o700 },
+  );
+  git(target, "config", "user.name", "Test");
+  git(target, "config", "user.email", "test@ci.example");
+  const result = start();
+  expect(result.code).toBe(0);
+  const { id } = z.object({ id: z.uuid() }).parse(JSON.parse(result.out));
+  const claim = () => run("claim", id, target, "--approve-assignment");
+  const posts = () =>
+    readFileSync(join(home, "calls"), "utf8").split("POST").length - 1;
+  const tree = join(home, ".codex/worktrees", "mission-" + id, "melian");
+  const resume = () => run("claim", id, target);
+  const signal = (name: string) => writeFileSync(join(home, name), "");
+  return {
+    git,
+    home,
+    run,
+    target,
+    remote,
+    sha,
+    id,
+    claim,
+    posts,
+    env,
+    ticket,
+    owned,
+    tree,
+    resume,
+    signal,
   };
 }

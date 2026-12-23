@@ -7,78 +7,8 @@ import {
   unlinkSync,
 } from "node:fs";
 import { join } from "node:path";
-import { fixture } from "./fixture";
-import { z } from "zod";
+import { pilot } from "./fixture";
 
-function pilot() {
-  const { run, home, target, start, env, ticket, branch, owned } = fixture();
-  function git(root: string, ...args: string[]) {
-    const r = Bun.spawnSync(["/usr/bin/git", "-C", root, ...args], {
-      env: { HOME: home, PATH: "/usr/bin:/bin" },
-    });
-    if (r.exitCode !== 0) throw Error(r.stderr.toString());
-    return r.stdout.toString().trim();
-  }
-  const remote = join(home, "remote");
-  git(home, "init", "-b", "develop", remote);
-  writeFileSync(join(remote, "base"), "integrated");
-  git(remote, "add", "base");
-  git(
-    remote,
-    "-c",
-    "user.name=Test",
-    "-c",
-    "user.email=test@ci.example",
-    "commit",
-    "-m",
-    "base",
-  );
-  const sha = git(remote, "rev-parse", "HEAD");
-  writeFileSync(branch, JSON.stringify({ name: "develop", commit: { sha } }));
-  writeFileSync(
-    join(home, "git"),
-    `#!/bin/sh
-set -eu
-echo "$*" >> "$HOME/git-calls"
-case " $* " in
-*" fetch "*)
- test ! -f "$HOME/fail-fetch" || exit 1
- exec /usr/bin/git -c "url.file://$HOME/remote.insteadOf=https://github.com/Antazx/melian.git" "$@";;
-*" worktree add "*)
- /usr/bin/git "$@"
- test ! -f "$HOME/interrupt-tree" || kill -KILL "$PPID"
- exit 0;;
-esac
-exec /usr/bin/git "$@"`,
-    { mode: 0o700 },
-  );
-  const result = start();
-  expect(result.code).toBe(0);
-  const { id } = z.object({ id: z.uuid() }).parse(JSON.parse(result.out));
-  const claim = () => run("claim", id, target, "--approve-assignment");
-  const posts = () =>
-    readFileSync(join(home, "calls"), "utf8").split("POST").length - 1;
-  const tree = join(home, ".codex/worktrees", "mission-" + id, "melian");
-  const resume = () => run("claim", id, target);
-  const signal = (name: string) => writeFileSync(join(home, name), "");
-  return {
-    git,
-    home,
-    run,
-    target,
-    remote,
-    sha,
-    id,
-    claim,
-    posts,
-    env,
-    ticket,
-    owned,
-    tree,
-    resume,
-    signal,
-  };
-}
 test("supervised assignment prepares the fetched develop in a separate worktree", () => {
   const { claim, posts, git, sha, target, home, id } = pilot();
   const result = claim();
