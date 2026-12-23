@@ -10,6 +10,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import type { z } from "zod";
 import { fullCommands, commandDirectory } from "./commands";
+import { formatCache, cacheDirectory } from "./static-cache";
 import { jobVerdict } from "./junit";
 import {
   currentCandidate,
@@ -96,7 +97,7 @@ function execute(
 }
 
 function main(home: string) {
-  if (process.argv.length !== 2) throw Error();
+  const cache = cacheDirectory(process.argv.slice(2));
   const started = performance.now();
   const measurements = [];
   const expected = fullPlan();
@@ -107,6 +108,7 @@ function main(home: string) {
   writeFileSync(file, content, { flag: "wx" });
   console.log("Evidence: " + dir);
   const ready = performance.now();
+  let pendingFormat: ReturnType<typeof formatCache>;
   const jobs = [];
   for (const {
     job,
@@ -118,14 +120,18 @@ function main(home: string) {
   } of expected.obligations) {
     const start = performance.now();
     const usage: Usage = { cpuUs: null, peakBytes: null };
-    const verdict = execute(
-      job,
-      files,
-      file,
-      join(dir, job + ".xml"),
-      home,
-      usage,
-    );
+    const entry =
+      job === "loop-format" && cache
+        ? formatCache(cache, expected.candidate.files)
+        : undefined;
+    const verdict: Verdict = entry?.hit
+      ? { outcome: "cached", reason: "cache-hit", counts: null }
+      : execute(job, files, file, join(dir, job + ".xml"), home, usage);
+    if (entry && cache && verdict.outcome === "passed") {
+      if (formatCache(cache, expected.candidate.files)?.key !== entry.key)
+        throw Error();
+      pendingFormat = entry;
+    }
     const record = evidence.parse({
       version: 1,
       candidate: expected.candidate,
@@ -146,6 +152,7 @@ function main(home: string) {
     jobs.push({
       artifact,
       outcome: verdict.outcome,
+      cacheKey: verdict.outcome === "cached" ? entry?.key : undefined,
       sha256: Bun.SHA256.hash(bytes, "hex"),
     });
     console.log(
@@ -155,7 +162,8 @@ function main(home: string) {
       record.durationMs + " ms",
       record.counts ?? "",
     );
-    if (required && record.outcome !== "passed") process.exitCode = 1;
+    if (required && record.outcome !== "passed" && record.outcome !== "cached")
+      process.exitCode = 1;
   }
   if (
     JSON.stringify(expected.candidate) !== JSON.stringify(currentCandidate()) ||
@@ -176,6 +184,7 @@ function main(home: string) {
       "./tools/ci/gate.ts",
       dir,
       receipt,
+      ...(cache ? ["--local-cache", cache] : []),
     ],
     {
       env: { HOME: home, PATH: "/usr/bin:/bin" },
@@ -185,6 +194,13 @@ function main(home: string) {
     },
   );
   if (!gate.success && !process.exitCode) process.exitCode = 2;
+  if (
+    gate.success &&
+    cache &&
+    pendingFormat &&
+    formatCache(cache, expected.candidate.files)?.key === pendingFormat.key
+  )
+    pendingFormat.save();
 
   // Metrics are diagnostic. Validate and write them only after the gate has run.
   try {

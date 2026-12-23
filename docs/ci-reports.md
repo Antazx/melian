@@ -8,8 +8,9 @@ Full validation runs the [independent gate](ci-gate.md) before writing
 metrics. Its decision is recorded in `gate`. A rejection determines the
 report status even when every job passed. Earlier samples without a gate
 decision are read separately for timing comparisons. A declared pass requires
-all registered jobs to have run and passed, with only the planned product
-exclusions. Both validators give a fixed error if a metrics sample is invalid
+all registered checks to pass, subject to the planned product exclusions and
+the [local cache exception](ci-cache.md) for `loop-format`. The gate verifies
+the cache entry independently. Both validators give a fixed error if a metrics sample is invalid
 or cannot be written. They preserve any prior failure code and otherwise
 return exit 2.
 

@@ -43,7 +43,11 @@ first matching condition below determines the result.
 | 0 | `passed` | Every required job passed and all exclusions match the plan |
 
 A full plan permits `intentionally_skipped` only for the two products marked
-`never-introduced`. A cache hit or `not_affected` cannot satisfy required work.
+`never-introduced`. `not_affected` cannot satisfy required work. Only `loop-format`
+can report `cached`. Pass the same `--local-cache "$cache"` after both paths
+to replay a [cached run](ci-cache.md). The gate recomputes the current key,
+checks the private entry and compares it with `cacheKey` in the trusted
+receipt. A missing or corrupt entry invalidates the replay.
 The gate never reruns a job, switches providers or fills in absent reports.
 Use a fresh run for a changed candidate. Keep evidence outside the checkout.
 

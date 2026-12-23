@@ -88,7 +88,7 @@ export const measurement = z
   .refine(
     ({ mode, cohort }) => mode === "fast" || cohort.fastJobs === undefined,
   )
-  .refine(({ mode, gate, jobs }) => {
+  .refine(({ mode, gate, jobs, cohort }) => {
     if (gate === undefined) return true;
     if (mode !== "full") return false;
     // The gate can reject its inputs or fail to start independently of job results.
@@ -97,7 +97,11 @@ export const measurement = z
     if (jobs.length !== jobName.options.length) return false;
     const outcomes = new Set(jobs.map((row) => row.outcome));
     if (
-      outcomes.has("cached") ||
+      jobs.some(
+        (row) =>
+          row.outcome === "cached" &&
+          (row.job !== "loop-format" || cohort.location !== "local"),
+      ) ||
       outcomes.has("not_affected") ||
       outcomes.has("infrastructure_failure")
     )

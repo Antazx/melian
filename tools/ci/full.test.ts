@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   readdirSync,
   mkdtempSync,
@@ -34,7 +35,10 @@ afterEach(() => {
   for (const cwd of fixtures.splice(0)) rmSync(cwd, { recursive: true });
 });
 
-function project(home?: string, hosted = false) {
+function project(
+  cacheArgs: string[] = [],
+  settings: Record<string, string> = {},
+) {
   const cwd = mkdtempSync(join(tmpdir(), "melian-full-"));
   fixtures.push(cwd);
   const file = (path: string) => join(cwd, path);
@@ -42,11 +46,11 @@ function project(home?: string, hosted = false) {
     Bun.spawnSync(args, {
       cwd,
       env: {
-        HOME: home ?? cwd,
-        GITHUB_ACTIONS: hosted ? "true" : "false",
+        HOME: cwd,
         TMPDIR: cwd + "/tmp",
         PATH: "/usr/bin:/bin",
         GH_TOKEN: "synthetic-secret",
+        ...settings,
       },
     });
   mkdirSync(file("tools/ci"), { recursive: true });
@@ -54,6 +58,7 @@ function project(home?: string, hosted = false) {
   for (const path of [
     "package.json",
     "tools/ci/full.ts",
+    "tools/ci/static-cache.ts",
     "tools/ci/gate.ts",
     "tools/ci/report.ts",
     "tools/ci/manifest.ts",
@@ -96,20 +101,31 @@ test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeG
     ).exitCode,
   ).toBe(0);
 
-  function check() {
-    const result = run(process.execPath, "--no-install", "run", "check:full");
+  function execute() {
+    const result = run(
+      process.execPath,
+      "--no-install",
+      "run",
+      "check:full",
+      ...cacheArgs,
+    );
     const directory = result.stdout.toString().match(/^Evidence: (.+)$/m)?.[1];
     if (!directory) throw Error("missing evidence directory");
     const raw = (name: string) => readFileSync(join(directory, name), "utf8");
     const report = (job: string) =>
       evidence.parse(JSON.parse(raw(job + ".json")));
-    const plan = manifest.parse(JSON.parse(raw("manifest.json")));
-    return { result, plan, report, raw, directory };
+    return { result, report, raw, directory };
+  }
+  function check() {
+    const execution = execute();
+    const plan = manifest.parse(JSON.parse(execution.raw("manifest.json")));
+    return { ...execution, plan };
   }
   return {
     file,
     run,
     check,
+    execute,
     head: run("git", "rev-parse", "HEAD").stdout.toString().trim(),
   };
 }
@@ -386,13 +402,13 @@ test("failed full validation still publishes private job measurements outside th
 test("historical measurements stay outside the checkout and hosted runs produce only an artifact", () => {
   const home = mkdtempSync(join(tmpdir(), "melian-history-"));
   fixtures.push(home);
-  const local = project(home).check();
+  const local = project([], { HOME: home }).check();
   const path = join(home, ".local/state/melian/ci");
   expect(readdirSync(path)).toEqual([local.plan.run + ".json"]);
   expect(readFileSync(join(path, local.plan.run + ".json"), "utf8")).toEqual(
     readFileSync(local.directory + ".metrics.json", "utf8"),
   );
-  const hosted = project(home, true).check();
+  const hosted = project([], { HOME: home, GITHUB_ACTIONS: "true" }).check();
   expect(
     JSON.parse(readFileSync(hosted.directory + ".metrics.json", "utf8")),
   ).toMatchObject({ cohort: { location: "hosted" } });
@@ -401,6 +417,124 @@ test("historical measurements stay outside the checkout and hosted runs produce 
   inside.check();
   expect(existsSync(inside.file(".local"))).toBe(false);
 });
+
+test("format cache reuses only identical successful static work and always executes tests", () => {
+  const cache = mkdtempSync(join(tmpdir(), "melian-cache-"));
+  fixtures.push(cache);
+  const settings: Record<string, string> = {};
+  const {
+    execute: check,
+    file,
+    run,
+  } = project(["--local-cache", cache], settings);
+  // Retain the real formatter and the root suite in this disposable registry.
+  writeFileSync(
+    file("tools/ci/commands.ts"),
+    readFileSync("tools/ci/commands.ts", "utf8").replace(
+      "export const fullCommands =",
+      "const all =",
+    ) +
+      '\nexport const fullCommands = all.filter(([job]) => job === "tests" || job === "loop-format");\n',
+  );
+  for (const name of [
+    "package.json",
+    "package-lock.json",
+    "tsconfig.json",
+    "authority.ts",
+    "node_modules/prettier",
+    "node_modules/@oven/bun-darwin-aarch64/bin/bun",
+  ]) {
+    const path = "tools/loop/" + name;
+    cpSync(name.startsWith("node_modules/") ? name : path, file(path), {
+      recursive: true,
+    });
+  }
+  writeFileSync(
+    file(".gitignore"),
+    "node_modules/\ntmp/\ntools/loop/ignored.ts\n",
+  );
+  const cold = check();
+  expect(cold.report("loop-format").outcome).toBe("passed");
+  expect(cold.result.exitCode).toBe(0);
+  const warm = check();
+  expect(warm.result.exitCode).toBe(0);
+  expect(warm.result.stdout.toString()).toContain("ci-gate passed");
+  const metrics = run(
+    process.execPath,
+    "--no-install",
+    "run",
+    "ci:report",
+    warm.directory + ".metrics.json",
+    "json",
+  );
+  expect(metrics.exitCode).toBe(0);
+  expect(JSON.parse(metrics.stdout.toString())).toMatchObject({
+    current: { gate: "passed" },
+    summary: { status: "passed", cacheHits: 1, executed: rootTests.length },
+  });
+  const gate = (...args: string[]) =>
+    run(
+      process.execPath,
+      "--no-install",
+      "run",
+      "ci:gate",
+      warm.directory,
+      warm.directory + ".receipt.json",
+      ...args,
+    ).exitCode;
+  expect(gate()).toBe(4);
+  expect(gate("--local-cache", cache)).toBe(0);
+  expect(warm.report("loop-format")).toMatchObject({
+    outcome: "cached",
+    counts: null,
+  });
+  expect(warm.report("tests")).toMatchObject({
+    outcome: "passed",
+    counts: { passed: rootTests.length },
+  });
+  writeFileSync(file("tools/loop/ignored.ts"), "const x=1;");
+  expect(check().report("loop-format").outcome).toBe("failed");
+  rmSync(file("tools/loop/ignored.ts"));
+  const source = file("tools/loop/authority.ts");
+  const validSource = readFileSync(source, "utf8");
+  writeFileSync(source, "const x=1;");
+  expect(check().report("loop-format").outcome).toBe("failed");
+  writeFileSync(source, validSource);
+  expect(check().report("loop-format").outcome).toBe("cached");
+  writeFileSync(file("tools/loop/.prettierrc"), '{"singleQuote":true}');
+  expect(check().report("loop-format").outcome).toBe("failed");
+  rmSync(file("tools/loop/.prettierrc"));
+  const [entry] = readdirSync(cache);
+  if (!entry) throw Error("missing cache");
+  const path = join(cache, entry);
+  expect(readFileSync(path, "utf8")).not.toContain("synthetic-secret");
+  settings["GITHUB_ACTIONS"] = "true";
+  expect(check().report("loop-format").outcome).toBe("passed");
+  delete settings["GITHUB_ACTIONS"];
+  const lock = file("tools/loop/package-lock.json");
+  const original = readFileSync(lock, "utf8");
+  writeFileSync(lock, original + "\n");
+  expect(check().report("loop-format").outcome).toBe("passed");
+  writeFileSync(lock, original);
+  expect(check().report("loop-format").outcome).toBe("cached");
+  writeFileSync(path, "corrupt");
+  expect(gate("--local-cache", cache)).toBe(4);
+  expect(check().report("loop-format").outcome).toBe("passed");
+  // A concurrent edit can make the formatter see different bytes from the lookup.
+  const cli = file("tools/loop/node_modules/prettier/bin/prettier.cjs");
+  writeFileSync(
+    cli,
+    `const fs=require("node:fs");
+    if (fs.existsSync("../../tmp/edit")) fs.writeFileSync("authority.ts","const x = 1;\\n");
+    if (fs.readFileSync("authority.ts","utf8")==="const x=1;") process.exit(1);`,
+  );
+  writeFileSync(source, "const x=1;");
+  writeFileSync(file("tmp/edit"), "change");
+  expect(check().result.exitCode).toBe(2);
+  rmSync(file("tmp/edit"));
+  writeFileSync(source, "const x=1;");
+  expect(check().report("loop-format").outcome).toBe("failed");
+}, 20_000);
 
 test("ci:gate reconciles the runner receipt without trusting the report directory", () => {
   const { check, run, file } = project();

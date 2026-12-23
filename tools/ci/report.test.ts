@@ -225,7 +225,7 @@ test("reports the applicable advisory target and signed deviation without blocki
   }
 });
 
-test("a declared gate pass requires complete executed work and planned product exclusions", () => {
+test("a gate pass allows only local loop-format reuse and planned product exclusions", () => {
   const f = fixture();
   try {
     const job = {
@@ -273,6 +273,26 @@ test("a declared gate pass requires complete executed work and planned product e
       f.save({ ...current, jobs: changed });
       expect(f.run().exitCode).toBe(0);
     }
+    const cached = jobs.map((row) =>
+      row.job === "loop-format"
+        ? {
+            ...row,
+            outcome: "cached",
+            reason: "cache-hit",
+            cpuUs: null,
+            peakBytes: null,
+          }
+        : row,
+    );
+    f.save({ ...current, gate: "passed", jobs: cached });
+    expect(f.run().exitCode).toBe(0);
+    f.save({
+      ...current,
+      gate: "passed",
+      jobs: cached,
+      cohort: { ...current.cohort, location: "hosted" },
+    });
+    expect(f.run().exitCode).toBe(2);
     f.save({ ...current, gate: "passed", jobs: jobs.slice(1) });
     expect(f.run().exitCode).toBe(2);
     f.save({ ...current, gate: "failed", jobs });
