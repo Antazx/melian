@@ -1,4 +1,4 @@
-# Supervised mission, recovery and emergency controls (#24–30)
+# Supervised mission, recovery and emergency controls (#24–31)
 
 Use a trusted runner checkout separate from the target clone. Run commands
 from this directory with a trusted PATH, HOME, Git configuration and gh
@@ -6,7 +6,8 @@ session. Never load shell settings or dependencies from the target.
 The only supported scope is Antazx/melian #3 under #2, targeting develop.
 Start and status are read-only on GitHub. Only an explicitly approved claim
 can add the verified operator as assignee. Implementation and publication each require
-separate supervised invocations. The runner stops before merge and issue closure.
+separate supervised invocations. Integration requires an explicit grant and
+a fresh human decision before the runner can merge.
 
 ## Provision and test
 
@@ -366,7 +367,96 @@ GitHub and Codex are process substitutes. The tests interrupt push, draft
 creation and readiness, reject drift and exercise correction. No live pilot,
 hosted validation, token usage or cost is measured by them. Keep one serial
 runner for this single consumer. Revisit [ADR 0009](../../docs/adr/0009-keep-development-tools-extractable.md)
-on the next delivery and test supervised integration and closure separately.
+on the next delivery.
+
+## Supervise integration and closure (#31)
+
+Before starting the pilot, include `integrate` in the protected policy's
+`permissions` array alongside `claim`, `implement`, `commit`, `review` and
+`publish`. Grant it only for the full lifecycle of #3, including posting
+evidence, closing and reopening after a confirmed regression. The operator
+reviews the PR and authorizes one merge of the exact reviewed candidate
+into the frozen base. Substitute the numeric PR and full 40-character SHAs.
+
+```sh
+./loop integrate MISSION_UUID /absolute/path/to/clone --approve-merge PR_NUMBER BASE_SHA CANDIDATE_SHA
+```
+
+At `human-review`, the runner compares the local checkout and tree, remote
+head and PR identity, scope, operator, repository permissions and protections.
+It requires clean mergeability, no merge queue, no outstanding review
+request for changes and approvals on the exact candidate when required.
+It refreshes the applicable hosted inventory and stops on drift, missing
+or ambiguous evidence. Revisit `publish` after inspecting changed checks.
+The merge API receives the candidate SHA and requests a merge commit.
+GitHub has no matching base argument on this request. A concurrent change
+to the base can still race the request. The runner checks both parents
+afterwards and withholds closure on any discrepancy.
+
+When someone else merged the PR, omit the approval. The same command
+continues a confirmed integration after recovery. It can post the evidence
+and close #3. It cannot initiate a merge.
+
+```sh
+./loop integrate MISSION_UUID /absolute/path/to/clone
+./loop status
+```
+
+The runner fetches develop, requires its tip to match the PR's reported
+merge commit and checks that its parents and tree match the frozen base,
+candidate and reviewed tree. Squashes, rebases, a later develop tip and
+unrelated merges need operator review. It checks out the merge detached
+in `integrated` beside the mission worktree, verifies every tracked file
+and runs the policy checks in the read-only sandbox with the original
+base and the **merge SHA**. Results must match the independent review.
+Explicit bootstrap gaps stay unavailable. The fixed comment identifies
+the PR, revisions, checks by criterion, limitations and closure reason.
+The runner confirms the author, exact comment and ID before closing #3
+as completed, then confirms the operator and records the closure timestamp.
+A different closer or a subsequent change of closure time blocks recovery.
+After closure, a partial, failing or changed CI inventory requires operator
+review. The historical closure remains recorded. Explicit regression checks
+and recovery of a reopening still verify identity, scope and evidence even
+when late CI fails.
+The runner also refreshes hosted checks before the comment, before closure
+and during recovery, including after an external merge. It retains newly
+observed obligations even if the next API call fails. Only `next: complete` indicates
+verified closure. The parent and other tickets remain untouched.
+
+After interruption, use `resume MISSION_UUID /absolute/path/to/clone`
+to reconcile the recorded merge, comment, closure or reopening with
+GitHub. Inspect `integration.stage` and the stored revision. An ambiguous
+result blocks further writes. Preserve the runner, SQLite evidence and
+worktrees for investigation. No uncertain request is sent twice.
+
+A failed post-merge check leaves the issue open. To confirm a regression
+on a failed or completed integration, review its evidence and run
+
+```sh
+./loop integrate MISSION_UUID /absolute/path/to/clone --confirm-regression MERGE_SHA
+```
+
+This rechecks the verified merge in a separate `recheck` checkout. At
+least one previously passing check must finish normally and return the
+same strict revision and criteria envelope with `"result":"failed"`.
+An unavailable tool, process error or timeout cannot trigger reopening.
+Integration checks and rechecks share the mission budget. An interrupted
+check is charged through its first recovery observation.
+Confirmation preserves both results, suspends the mission and reopens
+only #3 if the runner had closed it. A nonzero exit indicates the
+suspension. Investigate and prepare a separately authorized correction
+without rewriting history.
+
+### Delivery review (#31)
+
+Run the provision steps and the pinned Bun binary with
+`test integrate.test.ts`. Tests use real disposable Git repositories and
+process substitutes for GitHub and Codex. They cover stale approval,
+protection and check drift, external integration, failed acceptance,
+altered evidence and interruption after each GitHub write. They measure
+no live pilot, hosted cost or token usage. For [ADR 0009](../../docs/adr/0009-keep-development-tools-extractable.md),
+one project, one provider set and manual recovery still suffice. Revisit
+at the next delivery with evidence from the supervised pilot.
 
 ## Manual control and recovery (#29)
 
@@ -460,6 +550,12 @@ databases private. Invalid evidence can still trigger the tampering stop.
   last recorded stage and CI result as historical evidence, even after
   manual edits. Recheck the candidate before acting. A null `ci` means no
   evidence was recorded. An `unavailable` result records an explicit observation.
+- `integration` records only the last stage and its historical outcome.
+  A merge, comment, closure or reopening awaiting confirmation stays
+  `unconfirmed` during an outage. A verified closure is `closed`.
+  Post-merge failures and confirmed regressions enter `failures` once,
+  including when recovery observes the final state. The report omits
+  commit and comment identifiers, timestamps, paths and raw check output.
 - `outcomes` lists operations in order. A pending decision alone proves
   only authorization. `waits` separates connectivity and budget limits from
   `failures`. A failed attempt or blocked review can coincide with a wait.

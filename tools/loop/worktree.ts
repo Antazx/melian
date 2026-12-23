@@ -87,7 +87,7 @@ export function prepareTree(
 export function verifyTree(
   target: string,
   path: string,
-  ref: string,
+  ref: string | null,
   revision: string,
 ): void {
   const registration = git(target, "worktree", "list", "--porcelain", "-z")
@@ -95,7 +95,11 @@ export function verifyTree(
     .find((entry) => entry.startsWith("worktree " + path + "\0"));
   if (
     registration !==
-    ["worktree " + path, "HEAD " + revision, "branch " + ref].join("\0")
+    [
+      "worktree " + path,
+      "HEAD " + revision,
+      ref ? "branch " + ref : "detached",
+    ].join("\0")
   )
     throw Error();
   if (
@@ -103,7 +107,7 @@ export function verifyTree(
     git(path, "rev-parse", "--show-toplevel") !== path ||
     git(path, "rev-parse", "--path-format=absolute", "--git-common-dir") !==
       join(target, ".git") ||
-    git(path, "symbolic-ref", "HEAD") !== ref ||
+    (ref !== null && git(path, "symbolic-ref", "HEAD") !== ref) ||
     git(path, "rev-parse", "HEAD") !== revision ||
     !lstatSync(
       git(path, "rev-parse", "--path-format=absolute", "--git-path", "index"),

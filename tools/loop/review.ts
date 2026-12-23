@@ -68,6 +68,7 @@ const validation = obligation.extend({
     "unavailable",
     "missing",
     "failed",
+    "regression",
     "empty",
     "invalid",
   ]),
@@ -113,8 +114,8 @@ type Context = {
   openFindings: z.infer<typeof feedback>;
 };
 
-async function validate(
-  ctx: Context,
+export async function validate(
+  ctx: Pick<Context, "path" | "base" | "candidate">,
   check: z.infer<typeof reviewPolicy>["checks"][number],
   remaining: () => number,
 ): Promise<z.infer<typeof validation>> {
@@ -156,11 +157,14 @@ async function validate(
         base: z.literal(base),
         candidate: z.literal(candidate),
         criteria,
-        result: z.literal("passed"),
+        result: z.enum(["passed", "failed"]),
       })
       .parse(worker.value);
     if (JSON.stringify(response.criteria) === JSON.stringify(item.criteria))
-      return { ...item, result: "passed" };
+      return {
+        ...item,
+        result: response.result === "passed" ? "passed" : "regression",
+      };
   } catch {
     /* Raw output is never evidence. */
   }

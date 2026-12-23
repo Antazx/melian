@@ -1,4 +1,5 @@
 import { TrackerUnavailable } from "./github";
+import { hosted } from "./hosted";
 import { publication, reconcilePublication } from "./publication";
 import type { Database } from "bun:sqlite";
 import { runIsolated } from "./isolation";
@@ -124,7 +125,77 @@ const reply = z.union([
   z.strictObject({ kind: z.literal("handoff"), resume }),
   z.strictObject({ kind: z.literal("diagnosed"), finding }),
 ]);
+const merged = { revision: sha, ci: hosted.optional() };
+const checked = { ...merged, checks: reviewEvidence.shape.checks.min(1) };
+const posted = { ...checked, comment: z.int().positive() };
+const closed = { ...posted, closedAt: z.iso.datetime() };
+const regression = checked.checks.refine((checks) =>
+  checks.some((c) => c.result === "regression"),
+);
+export const integration = z.discriminatedUnion("stage", [
+  z.strictObject({
+    stage: z.literal("merging"),
+    revision: z.never().optional(),
+    ci: hosted.optional(),
+  }),
+  z.strictObject({ stage: z.enum(["merged", "checking"]), ...merged }),
+  z.strictObject({ stage: z.literal("failed"), ...checked }),
+  z.strictObject({ stage: z.literal("commenting"), ...checked }),
+  z.strictObject({ stage: z.enum(["commented", "closing"]), ...posted }),
+  z.strictObject({ stage: z.literal("done"), ...closed }),
+  z.strictObject({ stage: z.literal("reopening"), ...closed, regression }),
+  z
+    .strictObject({
+      stage: z.literal("regression"),
+      ...checked,
+      regression,
+      comment: posted.comment.optional(),
+      closedAt: closed.closedAt.optional(),
+    })
+    .refine((value) => !!value.comment === !!value.closedAt),
+]);
+
+export function integrationOutcome(
+  stage: z.infer<typeof integration>["stage"],
+) {
+  switch (stage) {
+    case "merging":
+    case "commenting":
+    case "closing":
+    case "reopening":
+      return "unconfirmed";
+    case "done":
+      return "closed";
+    case "failed":
+    case "regression":
+      return stage;
+    case "merged":
+    case "checking":
+    case "commented":
+      return "pending";
+  }
+}
+
+function integrationNext(
+  state: z.infer<typeof integration>,
+  approved: z.infer<typeof hosted> | undefined,
+) {
+  if (state.stage === "done") {
+    if (
+      !approved ||
+      !["passed", "unavailable"].includes(approved.result) ||
+      JSON.stringify(state.ci) !== JSON.stringify(approved)
+    )
+      return "operator-review";
+    return "complete";
+  }
+  if (state.stage === "failed") return "operator-review";
+  if (state.stage === "regression" || state.stage === "reopening")
+    return "suspended";
+  return "verify-integration";
+}
 const reason = z.enum([
+  "integration",
   "staging",
   "manual-changes",
   "running",
@@ -154,6 +225,42 @@ function publicationNext(state: z.infer<typeof publication>) {
 
 // A damaged checkpoint must never turn a blocked operation into a retry.
 const transition = z.discriminatedUnion("reason", [
+  z
+    .object({
+      reason: z.literal("integration"),
+      candidate: sha,
+      integration,
+      publication,
+      review: reviewEvidence,
+      tree: sha,
+      evidence: ready,
+      next: z.enum([
+        "verify-integration",
+        "operator-review",
+        "complete",
+        "suspended",
+      ]),
+    })
+    .refine((state) => {
+      if (
+        state.next !==
+          integrationNext(state.integration, state.publication.ci) ||
+        state.publication.stage !== "ready" ||
+        state.publication.candidate !== state.candidate ||
+        state.review.result !== "passed"
+      )
+        return false;
+      const value = state.integration;
+      if (
+        "checks" in value &&
+        value.stage !== "failed" &&
+        !(value.stage === "regression" && !value.comment)
+      )
+        return (
+          JSON.stringify(value.checks) === JSON.stringify(state.review.checks)
+        );
+      return true;
+    }),
   z.object({
     reason: z.literal([
       "staging",
@@ -254,6 +361,9 @@ const checkpoint = z
       "reconcile-publication",
       "check-ci",
       "human-review",
+      "verify-integration",
+      "complete",
+      "suspended",
       "supervised-implementation",
       "local-diagnosis",
       "revisit-hypothesis",
@@ -293,6 +403,7 @@ const checkpoint = z
     evidence: ready.optional(),
     review: reviewEvidence.optional(),
     publication: publication.optional(),
+    integration: integration.optional(),
     reviewTrace: reviewTrace.optional(),
     feedback: feedback.optional(),
     skills: z.array(z.enum(skills)),
@@ -300,6 +411,7 @@ const checkpoint = z
   })
   .refine((value) => {
     if (value.prior && value.reason !== "connectivity") return false;
+    if (!!value.integration !== (value.reason === "integration")) return false;
     return transition.safeParse({
       ...value,
       reason: value.prior ?? value.reason,
@@ -350,6 +462,24 @@ function save(db: Database, current: Checkpoint): Checkpoint {
     fingerprint(record),
   ]);
   return current;
+}
+
+export function integrationWriter(db: Database, checkpoint: Checkpoint) {
+  let current = checkpoint;
+  return (state: z.infer<typeof integration>, startedAt?: number) => {
+    const elapsed =
+      current.startedAt === undefined ? 0 : Date.now() - current.startedAt;
+    if (elapsed < 0) throw Error();
+    current = save(db, {
+      ...current,
+      reason: "integration",
+      next: integrationNext(state, current.publication?.ci),
+      elapsedMs: current.elapsedMs + elapsed,
+      startedAt,
+      integration: state,
+    });
+    return current;
+  };
 }
 
 export function savePublication(

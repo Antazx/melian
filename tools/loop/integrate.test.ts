@@ -1,0 +1,429 @@
+import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { z } from "zod";
+import { runAt } from "./fixture";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { candidate, passing } from "./candidate";
+
+function ready(script = passing, hosted = false) {
+  const p = candidate({}, script, undefined, false, false, 60, [
+    "claim",
+    "implement",
+    "commit",
+    "review",
+    "publish",
+    "integrate",
+  ]);
+  expect(p.review().code).toBe(0);
+  if (hosted) {
+    p.signal("required");
+    p.signal("passed");
+  }
+  expect(
+    p.run("publish", p.id, p.target, "--approve-publication", p.sha, p.head)
+      .code,
+  ).toBe(0);
+  const integrate = (...args: string[]) =>
+    p.run("integrate", p.id, p.target, ...args);
+  const approve = () => integrate("--approve-merge", "42", p.sha, p.head);
+  const calls = () => readFileSync(join(p.home, "calls"), "utf8");
+  function external() {
+    p.git(
+      p.remote,
+      "-c",
+      "user.name=Other",
+      "-c",
+      "user.email=other@ci.example",
+      "merge",
+      "--no-ff",
+      "--no-edit",
+      "codex/mission-" + p.id,
+    );
+    const revision = p.git(p.remote, "rev-parse", "develop");
+    writeFileSync(
+      join(p.home, "branch"),
+      JSON.stringify({ name: "develop", commit: { sha: revision } }),
+    );
+    const file = join(p.home, "pr");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        ...JSON.parse(readFileSync(file, "utf8")),
+        merged: true,
+        state: "closed",
+        merge_commit_sha: revision,
+      }),
+    );
+    return revision;
+  }
+  return { ...p, integrate, approve, calls, external };
+}
+
+test("only fresh explicit approval of the reviewed PR, base and candidate can merge", () => {
+  const p = ready();
+  expect(p.integrate().code).toBe(1);
+  expect(p.integrate("--approve-merge", "43", p.sha, p.head).code).toBe(1);
+  expect(p.integrate("--approve-merge", "42", p.sha, p.sha).code).toBe(1);
+  p.signal("review-required");
+  expect(p.approve().code).toBe(1);
+  expect(p.calls()).not.toContain("PUT repos/Antazx/melian/pulls/42/merge");
+  expect(p.git(p.remote, "rev-parse", "develop")).toBe(p.sha);
+  p.signal("approved");
+  p.signal("interrupt-merge");
+  p.approve();
+  expect(p.git(p.remote, "rev-parse", "develop^2")).toBe(p.head);
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    integration: { stage: "merging" },
+  });
+  p.signal("offline");
+  expect(p.integrate().code).toBe(1);
+  const interrupted = JSON.parse(p.run("report").out);
+  expect(interrupted).toMatchObject({
+    integration: { historical: true, stage: "merging", outcome: "unconfirmed" },
+    waits: [],
+  });
+  expect(interrupted.outcomes.at(-1)).toEqual({
+    operation: "integrate",
+    outcome: "unconfirmed",
+  });
+}, 60000);
+
+test("recover after merge, evidence and closure, without repeating a write", () => {
+  const p = ready('case "$PWD" in */recheck) exit 18;; esac\n' + passing);
+  p.signal("interrupt-merge");
+  p.approve();
+  const revision = p.git(p.remote, "rev-parse", "develop");
+  const resume = () => p.run("resume", p.id, p.target);
+  expect(JSON.parse(resume().out)).toMatchObject({
+    integration: { stage: "merged", revision },
+  });
+  p.signal("interrupt-comment");
+  p.integrate();
+  expect(JSON.parse(resume().out)).toMatchObject({
+    integration: { stage: "commented", comment: 71 },
+  });
+  const evidence = readFileSync(join(p.home, "reply-4"), "utf8");
+  expect(evidence).toContain(revision);
+  expect(evidence).toContain("unavailable");
+  expect(evidence).not.toContain("verify.sh");
+  expect(evidence).not.toContain(p.home);
+  p.signal("interrupt-close");
+  p.integrate();
+  expect(JSON.parse(resume().out)).toMatchObject({
+    integration: { stage: "done", revision },
+    next: "complete",
+  });
+  const completed = p.run("report");
+  expect(JSON.parse(completed.out)).toMatchObject({
+    integration: { historical: true, stage: "done", outcome: "closed" },
+    unavailable: ["cpu", "peakMemory", "tokens", "cost"],
+    estimates: [],
+  });
+  for (const item of [
+    p.home,
+    p.id,
+    p.sha,
+    p.head,
+    revision,
+    "verify.sh",
+    "PRIVATE",
+    "operator",
+  ])
+    expect(completed.out).not.toContain(item);
+  expect(p.integrate().code).toBe(0);
+  const before = JSON.parse(p.run("status").out).elapsedMs;
+  expect(p.integrate("--confirm-regression", revision).code).toBe(1);
+  expect(JSON.parse(p.run("status").out).elapsedMs).toBeGreaterThan(before);
+  expect(p.calls()).not.toContain("state=open");
+  expect(p.calls().match(/PUT .*\/merge/g)).toHaveLength(1);
+  expect(p.calls().match(/POST .*\/issues\/3\/comments/g)).toHaveLength(1);
+  expect(p.calls().match(/PATCH .*\/issues\/3 /g)).toHaveLength(1);
+  expect(p.calls()).not.toMatch(/(POST|PUT|PATCH) .*\/issues\/(?!3\b)/);
+  expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.head);
+}, 60000);
+
+test("late CI obligations and a changed develop block integration", () => {
+  const p = ready();
+  writeFileSync(
+    join(p.home, "branch"),
+    JSON.stringify({ name: "develop", commit: { sha: "b".repeat(40) } }),
+  );
+  expect(p.approve().code).toBe(1);
+  writeFileSync(
+    join(p.home, "branch"),
+    JSON.stringify({ name: "develop", commit: { sha: p.sha } }),
+  );
+  expect(
+    p.run("publish", p.id, p.target, "--approve-publication", p.sha, p.head)
+      .code,
+  ).toBe(0);
+  p.signal("required");
+  p.signal("running");
+  expect(p.approve().code).toBe(1);
+  p.signal("disappeared");
+  expect(p.approve().code).toBe(1);
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    next: "check-ci",
+    publication: { ci: { result: "pending" } },
+  });
+  expect(p.calls()).not.toContain("PUT repos/Antazx/melian/pulls/42/merge");
+  expect(p.posts()).toBe(2);
+}, 60000);
+
+test("failed checks on the actual external merge preserve evidence and block closure", () => {
+  const p = ready('case "$PWD" in */integrated) exit 1;; esac\n' + passing);
+  const revision = p.external();
+  const result = p.integrate();
+  expect(result.code).toBe(1);
+  expect(JSON.parse(result.out)).toMatchObject({
+    next: "operator-review",
+    integration: {
+      stage: "failed",
+      revision,
+      checks: [{ result: "failed" }, { result: "unavailable" }],
+    },
+  });
+  expect(p.posts()).toBe(2);
+  expect(p.calls()).not.toMatch(/(PUT|PATCH) /);
+  expect(JSON.parse(p.run("report").out)).toMatchObject({
+    integration: { stage: "failed", outcome: "failed" },
+    failures: [{ operation: "integrate", outcome: "failed" }],
+  });
+  expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.head);
+}, 60000);
+
+test("external merge needs no second merge, regression needs explicit confirmation on that revision", () => {
+  const p = ready(`case "$PWD" in */recheck)
+  printf '{"base":"%s","candidate":"%s","criteria":[1],"result":"failed"}' "$1" "$2"
+  exit 0;;
+esac
+${passing}`);
+  expect(p.run("pause", p.id).code).toBe(0);
+  const revision = p.external();
+  const resumed = p.run("resume", p.id, p.target);
+  expect(resumed.code).toBe(0);
+  expect(JSON.parse(resumed.out)).toMatchObject({
+    integration: { stage: "merged", revision },
+  });
+  expect(p.integrate().code).toBe(0);
+  expect(p.calls()).not.toContain("PUT ");
+  p.signal("required");
+  p.signal("failed");
+  expect(p.integrate().code).toBe(1);
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    next: "operator-review",
+    integration: { stage: "done", ci: { result: "failed" } },
+  });
+  expect(JSON.parse(p.run("report").out).next).toBe("operator-review");
+  const confirm = (sha: string) => p.integrate("--confirm-regression", sha);
+  expect(confirm(p.head).code).toBe(1);
+  expect(p.calls()).not.toContain("state=open");
+  p.signal("interrupt-reopen");
+  confirm(revision);
+  expect(JSON.parse(p.run("resume", p.id, p.target).out)).toMatchObject({
+    integration: {
+      stage: "regression",
+      revision,
+      ci: { result: "failed" },
+      regression: [{ result: "regression" }, { result: "unavailable" }],
+    },
+    next: "suspended",
+  });
+  const reopened = JSON.parse(p.run("report").out);
+  expect(reopened.integration).toEqual({
+    historical: true,
+    stage: "regression",
+    outcome: "regression",
+  });
+  expect(reopened.failures).toContainEqual({
+    operation: "integrate",
+    outcome: "regression",
+  });
+  expect(p.integrate().code).toBe(1);
+  expect(p.calls().match(/PATCH .*\/issues\/3 .*state=open/g)).toHaveLength(1);
+  expect(p.calls()).not.toMatch(/(POST|PUT|PATCH) .*\/issues\/(?!3\b)/);
+  expect(p.git(p.remote, "rev-parse", "develop")).toBe(revision);
+}, 60000);
+
+test("a successful hosted merge still requires the operator's unchanged evidence comment", () => {
+  const p = ready(passing, true);
+  p.signal("interrupt-comment");
+  p.approve();
+  const file = join(p.home, "reply-4");
+  const original = readFileSync(file, "utf8");
+  expect(original).toContain("Hosted CI on candidate: passed");
+  writeFileSync(file, original.replace("operator", "other"));
+  expect(p.integrate().code).toBe(1);
+  expect(p.calls()).not.toContain("PATCH ");
+  expect(p.posts()).toBe(3);
+  writeFileSync(file, original);
+  expect(p.integrate().code).toBe(0);
+  expect(p.posts()).toBe(3);
+  expect(p.calls().match(/PUT .*\/merge/g)).toHaveLength(1);
+  const ticket = JSON.parse(readFileSync(p.ticket, "utf8"));
+  writeFileSync(
+    p.ticket,
+    JSON.stringify({ ...ticket, closed_at: "2020-01-01T00:00:00Z" }),
+  );
+  expect(p.run("resume", p.id, p.target).code).toBe(1);
+  expect(p.calls()).not.toContain("state=open");
+}, 60000);
+
+test("a retarget on the final gate blocks an otherwise identical base SHA", () => {
+  const p = ready();
+  p.signal("retarget");
+  expect(p.approve().code).toBe(1);
+  expect(p.calls().match(/query Integration /g)).toHaveLength(2);
+  expect(p.calls()).not.toContain("PUT ");
+}, 60000);
+
+test("new failed checks on an external merge cannot disappear on recovery", () => {
+  const p = ready();
+  p.external();
+  p.signal("required");
+  p.signal("failed");
+  expect(p.integrate().code).toBe(1);
+  p.signal("disappeared");
+  expect(p.run("resume", p.id, p.target).code).toBe(1);
+  expect(p.integrate().code).toBe(1);
+  expect(p.posts()).toBe(2);
+  expect(p.calls()).not.toContain("PATCH ");
+}, 60000);
+
+test("a late check obligation after an interrupted comment blocks closing", () => {
+  const p = ready();
+  p.external();
+  p.signal("interrupt-comment");
+  p.integrate();
+  p.signal("required");
+  expect(p.run("resume", p.id, p.target).code).toBe(1);
+  expect(p.integrate().code).toBe(1);
+  expect(p.posts()).toBe(3);
+  expect(p.calls()).not.toContain("PATCH ");
+}, 60000);
+
+test("an ambiguous close by another actor cannot authorize a reopen", () => {
+  const p = ready();
+  p.external();
+  p.signal("foreign-close");
+  p.signal("interrupt-close");
+  p.integrate();
+  expect(p.run("resume", p.id, p.target).code).toBe(1);
+  expect(p.integrate().code).toBe(1);
+  expect(p.calls()).not.toContain("state=open");
+}, 60000);
+
+test("interrupted checkouts charge elapsed time before retry", () => {
+  const p = ready();
+  const before = JSON.parse(p.run("status").out).elapsedMs;
+  p.external();
+  p.signal("interrupt-tree");
+  p.integrate();
+  const resumed = runAt(p, Date.now() + 61_000, "resume", p.id, p.target);
+  expect(resumed.exitCode).toBe(0);
+  expect(JSON.parse(resumed.stdout.toString()).elapsedMs).toBeGreaterThan(
+    before + 60_000,
+  );
+  expect(p.integrate().code).toBe(1);
+  expect(p.posts()).toBe(2);
+  expect(JSON.parse(p.run("report").out)).toMatchObject({
+    waits: [{ operation: "integrate", outcome: "budget" }],
+    failures: [],
+  });
+}, 60000);
+
+test("an inconsistent stage, missing proof of closure or next action cannot report completion", () => {
+  const p = ready();
+  p.external();
+  expect(p.integrate().code).toBe(0);
+  using db = new Database(
+    join(
+      p.home,
+      "Library/Application Support/melian-loop/Antazx/melian/mission.sqlite",
+    ),
+  );
+  const { record } = z
+    .object({ record: z.string() })
+    .parse(
+      db
+        .query("SELECT record FROM execution ORDER BY rowid DESC LIMIT 1")
+        .get(),
+    );
+  const checkpoint = z
+    .looseObject({ integration: z.looseObject({}) })
+    .parse(JSON.parse(record));
+  for (const change of [
+    { integration: { stage: "done" } },
+    { integration: { ...checkpoint.integration, closedAt: undefined } },
+    { integration: { ...checkpoint.integration, comment: undefined } },
+    { next: "verify-integration" },
+  ]) {
+    const malformed = JSON.stringify({ ...checkpoint, ...change });
+    const proof = new Bun.CryptoHasher("sha256")
+      .update(malformed)
+      .digest("hex");
+    db.run("INSERT INTO execution(record,proof) VALUES (?,?)", [
+      malformed,
+      proof,
+    ]);
+    expect(p.run("status").code).toBe(1);
+  }
+}, 60000);
+
+for (const [effect, stage] of [
+  ["merge", "merging"],
+  ["close", "closing"],
+] as const) {
+  test(
+    "direct recovery preserves failed CI after interrupted " + effect,
+    () => {
+      const p = ready();
+      p.signal("interrupt-" + effect);
+      p.approve();
+      p.signal("required");
+      p.signal("failed");
+      expect(p.run("resume", p.id, p.target).code).toBe(1);
+      expect(JSON.parse(p.run("status").out)).toMatchObject({
+        integration: { stage, ci: { result: "failed" } },
+      });
+      if (effect === "close") expect(p.integrate().code).toBe(1);
+      p.signal("disappeared");
+      expect(p.integrate().code).toBe(1);
+      expect(JSON.parse(p.run("status").out)).toMatchObject({
+        integration: { stage, ci: { result: "missing" } },
+      });
+      expect(JSON.parse(p.run("report").out).integration).toMatchObject({
+        stage,
+        outcome: "unconfirmed",
+      });
+      expect(p.calls().match(/PUT .*\/merge/g)).toHaveLength(1);
+      expect(p.posts()).toBe(effect === "merge" ? 2 : 3);
+      expect(p.calls().match(/PATCH .*\/issues\/3 /g) ?? []).toHaveLength(
+        effect === "merge" ? 0 : 1,
+      );
+    },
+    60000,
+  );
+}
+
+test("partial and changed green inventories after closure require operator review", () => {
+  const p = ready();
+  p.external();
+  expect(p.integrate().code).toBe(0);
+  p.signal("required");
+  p.signal("passed");
+  expect(p.integrate().code).toBe(1);
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    next: "operator-review",
+    integration: { stage: "done", ci: { result: "passed" } },
+  });
+  p.signal("new-rule");
+  p.signal("rules-outage");
+  expect(p.run("resume", p.id, p.target).code).toBe(1);
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    next: "operator-review",
+    integration: { stage: "done", ci: { result: "unverified" } },
+  });
+  expect(p.calls()).not.toContain("state=open");
+}, 60000);

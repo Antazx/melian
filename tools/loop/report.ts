@@ -1,7 +1,11 @@
 import type { MissionProgress } from "./mission";
 import type { Publication } from "./publication";
 import type { Database } from "bun:sqlite";
-import { type Checkpoint, executionHistory } from "./implementation";
+import {
+  type Checkpoint,
+  executionHistory,
+  integrationOutcome,
+} from "./implementation";
 import { z } from "zod";
 import { audit, suspended } from "./authority";
 
@@ -34,6 +38,11 @@ export type MissionReport = {
     stage: Publication["stage"];
     ci: Pick<NonNullable<Publication["ci"]>, "result"> | null;
   } | null;
+  integration: {
+    historical: true;
+    stage: NonNullable<Checkpoint["integration"]>["stage"];
+    outcome: ReturnType<typeof integrationOutcome>;
+  } | null;
   observed: {
     auditSpanSeconds: number;
     missionBytes: number;
@@ -52,6 +61,7 @@ export type MissionReport = {
         outcome: "review-blocked";
         result: "checks" | "rejected";
       }
+    | { operation: "integrate"; outcome: "failed" | "regression" }
     | { operation: "implement"; outcome: "failed"; check: Diagnosis["check"] }
   )[];
   interventions: Outcome[];
@@ -90,6 +100,13 @@ export function report(
           historical: true,
           stage: publication.stage,
           ci: publication.ci ? { result: publication.ci.result } : null,
+        }
+      : null,
+    integration: current?.integration
+      ? {
+          historical: true,
+          stage: current.integration.stage,
+          outcome: integrationOutcome(current.integration.stage),
         }
       : null,
     observed: {
@@ -131,6 +148,13 @@ function failures(
   // in the audit. Only a new charged attempt can add a failure.
   let attempts = 0;
   for (const [index, step] of history.entries()) {
+    // A restart can confirm a regression without a final integrate audit event.
+    const stage = step.integration?.stage;
+    if (
+      (stage === "failed" || stage === "regression") &&
+      history[index - 1]?.integration?.stage !== stage
+    )
+      result.push({ operation: "integrate", outcome: stage });
     // Capture only the transition from a fresh review. Reconnection and
     // resume can repeat its evidence without running the checks again.
     if (
