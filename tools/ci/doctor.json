@@ -11,7 +11,10 @@
   "reviews": {
     "mergeQueue": {
       "opened": "2026-12-23",
-      "decision": "open"
+      "decision": "deferred",
+      "evaluated": "2026-12-23",
+      "reason": "GitHub limits merge queues to organization-owned repositories. This personal repository uses full validation of up-to-date branches. Recheck eligibility and protection settings before enabling a queue.",
+      "nextReview": "2026-12-30"
     },
     "sharding": {
       "opened": "2026-12-23",
