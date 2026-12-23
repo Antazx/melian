@@ -4,7 +4,9 @@ Melian is an open-source, local-first security project for AI agents. Its goal i
 
 ## Status
 
-Melian is in the planning stage. No software is available yet.
+The development tools and CI are available on macOS ARM64. The Local
+filter and Static demo are planned. Follow the [CI acceptance guide](docs/ci-acceptance.md)
+to check a contribution and rehearse a release with synthetic inputs.
 
 ## Local bootstrap (macOS ARM64)
 
@@ -51,8 +53,8 @@ to an integer from 1 to 4 to adjust concurrency.
   levels, no trailing spaces and a final newline. They verify local
   links, images and Markdown heading fragments without fetching URLs.
   Third-party skill examples are excluded and no file is reformatted.
-- Bun runs the root test suite on every change until impact selection
-  is available. The [supervised loop](tools/loop/README.md) retains
+- `check:fast` runs the root suite. [Impact selection](docs/impact.md)
+  is available through `check:affected`. The [supervised loop](tools/loop/README.md) retains
   its own installation, formatting, type checks and tests.
 
 To isolate the bootstrap regression and strict type check, run separately.
@@ -63,11 +65,12 @@ bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
 "$bun" --no-install ./node_modules/typescript/lib/tsc.js --noEmit
 ```
 
-The ten-second target is informational. On macOS 27.0.1 ARM64 with
+The ten-second target is informational. At initial bootstrap on macOS 27.0.1 ARM64 with
 Bun 1.3.14 and TypeScript 5.9.3, three consecutive runs took 3.33, 3.38
 and 3.34 seconds with default concurrency. A clean installation from
 cached archives took 4.05 seconds separately. These measurements cover
-development tooling only. Linux is unverified.
+the initial tooling only. With 175 root tests on the #20 candidate, the
+network-denied fast run took 85.852 seconds. Linux is unverified.
 
 ## Pull request checks
 

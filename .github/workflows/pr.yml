@@ -35,6 +35,7 @@ jobs:
           mkdir "$RUNNER_TEMP/ci-home"
       - name: Check committed inputs and scan the change
         run: |
+          echo 'External vulnerability advisories are unavailable in this run. Check them separately.' >> "$GITHUB_STEP_SUMMARY"
           if ! git diff --quiet "$BASE_SHA...$HEAD_SHA" -- .github tools/ci .githooks bootstrap.sh tools/bootstrap.ts tools/loop/imports.ts package.json package-lock.json tools/loop/package-lock.json; then
             echo 'Sensitive CI inputs changed. Independent review required.' >> "$GITHUB_STEP_SUMMARY"
           fi
