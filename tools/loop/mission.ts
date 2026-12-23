@@ -1,3 +1,5 @@
+import { api, githubFields } from "./github";
+import { publish } from "./publication";
 import {
   git,
   verifyTree,
@@ -12,7 +14,7 @@ import {
   execute,
   reconcileExecution,
   progress,
-  TrackerUnavailable,
+  savePublication,
 } from "./implementation";
 import { reviewInstructions } from "./review";
 
@@ -34,7 +36,6 @@ import {
   project,
   initializeControl,
   trackerWait,
-  recordTransportFailure,
   clearTrackerWait,
   guard,
   suspend,
@@ -72,51 +73,6 @@ function hash(data: unknown) {
   return new Bun.CryptoHasher("sha256")
     .update(JSON.stringify(data))
     .digest("hex");
-}
-
-// GitHub returns full resources. Project only the fields in our contract,
-// including negative signals such as pull_request, before strict validation.
-function githubFields<T extends z.ZodRawShape>(shape: T) {
-  return z.preprocess((value) => {
-    if (!value || typeof value !== "object" || Array.isArray(value))
-      return value;
-    return Object.fromEntries(
-      Object.entries(value).filter(([key]) => Object.hasOwn(shape, key)),
-    );
-  }, z.strictObject(shape));
-}
-
-function api(path: string, pages = false): unknown {
-  guard(true);
-  const retry = trackerWait();
-  if (retry && Date.now() < retry.retryAt) throw new TrackerUnavailable();
-  const response = Bun.spawnSync(
-    [
-      "gh",
-      "api",
-      "--hostname",
-      "github.com",
-      "--method",
-      "GET",
-      path,
-      ...(pages ? ["--paginate", "--slurp"] : []),
-    ],
-    { stdin: "ignore", timeout: 15000 },
-  );
-  if (response.exitCode !== 0) {
-    // Retry only recognizable transport failures. Denials and ambiguous errors stop.
-    if (
-      response.exitedDueToTimeout ||
-      /dial tcp: .*no such host|network is unreachable|connection timed out|i\/o timeout/i.test(
-        response.stderr.toString(),
-      )
-    ) {
-      if (lstatSync(file, { throwIfNoEntry: false })) recordTransportFailure();
-      throw new TrackerUnavailable();
-    }
-    throw Error();
-  }
-  return JSON.parse(response.stdout.toString());
 }
 
 function verifyTarget(input: string) {
@@ -232,6 +188,9 @@ function grants() {
       readFileSync(join(import.meta.dir, "recovery.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "implementation.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "review.ts"), "utf8"),
+      readFileSync(join(import.meta.dir, "github.ts"), "utf8"),
+      readFileSync(join(import.meta.dir, "publication.ts"), "utf8"),
+      readFileSync(join(import.meta.dir, "hosted.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "authority.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "isolation.ts"), "utf8"),
       readFileSync(import.meta.path, "utf8"),
@@ -547,7 +506,10 @@ async function runOperation(db: Database, args: string[]) {
     }
     if (
       phase !== "prepared" ||
-      (command !== "implement" && command !== "commit" && command !== "review")
+      (command !== "publish" &&
+        command !== "implement" &&
+        command !== "commit" &&
+        command !== "review")
     )
       throw Error();
     const offline =
@@ -580,6 +542,41 @@ async function runOperation(db: Database, args: string[]) {
         specification: observed.issue.body,
       };
     }
+    if (action === "publish") {
+      const current = progress(db);
+      if (!grant.permissions?.includes("publish")) throw new Denied("grant");
+      if (
+        !current ||
+        !["reviewed", "publication"].includes(current.reason) ||
+        rest.length !== 3 ||
+        rest[0] !== "--approve-publication" ||
+        rest[1] !== record.revision ||
+        rest[2] !== current.candidate
+      )
+        throw Error();
+      check();
+      const result = publish({
+        target: root,
+        record,
+        current,
+        authorize: () => {
+          check();
+          verifyIdentity(record.account);
+          permit(current.candidate);
+        },
+        save: (publication) => savePublication(db, current, publication),
+      });
+      if (result.next !== "human-review") process.exitCode = 1;
+      recordDecision(
+        db,
+        record,
+        action,
+        "validated",
+        result.reason === "review-blocked" ? "review-blocked" : "published",
+        current.candidate,
+      );
+      return { ...status(record, phase), ...result };
+    }
     const result = await execute(
       db,
       root,
@@ -594,6 +591,7 @@ async function runOperation(db: Database, args: string[]) {
     guard();
     const outcome = result.reason;
     if (
+      outcome === "publication" ||
       outcome === "running" ||
       outcome === "reviewing" ||
       outcome === "committing" ||
