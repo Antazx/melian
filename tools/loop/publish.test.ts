@@ -44,6 +44,22 @@ test("only an explicitly approved local review can push its exact SHA to the mis
   });
 }, 30000);
 
+test("a transport outage cannot turn an interrupted push into a harmless wait", () => {
+  const p = publication();
+  expect(p.review().code).toBe(0);
+  p.signal("interrupt-push");
+  p.publish();
+  p.signal("offline");
+  expect(p.publish().code).toBe(1);
+  expect(JSON.parse(p.run("report").out)).toMatchObject({
+    state: "connectivity",
+    publication: { stage: "pushing" },
+    waits: [],
+    failures: [{ operation: "publish", outcome: "unconfirmed" }],
+  });
+  expect(p.posts()).toBe(1);
+}, 30000);
+
 test("resume observes both interrupted writes without repeating either or adopting another PR", () => {
   const p = publication();
   expect(p.review().code).toBe(0);
@@ -68,6 +84,10 @@ test("resume observes both interrupted writes without repeating either or adopti
   expect(JSON.parse(resume().out)).toMatchObject({
     publication: { stage: "draft", number: 42, candidate: p.head },
   });
+  expect(JSON.parse(p.run("report").out)).toMatchObject({
+    next: "reconcile-publication",
+    publication: { stage: "draft", ci: null },
+  });
   writeFileSync(join(p.home, "pr"), pr.replace('"number":42', '"number":43'));
   expect(p.publish().code).toBe(1);
   expect(resume().code).toBe(1);
@@ -90,6 +110,13 @@ test("bootstrap without hosted CI prepares the draft for human review and never 
       ci: { result: "unavailable", runs: [], checks: [] },
     },
   });
+  const summary = p.run("report");
+  expect(JSON.parse(summary.out)).toMatchObject({
+    next: "human-review",
+    publication: { stage: "ready", ci: { result: "unavailable" } },
+  });
+  expect(summary.out).not.toContain(p.head);
+  expect(summary.out).not.toContain('"number"');
   expect(JSON.parse(readFileSync(join(p.home, "pr"), "utf8"))).toMatchObject({
     draft: false,
   });
@@ -99,6 +126,18 @@ test("bootstrap without hosted CI prepares the draft for human review and never 
       /markPullRequestReadyForReview/g,
     ),
   ).toHaveLength(1);
+  expect(p.run("pause", p.id).code).toBe(0);
+  writeFileSync(join(p.tree, "value.ts"), "manual edit");
+  expect(p.run("resume", p.id, p.target).code).toBe(1);
+  expect(JSON.parse(p.run("report").out)).toMatchObject({
+    state: "manual-changes",
+    next: "operator-review",
+    publication: {
+      historical: true,
+      stage: "ready",
+      ci: { result: "unavailable" },
+    },
+  });
 }, 30000);
 
 test("required evidence must exist on this candidate, remain present and finish successfully", () => {
@@ -311,6 +350,11 @@ for (const scenario of [
       expect(first.code).toBe(1);
       if (scenario === "lost-response" || scenario === "rules-outage")
         expect(first.out).toBe("");
+      if (scenario === "lost-response")
+        expect(JSON.parse(p.run("report").out)).toMatchObject({
+          failures: [{ operation: "publish", outcome: "unconfirmed" }],
+          waits: [],
+        });
       p.signal("remove-obligation");
       const second = p.publish();
       expect(second.code).toBe(1);
@@ -379,5 +423,10 @@ test("repeated Actions outages retain backoff despite successful issue reads", (
       retryAt: now + offset + delay,
     });
   }
+  expect(JSON.parse(p.run("report").out)).toMatchObject({
+    state: "connectivity",
+    waits: Array(2).fill({ operation: "publish", outcome: "connectivity" }),
+    failures: [],
+  });
   expect(p.posts()).toBe(2);
 }, 30000);

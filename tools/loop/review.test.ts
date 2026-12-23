@@ -291,6 +291,25 @@ ${passing.slice(passing.indexOf("printf"))}`;
   );
 }, 45000);
 
+test("a local validation failure survives an outage before scope confirmation without dispatching a reviewer", () => {
+  const p = candidate({}, 'touch "$HOME/request"\nexit 1');
+  p.signal("offline-after-review");
+  expect(p.review().code).toBe(1);
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    reason: "connectivity",
+    prior: "review-blocked",
+    review: { result: "checks" },
+  });
+  expect(p.requests()).toHaveLength(0);
+  expect(JSON.parse(p.run("report").out)).toMatchObject({
+    waits: [{ operation: "review", outcome: "connectivity" }],
+    failures: [
+      { operation: "review", outcome: "review-blocked", result: "checks" },
+    ],
+    delegations: [],
+  });
+}, 20000);
+
 test("an outage cannot erase a rejection received before the final scope check", () => {
   const p = candidate();
   p.signal("offline-after-review");
@@ -298,6 +317,12 @@ test("an outage cannot erase a rejection received before the final scope check",
     'report.reports[1]={axis:"specification",verdict:"reject",findings:[{code:"missing-test",criterion:1}]}',
   );
   expect(p.review().code).toBe(1);
+  expect(JSON.parse(p.run("report").out)).toMatchObject({
+    waits: [{ operation: "review", outcome: "connectivity" }],
+    failures: [
+      { operation: "review", outcome: "review-blocked", result: "rejected" },
+    ],
+  });
   p.reviewer();
   expect(p.review().code).toBe(1);
   const deadline = z
@@ -427,6 +452,7 @@ test("an early rejection survives loss of the CLI while the other reviewer is st
     )
       await Bun.sleep(40);
     expect(p.run("status").out).toContain("missing-test");
+    const interrupted = p.run("report");
     proc.kill("SIGKILL");
     await proc.exited;
     await Bun.sleep(200);
@@ -438,6 +464,15 @@ test("an early rejection survives loss of the CLI while the other reviewer is st
     p.reviewer();
     expect(p.review().code).toBe(1);
     expect(p.requests()).toHaveLength(2);
+    expect(JSON.parse(interrupted.out)).toMatchObject({
+      delegations: expect.arrayContaining([
+        expect.objectContaining({
+          axes: ["standards"],
+          outcome: "unverified",
+          elapsedMs: "unavailable",
+        }),
+      ]),
+    });
   } finally {
     if (proc.exitCode === null) {
       proc.kill();

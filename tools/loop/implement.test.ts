@@ -408,6 +408,17 @@ test("even failed read-only diagnosis cannot adopt edits", () => {
   p.workerSignal("partial");
   p.workerSignal("denied");
   expect(p.invoke("diagnose").code).toBe(1);
+  expect(JSON.parse(p.run("report").out)).toMatchObject({
+    delegations: [
+      {
+        role: "diagnostician",
+        reason: "third-equivalent-failure",
+        check: "types",
+        outcome: "unverified",
+        elapsedMs: "unavailable",
+      },
+    ],
+  });
   expect(p.status().next).toBe("operator-review");
   expect(p.invoke("diagnose").code).toBe(1);
   expect(readFileSync(join(p.tree, "value.ts"), "utf8")).toContain(

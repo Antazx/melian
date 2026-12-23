@@ -448,6 +448,60 @@ directory and investigate. Never remove state or recreate an assignment.
 Keep older missions on their approved runner. This version does not
 migrate or grant execution to earlier snapshots.
 
+## Local mission report (#32)
+
+Run `./loop report` after any restart, including during an outage. It reads
+the local mission in a single SQLite transaction. It never contacts GitHub,
+invokes a worker or resumes work. A damaged mission still requires recovery.
+The JSON contains validated codes and measurements only. Keep the underlying
+databases private. Invalid evidence can still trigger the tampering stop.
+
+- `state` and `next` reflect holds and suspension. `publication` shows the
+  last recorded stage and CI result as historical evidence, even after
+  manual edits. Recheck the candidate before acting. A null `ci` means no
+  evidence was recorded. An `unavailable` result records an explicit observation.
+- `outcomes` lists operations in order. A pending decision alone proves
+  only authorization. `waits` separates connectivity and budget limits from
+  `failures`. A failed attempt or blocked review can coincide with a wait.
+  A remote write with an unknown outcome stays unconfirmed. `interventions`
+  includes recovery. In `delegations`, interrupted work can have an
+  unverified outcome and unavailable duration. Historical reviewer verdicts
+  confer no approval.
+- `observed.auditSpanSeconds` measures wall time between the earliest and
+  latest audit events, including intervening waits, with one-second precision.
+  `attempts` counts charged functional attempts. `chargedMs` is the recorded
+  execution budget consumed, which can include downtime after interruption.
+  Parallel reviewer times overlap. `missionBytes` measures the SQLite file
+  alone. CPU, peak memory, tokens and provider cost are unavailable. The
+  runner supplies no estimates. Restoring a stale backup limits all results
+  to the surviving history. Treat an unverified recovery accordingly.
+
+### Delivery review (#32)
+
+Until [#18](https://github.com/Antazx/melian/issues/18) monitors these
+[ADR 0009 triggers](../../docs/adr/0009-keep-development-tools-extractable.md),
+review every `deferred` entry at each delivery and when a trigger appears.
+The last recorded decision, reason and next UTC review date live in
+[report.ts](report.ts). Update them in Git with the evidence for each
+decision. The reminders apply immediately when a signal is supplied or
+on the scheduled date. Flags describe this invocation only. They never
+change permissions, weaken safety checks or replace CI validation.
+
+- For a concrete workflow requested by a second project, use
+  `./loop report --second-consumer` and test the shared behavior with that
+  consumer before extracting it.
+- When independent ready work repeatedly waits for the serial runner, use
+  `./loop report --repeated-waits` and compare quality and cost for one and
+  two implementers. Other entries list their own flags.
+
+On 2026-12-23 the supervised runner still had one known consumer and no
+evidence of repeated independent queue delays. Keep it internal and serial.
+Reassess by 2026-12-30 or at the next delivery, whichever comes first.
+Reproduce offline restart, corruption, recovery, rejection, correction and
+due reminders with the pinned Bun binary and `test report.test.ts`. These
+fixtures exercise local behavior with simulated services. No live mission
+or provider billing was measured.
+
 ## Authorization and incidents
 
 The private directory and policy must belong to the runner user and exclude

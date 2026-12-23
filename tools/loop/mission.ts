@@ -1,4 +1,5 @@
-import { api, githubFields } from "./github";
+import { api, githubFields, TrackerUnavailable } from "./github";
+import { report } from "./report";
 import { publish } from "./publication";
 import {
   git,
@@ -44,6 +45,7 @@ import {
   operation,
   audit,
   recordDecision,
+  rejectIncident,
   Denied,
 } from "./authority";
 import { dirname, join } from "node:path";
@@ -185,6 +187,7 @@ function grants() {
       ...["git", "gh"].map((name) =>
         readFileSync(join(import.meta.dir, "worker-bin", name), "utf8"),
       ),
+      readFileSync(join(import.meta.dir, "report.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "recovery.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "implementation.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "review.ts"), "utf8"),
@@ -297,7 +300,7 @@ function status(record: Mission, phase: Phase) {
     creating: "reconcile-worktree",
     verifying: "reconcile-worktree",
     prepared: "supervised-implementation",
-  };
+  } as const;
   return {
     ...record,
     ...destination(record.id),
@@ -452,6 +455,16 @@ function reconcileClaim(
   check(true);
   save("prepared", "confirmed");
   return status(record, "prepared");
+}
+
+// A transport outage cannot resolve the outcome of an earlier write.
+function pendingRemoteWrite(db: Database): boolean {
+  if (load(db).phase === "claiming") return true;
+  const stage = progress(db)?.publication?.stage;
+  return (
+    stage !== undefined &&
+    ["pushing", "creating", "updating", "marking"].includes(stage)
+  );
 }
 
 async function runOperation(db: Database, args: string[]) {
@@ -629,17 +642,26 @@ async function runOperation(db: Database, args: string[]) {
       ? "validated"
       : "invalid";
     if (error instanceof Denied) reason = error.reason;
-    recordDecision(db, record, action, reason, "unconfirmed", evidence);
+    const outcome =
+      error instanceof TrackerUnavailable && !pendingRemoteWrite(db)
+        ? "connectivity"
+        : "unconfirmed";
+    recordDecision(db, record, action, reason, outcome, evidence);
     throw error;
   }
 }
+
+export type MissionProgress = Pick<
+  ReturnType<typeof inspect>,
+  "reason" | "next"
+>;
 
 function inspect(db: Database) {
   const { record, phase } = load(db);
   const current = {
     ...status(record, phase),
     ...(phase === "prepared" ? progress(db) : undefined),
-  };
+  } as const;
   const reason = held(db);
   if (current.reason === "manual-changes") return current;
   if (!reason) {
@@ -650,7 +672,7 @@ function inspect(db: Database) {
         reason: "connectivity",
         retryAt: Math.max(waiting.retryAt, current.retryAt ?? 0),
         next: "wait-for-connectivity",
-      };
+      } as const;
     return current;
   }
   if (reason === "recovered" || reason === "unverified")
@@ -658,13 +680,13 @@ function inspect(db: Database) {
       ...status(record, phase),
       reason,
       next: reason === "recovered" ? "manual-resume" : "operator-review",
-    };
+    } as const;
   return {
     ...status(record, phase),
     priorStep: current.reason,
     reason,
     next: "manual-resume",
-  };
+  } as const;
 }
 
 function controlMission(
@@ -840,6 +862,20 @@ async function main() {
     } catch (error) {
       if (error instanceof Denied && error.reason === "tampering")
         return suspended();
+      throw error;
+    }
+  }
+  if (existing && command === "report") {
+    using db = new Database(file, { readonly: true });
+    try {
+      return db.transaction(() =>
+        report(db, inspect(db), existing.size, process.argv.slice(3)),
+      )();
+    } catch (error) {
+      // Only malformed persisted evidence is an incident. CLI misuse and
+      // database access failures must not suspend an otherwise valid mission.
+      if (error instanceof SyntaxError || error instanceof z.ZodError)
+        rejectIncident("tampering");
       throw error;
     }
   }

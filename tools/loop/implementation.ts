@@ -319,6 +319,17 @@ export function progress(db: Database): Checkpoint | undefined {
     .query("SELECT * FROM execution ORDER BY rowid DESC LIMIT 1")
     .get();
   if (!row) return;
+  return readCheckpoint(row);
+}
+
+export function executionHistory(db: Database): Checkpoint[] {
+  return db
+    .query("SELECT * FROM execution ORDER BY rowid")
+    .all()
+    .map(readCheckpoint);
+}
+
+function readCheckpoint(row: unknown): Checkpoint {
   const saved = z
     .strictObject({
       record: z.string(),
