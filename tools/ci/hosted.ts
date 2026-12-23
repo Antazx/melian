@@ -104,8 +104,11 @@ function run() {
       sample.reason !== row.reason
     )
       throw Error();
-    // Only the gate can reconcile the single aggregate across all shards.
-    if (metrics.gate !== "invalid_evidence") {
+    // A readiness failure can stop the gate before it checks the reports.
+    if (
+      metrics.gate !== "invalid_evidence" &&
+      metrics.gate !== "infrastructure_failure"
+    ) {
       if (row.coverage) checks.coverage = row.coverage;
       if (row.safety) (checks.safety ??= []).push(...row.safety);
     }

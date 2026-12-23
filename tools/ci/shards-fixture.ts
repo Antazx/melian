@@ -1,12 +1,15 @@
 import { expect } from "bun:test";
-import { evidenceFor, obligations, partition } from "./manifest";
+import type { z } from "zod";
+import { type coverage, evidenceFor, obligations, partition } from "./manifest";
 
 export const rootShards = partition(
   obligations.filter(({ job }) => job === "tests"),
   { tests: { shards: 2 } },
 );
 
-export function checkedShardCoverage(read: (artifact: string) => string) {
+export function checkedShardCoverage(
+  read: (artifact: string) => string,
+): z.infer<typeof coverage> | undefined {
   expect(rootShards).toHaveLength(2);
   const reports = evidenceFor(rootShards);
   const rows = rootShards.map(({ artifact }) =>
