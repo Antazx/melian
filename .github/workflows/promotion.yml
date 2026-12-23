@@ -1,0 +1,51 @@
+name: Rehearse promotion
+on:
+  workflow_call:
+    inputs:
+      destination:
+        type: string
+        required: true
+      approval:
+        type: string
+        required: true
+      candidate:
+        type: string
+        required: true
+      previous:
+        type: string
+        required: true
+      scenario:
+        type: string
+        default: healthy
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    if: github.repository == 'Antazx/melian' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: melian-rehearsal-${{ inputs.destination == 'pages' && 'pages' || inputs.destination == 'releases' && 'releases' || 'invalid' }}
+      cancel-in-progress: false
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: /usr/bin/env -i HOME="$RUNNER_TEMP" PATH=/usr/bin:/bin /bin/sh ./bootstrap.sh
+      - env:
+          MELIAN_DESTINATION: ${{ inputs.destination }}
+          MELIAN_APPROVAL: ${{ inputs.approval }}
+          MELIAN_CANDIDATE: ${{ inputs.candidate }}
+          MELIAN_PREVIOUS: ${{ inputs.previous }}
+          MELIAN_SCENARIO: ${{ inputs.scenario }}
+        run: |
+          private=$(mktemp -d "$RUNNER_TEMP/promotion.XXXXXXXX")
+          private=$(cd "$private" && pwd -P)
+          /usr/bin/env -i HOME="$private" TMPDIR="$private" PATH=/usr/bin:/bin \
+            MELIAN_DESTINATION="$MELIAN_DESTINATION" MELIAN_APPROVAL="$MELIAN_APPROVAL" \
+            MELIAN_CANDIDATE="$MELIAN_CANDIDATE" MELIAN_PREVIOUS="$MELIAN_PREVIOUS" MELIAN_SCENARIO="$MELIAN_SCENARIO" \
+            /usr/bin/sandbox-exec -D ROOT="$private" -p '(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath (param "ROOT")) (literal "/dev/null"))' \
+            ./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install --no-env-file ./tools/ci/promotion.ts

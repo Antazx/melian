@@ -220,6 +220,8 @@ does not authorize a release.
 Run [check:release](docs/release-candidates.md) for one product and its
 own semantic tag. Both real products are unavailable. Explicit rehearsals
 create synthetic, digest-bound candidates locally without publishing.
+[Rehearse promotion and recovery](docs/promotion.md) with two retained
+candidates and an independent approval for their digests.
 
 ## Deferred CI reviews
 
