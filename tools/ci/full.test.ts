@@ -18,6 +18,7 @@ const rootTests = [
   "tools/bootstrap.test.ts",
   "tools/ci/fast.test.ts",
   "tools/ci/full.test.ts",
+  "tools/ci/gate.test.ts",
   "tools/ci/hooks.test.ts",
   "tools/ci/offline.test.ts",
   "tools/ci/supply-chain.test.ts",
@@ -48,6 +49,7 @@ function project() {
   for (const path of [
     "package.json",
     "tools/ci/full.ts",
+    "tools/ci/gate.ts",
     "tools/ci/manifest.ts",
     "tools/ci/junit.ts",
     "tools/ci/commands.ts",
@@ -95,7 +97,7 @@ test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeG
     const report = (job: string) =>
       evidence.parse(JSON.parse(raw(job + ".json")));
     const plan = manifest.parse(JSON.parse(raw("manifest.json")));
-    return { result, plan, report, raw };
+    return { result, plan, report, raw, directory };
   }
   return {
     file,
@@ -353,4 +355,58 @@ test("child jobs get a temporary home without inherited or dotenv credentials", 
  });`,
   );
   expect(check().report("tests").outcome).toBe("passed");
+});
+
+test("ci:gate reconciles the runner receipt without trusting the report directory", () => {
+  const { check, run, file } = project();
+  const { directory, result } = check();
+  const receipt = result.stdout.toString().match(/^Receipt: (.+)$/m)?.[1];
+  if (!receipt) throw Error("missing trusted receipt");
+  const gate = () =>
+    run(process.execPath, "--no-install", "run", "ci:gate", directory, receipt);
+  expect(result.stdout.toString()).toContain("ci-gate infrastructure_failure");
+  expect(result.exitCode).toBe(1);
+  const original = gate();
+  expect(original.exitCode).toBe(2);
+  expect(original.stdout.toString().trim()).toBe(
+    "ci-gate infrastructure_failure",
+  );
+  writeFileSync(file("new-source.ts"), "export const changed = true;");
+  expect(gate().exitCode).toBe(4);
+  rmSync(file("new-source.ts"));
+  const path = join(directory, "types.json");
+  writeFileSync(path, readFileSync(path, "utf8") + "\n");
+  expect(gate().exitCode).toBe(4);
+});
+
+test("check:full blocks a passing job that leaves an unplanned report", () => {
+  const { run, file } = project();
+  // Limit this disposable project to a single real suite, with no missing tools.
+  writeFileSync(
+    file("tools/ci/commands.ts"),
+    `
+    export const fullCommands = [["tests", "test"]];
+    export function commandDirectory() {return ".";}
+  `,
+  );
+  const check = () =>
+    run(process.execPath, "--no-install", "run", "check:full");
+  const clean = check();
+  expect(clean.exitCode).toBe(0);
+  expect(clean.stdout.toString()).toContain("ci-gate passed");
+  writeFileSync(
+    file("tools/ci/gate.test.ts"),
+    `
+    import {test} from "bun:test";
+    import {writeFileSync} from "node:fs";
+    import {dirname,join} from "node:path";
+    test("fixture", () => {
+      writeFileSync(join(dirname(process.env.MELIAN_MANIFEST), "unexpected.json"), "{}");
+    });
+  `,
+  );
+  const altered = check();
+  expect(altered.stdout.toString()).toContain("tests passed completed");
+  expect(altered.stdout.toString()).toContain("ci-gate invalid_evidence");
+  expect(altered.exitCode).toBe(2);
 });
