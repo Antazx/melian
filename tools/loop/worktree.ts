@@ -1,4 +1,5 @@
 import { lstatSync, realpathSync } from "node:fs";
+import { guard } from "./authority";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -17,12 +18,17 @@ export function git(root: string, ...args: string[]): string {
   return runCommand(["git", "-C", root, ...args]);
 }
 
+export function writeGit(root: string, ...args: string[]): string {
+  guard();
+  return git(root, ...args);
+}
+
 export function fetchBase(
   target: string,
   base: string,
   revision: string,
 ): void {
-  git(
+  writeGit(
     target,
     "fetch",
     "--no-tags",
@@ -70,7 +76,7 @@ export function prepareTree(
   if (!exists && phase !== "prepared") {
     if (git(target, "for-each-ref", "--format=%(refname)", ref)) throw Error();
     if (phase === "claimed") intent();
-    git(target, "worktree", "add", "-b", branch, path, revision);
+    writeGit(target, "worktree", "add", "-b", branch, path, revision);
   } else if (phase === "claimed" || !exists?.isDirectory()) throw Error();
 
   verifyTree(target, path, ref, revision);

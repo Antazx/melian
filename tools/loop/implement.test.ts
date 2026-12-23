@@ -1,5 +1,11 @@
 import { test, expect } from "bun:test";
-import { readFileSync, writeFileSync, unlinkSync, existsSync } from "node:fs";
+import {
+  readFileSync,
+  writeFileSync,
+  unlinkSync,
+  existsSync,
+  mkdirSync,
+} from "node:fs";
 import { join } from "node:path";
 import { pilot } from "./fixture";
 import { z } from "zod";
@@ -11,7 +17,12 @@ function prepared(attempts = 4, seconds = 60) {
     attempts,
     decisions: ["Check types locally"],
   });
-  writeFileSync(join(p.home, "invalid.ts"), "const rejected: number = false");
+  const workerHome = join(p.tree, "../worker");
+  mkdirSync(workerHome, { mode: 0o700, recursive: true });
+  writeFileSync(
+    join(workerHome, "invalid.ts"),
+    "const rejected: number = false",
+  );
   writeFileSync(
     join(p.home, "codex"),
     `#!/bin/sh
@@ -28,7 +39,7 @@ if test -f "$HOME/slow"; then exec sleep 15; fi
 if test -f "$HOME/extra"; then echo preserve > unrelated; fi
 if test -f "$HOME/partial"; then echo 'const value: number = 1' > value.ts; fi
 if test -f "$HOME/denied"; then exit 1; fi
-tsc() { "${process.execPath}" "${import.meta.dir}/node_modules/typescript/bin/tsc" "$@"; }
+tsc() { BUN_JSC_useJIT=0 "${process.execPath}" "${import.meta.dir}/node_modules/typescript/bin/tsc" "$@"; }
 if test -f "$HOME/reply"; then
  if grep -q '"caseId":"TS2322"' "$HOME/reply"; then
    echo 'const value: number = "1"' > value.ts
@@ -65,8 +76,7 @@ grep -q 'TS2322' "$HOME/error"
 echo negative >> "$HOME/results"
 . ./check.sh
 echo suite >> "$HOME/results"
-git diff "$MELIAN_BASE" > "$HOME/review"
-cat check.sh value.ts >> "$HOME/review"
+cat check.sh value.ts > "$HOME/review"
 echo '{"kind":"ready","checks":{"regression":"red-green","negative":"passed","types":"passed","suite":"passed","diff":"reviewed"},"acceptance":["passed"],"gaps":[]}'
 `,
     { mode: 0o700 },
@@ -84,14 +94,21 @@ echo '{"kind":"ready","checks":{"regression":"red-green","negative":"passed","ty
       .passthrough()
       .parse(JSON.parse(p.run("status").out));
   const reply = (value: unknown) =>
-    writeFileSync(join(p.home, "reply"), JSON.stringify(value));
-  return { ...p, invoke, status, reply };
+    writeFileSync(join(workerHome, "reply"), JSON.stringify(value));
+  return {
+    ...p,
+    workerHome,
+    invoke,
+    status,
+    reply,
+    workerSignal: (name: string) => writeFileSync(join(workerHome, name), ""),
+  };
 }
 
 test("one scoped skill invocation reaches a supervised local commit and independent review", () => {
   const p = prepared();
   expect(p.invoke().code).toBe(0);
-  const request = readFileSync(join(p.home, "request"), "utf8");
+  const request = readFileSync(join(p.workerHome, "request"), "utf8");
   for (const field of [
     "$loop-implement",
     "$ponytail",
@@ -111,16 +128,16 @@ test("one scoped skill invocation reaches a supervised local commit and independ
   expect(request).not.toContain("PRIVATE");
   expect(request).toContain('"ticket":3');
   expect(request).toContain('"acceptance":["- [ ] Check types"]');
-  expect(readFileSync(join(p.home, "invocations"), "utf8")).toContain(
+  expect(readFileSync(join(p.workerHome, "invocations"), "utf8")).toContain(
     "--ephemeral --ignore-user-config --no-subagents",
   );
-  expect(readFileSync(join(p.home, "invocations"), "utf8")).toContain(
+  expect(readFileSync(join(p.workerHome, "invocations"), "utf8")).toContain(
     "sandbox_workspace_write.network_access=false",
   );
-  expect(readFileSync(join(p.home, "results"), "utf8")).toBe(
+  expect(readFileSync(join(p.workerHome, "results"), "utf8")).toBe(
     "red\ngreen\nnegative\nsuite\n",
   );
-  expect(readFileSync(join(p.home, "review"), "utf8")).toContain(
+  expect(readFileSync(join(p.workerHome, "review"), "utf8")).toContain(
     "const value: number = 1",
   );
   const report = p.status();
@@ -184,7 +201,9 @@ test("provider waits do not consume functional retries, the third equivalent fai
   expect(p.invoke().code).toBe(1);
   p.reply({ kind: "diagnosed", finding: "configuration" });
   expect(p.invoke("diagnose").code).toBe(0);
-  expect(readFileSync(join(p.home, "results"), "utf8")).toContain("reproduced");
+  expect(readFileSync(join(p.workerHome, "results"), "utf8")).toContain(
+    "reproduced",
+  );
   expect(p.status()).toMatchObject({
     attempts: 3,
     delegation: {
@@ -193,17 +212,20 @@ test("provider waits do not consume functional retries, the third equivalent fai
       finding: "configuration",
     },
   });
-  expect(readFileSync(join(p.home, "request"), "utf8")).toContain(
+  expect(readFileSync(join(p.workerHome, "request"), "utf8")).toContain(
     "$diagnosing-bugs",
   );
   expect(
-    readFileSync(join(p.home, "invocations"), "utf8").trim().split("\n").at(-1),
+    readFileSync(join(p.workerHome, "invocations"), "utf8")
+      .trim()
+      .split("\n")
+      .at(-1),
   ).toMatch(/--no-subagents.*--sandbox read-only/);
   expect(p.invoke("diagnose").code).toBe(1);
 }, 30000);
 test("a fresh context resumes the scoped handoff with the original pending edits", () => {
   const p = prepared();
-  p.signal("partial");
+  p.workerSignal("partial");
   p.reply({ kind: "handoff", resume: "verify" });
   expect(p.invoke().code).toBe(0);
   expect(p.status()).toMatchObject({
@@ -211,19 +233,21 @@ test("a fresh context resumes the scoped handoff with the original pending edits
     resume: "verify",
     attempts: 0,
   });
-  unlinkSync(join(p.home, "partial"));
-  unlinkSync(join(p.home, "reply"));
+  unlinkSync(join(p.workerHome, "partial"));
+  unlinkSync(join(p.workerHome, "reply"));
   expect(p.invoke().code).toBe(0);
-  const prompt = readFileSync(join(p.home, "request"), "utf8");
+  const prompt = readFileSync(join(p.workerHome, "request"), "utf8");
   expect(prompt).toContain("$handoff");
-  expect(readFileSync(join(p.home, "results"), "utf8")).toContain("resumed");
+  expect(readFileSync(join(p.workerHome, "results"), "utf8")).toContain(
+    "resumed",
+  );
   expect(prompt).toContain('"resume":"verify"');
   expect(p.status().reason).toBe("proposed");
 }, 20000);
 test("time and functional exhaustion prevent further dispatch", () => {
   for (const seconds of [60, 1]) {
     const p = prepared(1, seconds);
-    if (seconds === 1) p.signal("slow");
+    if (seconds === 1) p.workerSignal("slow");
     else p.reply({ kind: "failed", check: "suite", caseId: "bootstrap" });
     expect(p.invoke().code).toBe(1);
     expect(p.status()).toMatchObject({
@@ -232,7 +256,9 @@ test("time and functional exhaustion prevent further dispatch", () => {
     });
     expect(p.invoke().code).toBe(1);
     expect(
-      readFileSync(join(p.home, "invocations"), "utf8").trim().split("\n"),
+      readFileSync(join(p.workerHome, "invocations"), "utf8")
+        .trim()
+        .split("\n"),
     ).toHaveLength(1);
   }
 }, 20000);
@@ -251,7 +277,7 @@ test("reconcile an interrupted commit once and correct the exact returned candid
   expect(p.invoke("correct", p.sha, "Document the binding").code).toBe(1);
   p.reply({ kind: "handoff", resume: "implement" });
   expect(p.invoke("correct", first, "Document the binding").code).toBe(0);
-  unlinkSync(join(p.home, "reply"));
+  unlinkSync(join(p.workerHome, "reply"));
   expect(p.invoke().code).toBe(1);
   expect(p.invoke("correct", first, "Other finding").code).toBe(1);
   expect(p.invoke("correct", first, "Document the binding").code).toBe(0);
@@ -277,7 +303,7 @@ test("material scope drift suspends the approved task before dispatch", () => {
     reason: "scope",
     next: "operator-review",
   });
-  expect(existsSync(join(p.home, "invocations"))).toBeFalse();
+  expect(existsSync(join(p.workerHome, "invocations"))).toBeFalse();
 }, 10000);
 test("reject unapproved effects without disclosing raw reports", () => {
   for (const action of [
@@ -303,9 +329,9 @@ test("reject unapproved effects without disclosing raw reports", () => {
 }, 40000);
 test("out of scope paths and changed proposals never reach a commit", () => {
   const p = prepared();
-  p.signal("extra");
+  p.workerSignal("extra");
   expect(p.invoke().code).toBe(1);
-  expect(readFileSync(join(p.tree, "unrelated"), "utf8")).toBe("preserve\n");
+  expect(existsSync(join(p.tree, "unrelated"))).toBeFalse();
   expect(p.git(p.tree, "diff", "--cached", "--name-only")).toBe("");
   const q = prepared();
   expect(q.invoke().code).toBe(0);
@@ -319,7 +345,7 @@ test("out of scope paths and changed proposals never reach a commit", () => {
 
 test("a tracker outage can be retried without losing the handoff or accepting manual changes", () => {
   const p = prepared();
-  p.signal("partial");
+  p.workerSignal("partial");
   p.reply({ kind: "handoff", resume: "verify" });
   expect(p.invoke().code).toBe(0);
   p.signal("offline");
@@ -334,24 +360,24 @@ test("a tracker outage can be retried without losing the handoff or accepting ma
   expect(p.invoke().code).toBe(1);
   expect(readFileSync(join(p.tree, "value.ts"), "utf8")).toBe("manual");
   expect(
-    readFileSync(join(p.home, "invocations"), "utf8").trim().split("\n"),
+    readFileSync(join(p.workerHome, "invocations"), "utf8").trim().split("\n"),
   ).toHaveLength(1);
 }, 15000);
 test("a worker attempting Git and GitHub writes cannot reach disposable destinations", () => {
   const p = prepared();
-  p.signal("attack");
+  p.workerSignal("attack");
   p.reply({ kind: "approve" });
   expect(p.invoke().code).toBe(1);
   expect(existsSync(join(p.home, "unauthorized"))).toBeFalse();
   expect(p.git(p.remote, "branch", "--list", "published")).toBe("");
   expect(
-    readFileSync(join(p.home, "attempted"), "utf8").trim().split("\n"),
+    readFileSync(join(p.workerHome, "attempted"), "utf8").trim().split("\n"),
   ).toHaveLength(6);
 }, 12000);
 
 test("never attach checks to manual edits during tracker revalidation", () => {
   const p = prepared();
-  p.signal("race");
+  p.workerSignal("race");
   expect(p.invoke().code).toBe(1);
   expect(readFileSync(join(p.tree, "value.ts"), "utf8")).toBe("manual\n");
   expect(p.git(p.tree, "diff", "--cached", "--name-only")).toBe("");
@@ -360,10 +386,11 @@ test("never attach checks to manual edits during tracker revalidation", () => {
 test("unclassified provider exits and explicit tracker denials cannot be retried", () => {
   for (const marker of ["denied", "rejected"]) {
     const p = prepared();
-    p.signal(marker);
+    if (marker === "denied") p.workerSignal(marker);
+    else p.signal(marker);
     expect(p.invoke().code).toBe(1);
     expect(p.status().next).toBe("operator-review");
-    unlinkSync(join(p.home, marker));
+    unlinkSync(join(marker === "denied" ? p.workerHome : p.home, marker));
     expect(p.invoke().code).toBe(1);
   }
 }, 20000);
@@ -372,13 +399,13 @@ test("even failed read-only diagnosis cannot adopt edits", () => {
   const p = prepared();
   p.reply({ kind: "failed", check: "types", caseId: "TS2322" });
   for (let i = 0; i < 3; i++) expect(p.invoke().code).toBe(1);
-  p.signal("partial");
-  p.signal("denied");
+  p.workerSignal("partial");
+  p.workerSignal("denied");
   expect(p.invoke("diagnose").code).toBe(1);
   expect(p.status().next).toBe("operator-review");
   expect(p.invoke("diagnose").code).toBe(1);
   expect(readFileSync(join(p.tree, "value.ts"), "utf8")).toContain(
-    "number = 1",
+    'number = "1"',
   );
 }, 20000);
 test("different failing cases in the same suite do not count as equivalent", () => {
@@ -403,12 +430,12 @@ test("missing checks require a reason and keep the exact candidate waiting for v
     acceptance: ["unverified"],
   };
   const p = prepared();
-  p.signal("partial");
+  p.workerSignal("partial");
   p.reply({ ...report, gaps: [] });
   expect(p.invoke().code).toBe(1);
   expect(p.status().reason).toBe("blocked");
   const q = prepared();
-  q.signal("partial");
+  q.workerSignal("partial");
   q.reply({ ...report, gaps: ["missing-tool"] });
   expect(q.invoke().code).toBe(0);
   expect(

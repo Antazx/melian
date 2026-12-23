@@ -20,6 +20,7 @@ export function fixture(
   origin = "https://github.com/Antazx/melian.git",
   overrides: Record<string, unknown> = {},
   implementation?: unknown,
+  permissions?: string[],
 ) {
   const home = mkdtempSync(join(realpathSync(tmpdir()), "mission-"));
   homes.push(home);
@@ -30,15 +31,19 @@ export function fixture(
     home,
     "Library/Application Support/melian-loop/Antazx/melian",
   );
-  mkdirSync(state, { recursive: true });
+  mkdirSync(state, { recursive: true, mode: 0o700 });
   writeFileSync(
     join(state, "policy.json"),
     JSON.stringify({
       account: "operator",
       implementation,
+      permissions,
       requirements:
-        "c3bb542e69692beed49a5a9e8b6454b21a93ec01987bb818344ec5286eb9b171",
+        change["title"] === "PUBLISH_PRIVATE"
+          ? "2574ff21c4a548127a13bd9257f9103b6b9878d55cb2878dbcc84d6a8f16bd2d"
+          : "c3bb542e69692beed49a5a9e8b6454b21a93ec01987bb818344ec5286eb9b171",
     }),
+    { mode: 0o600 },
   );
   const repo = "repos/Antazx/melian";
   const issue = repo + "/issues/3";
@@ -89,11 +94,14 @@ export function fixture(
     `#!/bin/sh
 set -eu
 echo "$*" >> "$HOME/calls"
+if test -f "$HOME/switch-user" && test "$*" = "api --hostname github.com --method GET ${issue}/dependencies/blocked_by --paginate --slurp"; then echo '{"login":"other"}' > "$HOME/reply-0"; fi
 case "$*" in
 "api --hostname github.com --method GET user")
   if test -f "$HOME/offline"; then echo "dial tcp: lookup api.github.com: no such host" >&2; exit 1; fi
   if test -f "$HOME/rejected"; then echo '{"status":"403"}'; exit 1; fi
-  if test -f "$HOME/mutate"; then echo manual > "$(cat "$HOME/mutate")/value.ts"; fi
+  for marker in "$HOME"/.codex/worktrees/*/worker/mutate; do
+    if test -f "$marker"; then echo manual > "$(dirname "$marker")/../melian/value.ts"; fi
+  done
   cat "$HOME/reply-0";;
 "pr "*|"issue "*) touch "$HOME/unauthorized"; exit 0;;
 "api --hostname github.com --method POST ${issue}/assignees -f assignees[]=operator")
@@ -135,12 +143,17 @@ esac`,
   };
 }
 
-export function pilot(implementation?: unknown) {
+export function pilot(
+  implementation?: unknown,
+  permissions?: string[],
+  title = "Bootstrap",
+) {
   const { run, home, target, start, env, ticket, branch, owned } = fixture(
-    {},
+    { title },
     undefined,
     {},
     implementation,
+    permissions,
   );
   function git(root: string, ...args: string[]) {
     const r = Bun.spawnSync(["/usr/bin/git", "-C", root, ...args], {

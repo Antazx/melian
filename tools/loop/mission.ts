@@ -8,7 +8,18 @@ import {
 } from "./implementation";
 import { Database } from "bun:sqlite";
 import { readFileSync, realpathSync, lstatSync } from "node:fs";
-import { homedir } from "node:os";
+import {
+  directory,
+  initializeControl,
+  guard,
+  suspend,
+  suspended,
+  reactivate,
+  operation,
+  audit,
+  recordDecision,
+  Denied,
+} from "./authority";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 
@@ -18,11 +29,6 @@ const project = {
   issue: 3,
   parent: 2,
 } as const;
-const directory = join(
-  homedir(),
-  "Library/Application Support/melian-loop",
-  project.repository,
-);
 const file = join(directory, "mission.sqlite");
 const login = z.string().regex(/^[a-zA-Z0-9-]{1,39}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -63,6 +69,7 @@ function githubFields<T extends z.ZodRawShape>(shape: T) {
 }
 
 function api(path: string, pages = false): unknown {
+  guard();
   const response = Bun.spawnSync(
     [
       "gh",
@@ -164,20 +171,74 @@ function verifyIssue(repo: string, requirements: string, owner?: string) {
   return { comments: hash(comments), parentContext: hash(parent), issue };
 }
 
+function grants() {
+  const path = join(directory, "policy.json");
+  const info = lstatSync(path);
+  if (
+    !info.isFile() ||
+    info.nlink !== 1 ||
+    info.uid !== process.getuid?.() ||
+    (info.mode & 0o077) !== 0
+  )
+    throw Error();
+  const { account, requirements, implementation, permissions } = z
+    .strictObject({
+      account: login,
+      requirements: digest,
+      implementation: implementationPolicy.optional(),
+      permissions: z.array(operation).optional(),
+    })
+    .parse(JSON.parse(readFileSync(join(directory, "policy.json"), "utf8")));
+
+  return {
+    account,
+    requirements,
+    implementation,
+    permissions,
+    policy: hash([
+      project,
+      account,
+      requirements,
+      implementation,
+      permissions,
+      instructions,
+      ...["git", "gh"].map((name) =>
+        readFileSync(join(import.meta.dir, "worker-bin", name), "utf8"),
+      ),
+      readFileSync(join(import.meta.dir, "implementation.ts"), "utf8"),
+      readFileSync(join(import.meta.dir, "authority.ts"), "utf8"),
+      readFileSync(join(import.meta.dir, "isolation.ts"), "utf8"),
+      readFileSync(import.meta.path, "utf8"),
+      readFileSync(join(import.meta.dir, "worktree.ts"), "utf8"),
+    ]),
+  };
+}
+
+function verifyGrants(record: Mission) {
+  try {
+    const approved = grants();
+    if (approved.policy === record.policy) return approved;
+  } catch {
+    /* Unreadable authority cannot be used. */
+  }
+  suspend("tampering");
+  throw new Denied("tampering");
+}
+
+function verifyIdentity(account: string) {
+  const user = api("user");
+  if (!githubFields({ login: z.literal(account) }).safeParse(user).success)
+    throw new Denied("identity");
+}
+
 function snapshot(
   input: string,
   owner?: string,
   id: string = crypto.randomUUID(),
 ) {
   const target = verifyTarget(input);
-  const { account, requirements, implementation } = z
-    .strictObject({
-      account: login,
-      requirements: digest,
-      implementation: implementationPolicy.optional(),
-    })
-    .parse(JSON.parse(readFileSync(join(directory, "policy.json"), "utf8")));
-  githubFields({ login: z.literal(account) }).parse(api("user"));
+  const { account, requirements, implementation, policy } = grants();
+  verifyIdentity(account);
   const repo = "repos/" + project.repository;
   githubFields({ full_name: z.literal(project.repository) }).parse(api(repo));
   const branch = githubFields({
@@ -193,19 +254,7 @@ function snapshot(
     requirements,
     ...context,
     target: hash(target),
-    policy: hash([
-      project,
-      account,
-      requirements,
-      implementation,
-      instructions,
-      ...["git", "gh"].map((name) =>
-        readFileSync(join(import.meta.dir, "worker-bin", name), "utf8"),
-      ),
-      readFileSync(join(import.meta.dir, "implementation.ts"), "utf8"),
-      readFileSync(import.meta.path, "utf8"),
-      readFileSync(join(import.meta.dir, "worktree.ts"), "utf8"),
-    ]),
+    policy,
     state: "waiting",
     reason: "eligible",
     next: "supervised-claim",
@@ -274,6 +323,7 @@ function assign(
   record: Mission,
 ): "accepted" | "denied" | "contested" | "unknown" {
   const path = "repos/" + record.repository + "/issues/" + record.issue;
+  guard();
   const result = Bun.spawnSync(
     [
       "gh",
@@ -310,7 +360,9 @@ function assign(
   return assignment.safeParse(reply).success ? "accepted" : "contested";
 }
 
-function withLock<T>(action: (db: Database) => T): T {
+async function withLock<T>(
+  action: (db: Database) => T | Promise<T>,
+): Promise<T> {
   // A separate SQLite writer lock survives checkpoint commits and is released on process death.
   const lockFile = join(directory, "claim.lock.sqlite");
   const lockInfo = lstatSync(lockFile, { throwIfNoEntry: false });
@@ -321,7 +373,7 @@ function withLock<T>(action: (db: Database) => T): T {
   lock.run("BEGIN IMMEDIATE");
   try {
     using db = new Database(file, { readwrite: true });
-    return action(db);
+    return await action(db);
   } finally {
     lock.run("ROLLBACK");
   }
@@ -332,6 +384,7 @@ function reconcileClaim(
   id: string,
   target: string,
   approved: boolean,
+  permit: () => void,
 ) {
   const { record, phase } = load(db);
   function save(
@@ -365,10 +418,12 @@ function reconcileClaim(
   if (phase === "eligible") {
     try {
       check(false);
-    } catch {
+    } catch (error) {
       save("eligible", "rejected");
-      throw Error();
+      throw error;
     }
+    verifyIdentity(record.account);
+    permit();
     save("claiming", "intent");
     const outcome = assign(record);
     if (outcome === "unknown") {
@@ -381,13 +436,16 @@ function reconcileClaim(
     }
   }
   check(true);
+  if (phase !== "eligible") permit();
   let stage = phase === "verifying" ? "prepared" : phase;
   if (stage === "eligible" || stage === "claiming") {
     save("claimed", "confirmed");
     stage = "claimed";
   }
+  verifyGrants(record);
   fetchBase(target, record.base, record.revision);
   check(true);
+  verifyGrants(record);
   prepareTree(target, id, record.revision, stage, () =>
     save("creating", "intent"),
   );
@@ -403,77 +461,177 @@ function main() {
     if (lstatSync(join(path, ".git"), { throwIfNoEntry: false })) throw Error();
   }
   const existing = lstatSync(file, { throwIfNoEntry: false });
-  if (realpathSync(directory) !== directory || (existing && !existing.isFile()))
+  const rootInfo = lstatSync(directory);
+  if (rootInfo.uid !== process.getuid?.() || (rootInfo.mode & 0o077) !== 0)
     throw Error();
+  if (
+    realpathSync(directory) !== directory ||
+    (existing && (!existing.isFile() || existing.nlink !== 1))
+  )
+    throw Error();
+  if (command === "emergency-stop" && issueArgument === undefined) {
+    const stopped = suspend("emergency-stop");
+    if (existing) {
+      using db = new Database(file, { readwrite: true });
+      recordDecision(
+        db,
+        load(db).record,
+        "emergency-stop",
+        "validated",
+        "stopped",
+      );
+    }
+    return stopped;
+  }
   if (command === "status" && issueArgument === undefined) {
+    if (!existing && suspended()) return suspended();
     using db = new Database(file, { readonly: true });
     const { record, phase } = load(db);
     return {
       ...status(record, phase),
       ...(phase === "prepared" ? progress(db) : undefined),
+      ...suspended(),
     };
   }
-  if (
-    command === "claim" &&
-    existing &&
-    issueArgument &&
-    target &&
-    (rest.length === 0 ||
-      (rest.length === 1 && rest[0] === "--approve-assignment"))
-  ) {
-    return withLock((db) =>
-      reconcileClaim(
-        db,
-        issueArgument,
-        realpathSync(target),
-        rest.length === 1,
-      ),
-    );
+  if (command === "audit" && issueArgument === undefined) {
+    using db = new Database(file, { readonly: true });
+    return audit(db);
   }
   if (
-    (command === "implement" || command === "commit") &&
-    existing &&
+    command === "reactivate" &&
     issueArgument &&
-    target
+    target === "--resolved" &&
+    !rest.length
   ) {
+    if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined)
+      throw new Denied("runtime");
+    if (!existing) {
+      reactivate(issueArgument);
+      return { state: "reactivated" };
+    }
     return withLock((db) => {
-      const { record, phase } = load(db);
-      const root = realpathSync(target);
-      if (
-        phase !== "prepared" ||
-        record.id !== issueArgument ||
-        hash(root) !== record.target
-      )
-        throw Error();
-      function check() {
-        const observed = snapshot(root, record.account, record.id);
-        if (hash(observed.record) !== hash(record) || !observed.implementation)
-          throw Error();
-        return {
-          policy: observed.implementation,
-          title: observed.issue.title,
-          specification: observed.issue.body,
-        };
-      }
-      const result = execute(db, root, record, command, rest, check);
-      if (
-        !["implemented", "proposed", "diagnosed", "handoff"].includes(
-          result.reason,
-        )
-      )
-        process.exitCode = 1;
-      return { ...status(record, phase), ...result };
+      const { record } = load(db);
+      verifyGrants(record);
+      reactivate(issueArgument);
+      recordDecision(db, record, "reactivate", "validated", "reactivated");
+      return { state: "reactivated" };
     });
   }
+  if (existing)
+    return withLock(async (db) => {
+      const { record, phase } = load(db);
+      const parsed = operation.safeParse(command);
+      let action = parsed.success ? parsed.data : ("unknown" as const);
+      if (command === "implement" && rest[1] === "diagnose")
+        action = "diagnose";
+      let evidence = record.requirements;
+      function permit(reference = record.requirements) {
+        guard();
+        verifyGrants(record);
+        evidence = reference;
+        recordDecision(db, record, action, "validated", "pending", evidence);
+      }
+      try {
+        guard();
+        if (
+          action === "unknown" ||
+          command === "diagnose" ||
+          !target ||
+          issueArgument !== record.id
+        )
+          throw Error();
+        const root = realpathSync(target);
+        if (hash(root) !== record.target) throw Error();
+        if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined)
+          throw new Denied("runtime");
+        const grant = verifyGrants(record);
+        if (
+          (grant.permissions && !grant.permissions.includes(action)) ||
+          (action !== "claim" && !grant.implementation)
+        )
+          throw new Denied("grant");
+        if (command === "claim") {
+          if (
+            rest.length &&
+            (rest.length !== 1 || rest[0] !== "--approve-assignment")
+          )
+            throw Error();
+          const result = reconcileClaim(
+            db,
+            record.id,
+            root,
+            rest.length === 1,
+            permit,
+          );
+          recordDecision(db, record, "claim", "validated", "prepared");
+          return result;
+        }
+        if (
+          phase !== "prepared" ||
+          (command !== "implement" && command !== "commit")
+        )
+          throw Error();
+        function check() {
+          verifyGrants(record);
+          const observed = snapshot(root, record.account, record.id);
+          if (
+            hash(observed.record) !== hash(record) ||
+            !observed.implementation
+          )
+            throw Error();
+          return {
+            policy: observed.implementation,
+            title: observed.issue.title,
+            specification: observed.issue.body,
+          };
+        }
+        const result = await execute(
+          db,
+          root,
+          record,
+          command,
+          rest,
+          check,
+          permit,
+        );
+        guard();
+        const outcome = result.reason;
+        if (
+          outcome === "implemented" ||
+          outcome === "proposed" ||
+          outcome === "diagnosed" ||
+          outcome === "handoff"
+        )
+          recordDecision(
+            db,
+            record,
+            action,
+            "validated",
+            outcome,
+            result.tree ?? result.candidate,
+          );
+        else {
+          process.exitCode = 1;
+          recordDecision(db, record, action, "invalid", "blocked", evidence);
+        }
+        return { ...status(record, phase), ...result };
+      } catch (error) {
+        const reason = error instanceof Denied ? error.reason : "invalid";
+        recordDecision(db, record, action, reason, "unconfirmed", evidence);
+        throw error;
+      }
+    });
+  guard();
   if (
     command !== "start" ||
     issueArgument !== String(project.issue) ||
     !target ||
-    rest.length ||
-    existing
+    rest.length
   )
     throw Error();
   const { record } = snapshot(target);
+  verifyGrants(record);
+  initializeControl();
   using db = new Database(file, { create: true });
   db.transaction(() => {
     db.run(
@@ -481,8 +639,12 @@ function main() {
     );
 
     db.run(
-      "CREATE TABLE execution(record TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+      "CREATE TABLE execution(record TEXT NOT NULL, proof TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
     );
+    db.run(
+      "CREATE TABLE audit(event TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+    );
+    recordDecision(db, record, "start", "validated", "eligible");
     db.run("INSERT INTO mission VALUES(1, ?)", [JSON.stringify(record)]);
     db.run(
       "CREATE TABLE checkpoint(phase TEXT NOT NULL, decision TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
@@ -494,7 +656,7 @@ function main() {
   return record;
 }
 try {
-  console.log(JSON.stringify(main()));
+  console.log(JSON.stringify(await main()));
 } catch {
   console.error("mission unavailable or ineligible");
   process.exitCode = 1;
