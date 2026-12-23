@@ -407,3 +407,34 @@ test("temporary Git inspection failure keeps the paused proposal for reconciliat
   expect(p.restart().code).toBe(0);
   expect(p.status()).toMatchObject({ reason: "proposed", tree });
 }, 15000);
+
+test("repeated damage preserves recovery and emergency decisions as well as the stop", () => {
+  const p = pilot();
+  const file = join(
+    p.home,
+    "Library/Application Support/melian-loop/Antazx/melian/mission.sqlite",
+  );
+  expect(p.run("recover", p.id).code).toBe(1);
+  expect(p.run("emergency-stop").code).toBe(0);
+  for (let i = 0; i < 2; i++) {
+    writeFileSync(file, "damaged");
+    expect(p.run("recover", p.id).code).toBe(0);
+    expect(JSON.parse(p.run("status").out)).toMatchObject({
+      state: "suspended",
+      incident: "emergency-stop",
+    });
+  }
+  const events = z
+    .array(z.object({ operation: z.string(), decision: z.string() }))
+    .parse(JSON.parse(p.run("audit").out));
+  expect(events.filter((event) => event.operation === "recover")).toEqual([
+    { operation: "recover", decision: "deny" },
+    { operation: "recover", decision: "allow" },
+    { operation: "recover", decision: "allow" },
+  ]);
+  expect(events).toContainEqual({
+    operation: "emergency-stop",
+    decision: "allow",
+  });
+  expect(p.posts()).toBe(0);
+}, 10000);

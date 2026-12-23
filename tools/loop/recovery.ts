@@ -81,13 +81,13 @@ export function protect(db: Database, create = false): void {
 export function backup(db: Database): void {
   db.transaction(() => {
     integrity(db);
-    if (held(db) === "unverified") return;
+    const verified = held(db) !== "unverified";
     const data = db.serialize();
     db.run("UPDATE recovery.snapshots SET current=NULL");
     db.run("INSERT INTO recovery.snapshots VALUES(?,?,?)", [
       data,
       digest(data),
-      digestForCurrent(data),
+      verified ? digestForCurrent(data) : null,
     ]);
     db.run(
       "DELETE FROM recovery.snapshots WHERE rowid NOT IN (SELECT rowid FROM recovery.snapshots ORDER BY rowid DESC LIMIT 2)",
@@ -159,6 +159,7 @@ export function restore(
   writeFileSync(temp, data, { flag: "wx", mode: 0o600, flush: true });
   {
     using db = new Database(temp, { readwrite: true });
+    protect(db);
     db.transaction(() => {
       db.run("INSERT INTO operator_control(decision) VALUES (?)", [
         current ? "recovered" : "unverified",

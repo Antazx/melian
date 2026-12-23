@@ -767,14 +767,15 @@ function main() {
     throw Error();
   if (command === "emergency-stop" && issueArgument === undefined) {
     const stopped = suspend("emergency-stop");
-    if (existing) {
-      using db = new Database(file, { readwrite: true });
-      recordDecision(
-        db,
-        load(db).record,
-        "emergency-stop",
-        "validated",
-        "stopped",
+    if (existing && !damaged()) {
+      writeMission((db) =>
+        recordDecision(
+          db,
+          load(db).record,
+          "emergency-stop",
+          "validated",
+          "stopped",
+        ),
       );
     }
     return stopped;
@@ -786,8 +787,13 @@ function main() {
     target === undefined
   ) {
     return exclusive(() => {
-      if (!damaged() || process.env["MELIAN_LOOP_READ_ONLY"] !== undefined)
+      if (!damaged()) {
+        writeMission((db) =>
+          recordDecision(db, load(db).record, "recover", "invalid", "blocked"),
+        );
         throw Error();
+      }
+      if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined) throw Error();
       const copy = latestBackup();
       if (copy.id !== issueArgument) throw Error();
       restore(copy.data, copy.current, (db) =>
@@ -799,8 +805,7 @@ function main() {
           copy.current ? "recovered" : "unverified",
         ),
       );
-      using db = new Database(file, { readonly: true });
-      return { ...inspect(db), ...suspended() };
+      return writeMission((db) => ({ ...inspect(db), ...suspended() }));
     });
   }
   if (command === "status" && issueArgument === undefined) {
