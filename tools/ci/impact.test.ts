@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { affectedManifest } from "./impact";
-import { evidence, obligations as requiredJobs } from "./manifest";
+import { evidence, evidenceFor, obligations as requiredJobs } from "./manifest";
 
 const fixtures: string[] = [];
 afterEach(() => {
@@ -90,7 +90,14 @@ function project(baseRef = "") {
     expect(result.exitCode).toBe(0);
     return affectedManifest.parse(JSON.parse(result.stdout.toString()));
   }
-  return { file, put, git, commit, base, check, preview };
+  return { file, put, git, commit, base, check, preview, run };
+}
+
+function evidencePaths(output: string) {
+  const dir = output.match(/^Evidence: (.+)$/m)?.[1];
+  const receipt = output.match(/^Receipt: (.+)$/m)?.[1];
+  if (!dir || !receipt) throw Error("missing affected evidence");
+  return { dir, receipt };
 }
 
 test("documentation edits run only the announced docs job and record excluded jobs", () => {
@@ -107,9 +114,9 @@ test("documentation edits run only the announced docs job and record excluded jo
     obligations.filter((item) => item.required).map((item) => item.job),
   ).toEqual(["docs"]);
   const result = check("affected");
+  expect(result.stdout.toString()).toContain("ci-gate passed 0 tests");
   expect(result.exitCode).toBe(0);
-  const dir = result.stdout.toString().match(/^Evidence: (.+)$/m)?.[1];
-  if (!dir) throw Error("missing evidence");
+  const { dir } = evidencePaths(result.stdout.toString());
   const raw = (job: string) => readFileSync(join(dir, job + ".json"), "utf8");
   expect(JSON.parse(raw("manifest"))).toMatchObject({ impact, obligations });
   for (const [job, outcome] of [
@@ -117,9 +124,13 @@ test("documentation edits run only the announced docs job and record excluded jo
     ["tests", "not_affected"],
     ["local-filter", "intentionally_skipped"],
   ] as const)
-    expect(evidence.parse(JSON.parse(raw(job))).outcome).toBe(outcome);
+    expect(evidenceFor(obligations).parse(JSON.parse(raw(job))).outcome).toBe(
+      outcome,
+    );
   put("docs/usage.md", "# Usage\n[broken](missing.md)\n");
-  expect(check("affected").exitCode).toBe(1);
+  const failure = check("affected");
+  expect(failure.exitCode).toBe(1);
+  expect(failure.stdout.toString()).toContain("ci-gate failed");
 });
 
 test("the selected parent excludes earlier layers and follows a moving base", () => {
@@ -465,3 +476,67 @@ test("the manifest refuses contradictory history, files, components or obligatio
     false,
   );
 });
+
+test("ci:gate rejects stale affected plans even when HEAD and working files stay unchanged", () => {
+  const { put, git, commit, check, run, base } = project();
+  put("docs/layer.md", "# Layer\n");
+  const head = commit();
+  git("branch", "stack", base);
+  const result = check("affected", "--base", "stack");
+  const { dir, receipt } = evidencePaths(result.stdout.toString());
+  const gate = () =>
+    run(process.execPath, "--no-install", "run", "ci:gate", dir, receipt);
+  expect(gate().exitCode).toBe(0);
+  git("update-ref", "refs/heads/stack", head, base);
+  expect(gate().exitCode).toBe(4);
+});
+
+test("ci:gate checks the actual diff and exclusion outcomes even with matching digests", () => {
+  const { put, check, run } = project();
+  put("docs/layer.md", "# Layer\n");
+  const result = check("affected");
+  const { dir, receipt } = evidencePaths(result.stdout.toString());
+  const gate = () =>
+    run(process.execPath, "--no-install", "run", "ci:gate", dir, receipt)
+      .exitCode;
+  const read = (name: string): unknown =>
+    JSON.parse(readFileSync(join(dir, name), "utf8"));
+  function save(path: string, value: unknown) {
+    const bytes = JSON.stringify(value);
+    writeFileSync(path, bytes);
+    return Bun.SHA256.hash(bytes, "hex");
+  }
+  const plan = affectedManifest.parse(read("manifest.json"));
+  const reports = evidenceFor(plan.obligations);
+  const original = plan.obligations.map(({ artifact }) => ({
+    artifact,
+    record: reports.parse(read(artifact)),
+  }));
+  function rewrite(files: string[], replace?: string) {
+    const digest = save(join(dir, "manifest.json"), {
+      ...plan,
+      impact: { ...plan.impact, files },
+    });
+    const jobs = original.map(({ artifact, record }) => {
+      const value = { ...record, plan: digest };
+      if (artifact === replace)
+        Object.assign(
+          value,
+          record.outcome === "not_affected"
+            ? { outcome: "intentionally_skipped", reason: "never-introduced" }
+            : { outcome: "not_affected", reason: "outside-scope" },
+        );
+      return {
+        artifact,
+        outcome: value.outcome,
+        sha256: save(join(dir, artifact), value),
+      };
+    });
+    save(receipt, { version: 1, plan: digest, jobs });
+    return gate();
+  }
+  expect(rewrite(plan.impact.files)).toBe(0);
+  expect(rewrite(["docs/forged.md"])).toBe(4);
+  for (const name of ["docs.json", "tests.json", "local-filter.json"])
+    expect(rewrite(plan.impact.files, name)).toBe(4);
+}, 15000);

@@ -153,9 +153,12 @@ function changes(base: string): z.infer<typeof scope> {
   return { ...local, ...classify(local.files) };
 }
 
-export function affectedPlan(base: string): z.infer<typeof affectedManifest> {
+export function affectedPlan(
+  base: string,
+  run?: string,
+): z.infer<typeof affectedManifest> {
   scope.shape.base.parse(base);
-  const plan = fullPlan();
+  const plan = fullPlan(run);
   const impact = changes(base);
   return affectedManifest.parse({
     ...plan,

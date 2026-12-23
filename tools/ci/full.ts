@@ -11,7 +11,13 @@ import type { affectedPlan } from "./impact";
 import type { z } from "zod";
 import { fullCommands, commandDirectory } from "./commands";
 import { parseJUnit } from "./junit";
-import { currentCandidate, evidence, fullPlan, products } from "./manifest";
+import {
+  currentCandidate,
+  evidence,
+  evidenceFor,
+  fullPlan,
+  products,
+} from "./manifest";
 
 type Result = z.infer<typeof evidence>;
 type Verdict<T extends Result = Result> = T extends Result
@@ -119,6 +125,8 @@ function executePlan(expected: Selection, home: string) {
   const plan = Bun.SHA256.hash(content, "hex");
   writeFileSync(file, content, { flag: "wx" });
   console.log("Evidence: " + dir);
+  const jobs = [];
+  const jobEvidence = evidenceFor(expected.obligations);
   for (const {
     job,
     suite,
@@ -133,7 +141,7 @@ function executePlan(expected: Selection, home: string) {
       reason === "outside-scope"
         ? { outcome: "not_affected", reason, counts: null }
         : execute(job, files, file, join(dir, job + ".xml"), home);
-    const record = evidence.parse({
+    const record = jobEvidence.parse({
       version: 1,
       candidate: expected.candidate,
       plan,
@@ -143,8 +151,12 @@ function executePlan(expected: Selection, home: string) {
       durationMs: Math.round(performance.now() - start),
       ...verdict,
     });
-    writeFileSync(join(dir, artifact), JSON.stringify(record, null, 2) + "\n", {
-      flag: "wx",
+    const bytes = JSON.stringify(record, null, 2) + "\n";
+    writeFileSync(join(dir, artifact), bytes, { flag: "wx" });
+    jobs.push({
+      artifact,
+      outcome: verdict.outcome,
+      sha256: Bun.SHA256.hash(bytes, "hex"),
     });
     console.log(
       job,
@@ -160,6 +172,29 @@ function executePlan(expected: Selection, home: string) {
     readFileSync(file, "utf8") !== content
   )
     throw Error();
+  const receipt = dir + ".receipt.json";
+  writeFileSync(receipt, JSON.stringify({ version: 1, plan, jobs }) + "\n", {
+    flag: "wx",
+    mode: 0o600,
+  });
+  console.log("Receipt: " + receipt);
+  const gate = Bun.spawnSync(
+    [
+      process.execPath,
+      "--no-install",
+      "--no-env-file",
+      "./tools/ci/gate.ts",
+      dir,
+      receipt,
+    ],
+    {
+      env: { HOME: home, PATH: "/usr/bin:/bin" },
+      stdout: "inherit",
+      stderr: "ignore",
+      timeout: 15_000,
+    },
+  );
+  if (!gate.success && !process.exitCode) process.exitCode = 2;
 }
 export function runPlan(expected: Selection): void {
   const home = mkdtempSync(join(tmpdir(), "melian-full-home-"));

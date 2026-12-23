@@ -50,6 +50,13 @@ Excluded jobs produce `not_affected`. Products without a suite retain
 plan during execution invalidates the run. Refresh the base and rerun after
 a target update.
 
+The runner writes a separate receipt and invokes [ci:gate](ci-gate.md)
+in another process, including after failed checks. The gate reconstructs
+the selection with the same base and run ID. It rejects a moved base,
+changed paths or obligations and accepts `not_affected` only for
+`outside-scope` jobs. A documentation-only success reports zero tests
+because the required Markdown check is a command rather than a test suite.
+
 | Change | Required work |
 | --- | --- |
 | README, glossary, docs or loop guides without code consumers | Markdown formatting, headings and local links through `docs` |

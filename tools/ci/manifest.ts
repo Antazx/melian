@@ -1,3 +1,4 @@
+import type { affectedManifest } from "./impact";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { z } from "zod";
@@ -10,6 +11,7 @@ const requiredFiles = {
     "tools/bootstrap.test.ts",
     "tools/ci/fast.test.ts",
     "tools/ci/full.test.ts",
+    "tools/ci/gate.test.ts",
     "tools/ci/hooks.test.ts",
     "tools/ci/impact.test.ts",
     "tools/ci/offline.test.ts",
@@ -49,7 +51,7 @@ const identity = {
 export const obligation = z.strictObject({
   ...identity,
   files: z.array(testFile),
-  artifact: z.string().regex(/^[a-z-]+\.json$/),
+  artifact: z.string().regex(/^[a-z-]+(?:-\d+)?\.json$/),
   required: z.boolean(),
   reason: z.enum(["full", "never-introduced"]),
 });
@@ -85,6 +87,32 @@ export const manifest = z.strictObject({
     .array(obligation)
     .refine((items) => isDeepStrictEqual(items, obligations)),
 });
+// A provider may partition a suite. Rebuild the expected identities from
+// the registry and require every registered file exactly once.
+export const gateManifest = manifest.extend({
+  obligations: z.array(obligation).refine((items) => {
+    const expected = obligations.flatMap((job) => {
+      const parts = items.filter((item) => item.job === job.job);
+      if (!job.suite || parts.length < 2) return [job];
+      if (
+        parts.some((part) => !part.files.length) ||
+        !isDeepStrictEqual(
+          parts.flatMap((part) => part.files).sort(),
+          [...job.files].sort(),
+        )
+      )
+        return [job];
+      return parts.map(({ files }, index) => ({
+        ...job,
+        files,
+        shard: index + 1,
+        artifact: job.job + "-" + (index + 1) + ".json",
+      }));
+    });
+    return isDeepStrictEqual(items, expected);
+  }),
+});
+
 const count = z.int().nonnegative();
 const totals = z.strictObject({
   passed: count,
@@ -107,59 +135,70 @@ const common = {
   durationMs: count,
   counts: counts.nullable(),
 };
-export const evidence = z
-  .discriminatedUnion("outcome", [
-    z.strictObject({
-      ...common,
-      outcome: z.literal("passed"),
-      reason: z.literal("completed"),
-    }),
-    z.strictObject({
-      ...common,
-      outcome: z.literal("failed"),
-      reason: z.enum([
-        "nonzero-exit",
-        "required-capability-missing",
-        "empty-suite",
-      ]),
-    }),
-    z.strictObject({
-      ...common,
-      outcome: z.literal("cached"),
-      reason: z.literal("cache-hit"),
-    }),
-    z.strictObject({
-      ...common,
-      outcome: z.literal("not_affected"),
-      reason: z.literal("outside-scope"),
-    }),
-    z.strictObject({
-      ...common,
-      outcome: z.literal("intentionally_skipped"),
-      reason: z.literal("never-introduced"),
-    }),
-    z.strictObject({
-      ...common,
-      outcome: z.literal("flaky"),
-      reason: z.literal("retry-passed"),
-    }),
-    z.strictObject({
-      ...common,
-      outcome: z.literal("infrastructure_failure"),
-      reason: z.enum(["missing-runtime", "invalid-report", "interrupted"]),
-    }),
-  ])
-  .refine((record) => {
-    const job = obligations.find((item) => item.job === record.job);
+const report = z.discriminatedUnion("outcome", [
+  z.strictObject({
+    ...common,
+    outcome: z.literal("passed"),
+    reason: z.literal("completed"),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("failed"),
+    reason: z.enum([
+      "nonzero-exit",
+      "required-capability-missing",
+      "empty-suite",
+    ]),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("cached"),
+    reason: z.literal("cache-hit"),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("not_affected"),
+    reason: z.literal("outside-scope"),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("intentionally_skipped"),
+    reason: z.literal("never-introduced"),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("flaky"),
+    reason: z.literal("retry-passed"),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("infrastructure_failure"),
+    reason: z.enum(["missing-runtime", "invalid-report", "interrupted"]),
+  }),
+]);
+
+type ExpectedJob =
+  | z.infer<typeof obligation>
+  | z.infer<typeof affectedManifest>["obligations"][number];
+
+export function evidenceFor(expected: readonly ExpectedJob[]): typeof report {
+  return report.refine((record) => {
+    const job = expected.find((item) => item.job === record.job);
     if (!job || job.suite !== record.suite || job.shard !== record.shard)
       return false;
     const { counts: observed, outcome } = record;
+    if (job.reason === "outside-scope")
+      return !job.required && outcome === "not_affected" && observed === null;
     if (!job.required)
-      return outcome === "intentionally_skipped" && observed === null;
-    if (outcome === "intentionally_skipped") return false;
+      return (
+        job.reason === "never-introduced" &&
+        outcome === "intentionally_skipped" &&
+        observed === null
+      );
+    if (outcome === "intentionally_skipped" || outcome === "not_affected")
+      return false;
     if (
       outcome === "infrastructure_failure" ||
-      outcome === "not_affected" ||
       record.reason === "required-capability-missing"
     )
       return observed === null;
@@ -187,6 +226,9 @@ export const evidence = z
       outcome === "failed" || (observed.failed === 0 && observed.passed > 0)
     );
   });
+}
+
+export const evidence = evidenceFor(obligations);
 
 export function git(...args: string[]): string {
   const result = Bun.spawnSync(
@@ -227,10 +269,10 @@ export function currentCandidate(): z.infer<typeof candidate> {
   return candidate.parse({ head, files: hash.digest("hex") });
 }
 
-export function fullPlan(): z.infer<typeof manifest> {
+export function fullPlan(run: string = randomUUID()): z.infer<typeof manifest> {
   return manifest.parse({
     version: 1,
-    run: randomUUID(),
+    run,
     candidate: currentCandidate(),
     obligations,
   });
