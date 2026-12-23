@@ -4,9 +4,16 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 
+export const project = {
+  repository: "Antazx/melian",
+  base: "develop",
+  issue: 3,
+  parent: 2,
+} as const;
 export const directory = join(
   homedir(),
-  "Library/Application Support/melian-loop/Antazx/melian",
+  "Library/Application Support/melian-loop",
+  project.repository,
 );
 const file = join(directory, "control.sqlite");
 const incident = z.strictObject({
@@ -30,7 +37,11 @@ function control() {
   return db;
 }
 
-export function suspended() {
+type Suspension = z.infer<typeof incident> & {
+  state: "suspended";
+  next: "resolve-incident";
+};
+export function suspended(): Suspension | undefined {
   const info = lstatSync(file, { throwIfNoEntry: false });
   if (!info) return;
   if (!info.isFile() || info.nlink !== 1) throw Error();
@@ -63,7 +74,9 @@ export function guard(): void {
 }
 
 // Independent of both the claim writer lock and the candidate checkout.
-export function suspend(reason: z.infer<typeof incident>["incident"]) {
+export function suspend(
+  reason: z.infer<typeof incident>["incident"],
+): Suspension {
   const active = suspended();
   if (active && reason !== "emergency-stop") return active;
   using db = control();
@@ -71,7 +84,9 @@ export function suspend(reason: z.infer<typeof incident>["incident"]) {
     crypto.randomUUID(),
     reason,
   ]);
-  return suspended();
+  const stopped = suspended();
+  if (!stopped) throw Error();
+  return stopped;
 }
 
 export function rejectIncident(
@@ -81,14 +96,34 @@ export function rejectIncident(
   throw new Denied(reason);
 }
 
-export function reactivate(id: string): void {
-  using db = control();
-  if (
-    db.run("DELETE FROM incident WHERE id=1 AND incidentId=?", [
-      z.uuid().parse(id),
-    ]).changes !== 1
-  )
-    throw Error();
+export function reactivate(
+  id: string,
+  mission?: { db: Database; record: AuditContext },
+): void {
+  if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined)
+    throw new Denied("runtime");
+  if (suspended()?.incidentId !== z.uuid().parse(id))
+    throw new Denied("invalid");
+  if (!mission) {
+    using db = new Database(file, { readwrite: true });
+    if (
+      db.run("DELETE FROM incident WHERE id=1 AND incidentId=?", [id])
+        .changes !== 1
+    )
+      throw Error();
+    return;
+  }
+  // With SQLite's rollback journal, the two databases commit together.
+  const { db, record } = mission;
+  db.run("ATTACH DATABASE ? AS controls", [file]);
+  db.transaction(() => {
+    if (
+      db.run("DELETE FROM controls.incident WHERE id=1 AND incidentId=?", [id])
+        .changes !== 1
+    )
+      throw Error();
+    recordDecision(db, record, "reactivate", "validated", "reactivated");
+  })();
 }
 
 export const operation = z.enum(["claim", "implement", "diagnose", "commit"]);
@@ -96,8 +131,8 @@ const sha = z.string().regex(/^[0-9a-f]{40}$/);
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const entry = z.strictObject({
   mission: z.uuid(),
-  ticket: z.literal(3),
-  target: z.literal("Antazx/melian"),
+  ticket: z.literal(project.issue),
+  target: z.literal(project.repository),
   executor: z.enum(["runner", "implementer", "diagnostician"]),
   operation: z.enum([
     ...operation.options,
@@ -132,6 +167,12 @@ const entry = z.strictObject({
     "stopped",
     "reactivated",
     "unconfirmed",
+    "provider",
+    "approval",
+    "scope",
+    "connectivity",
+    "failed",
+    "budget",
     "blocked",
   ]),
 });
@@ -147,16 +188,17 @@ export function audit(db: Database): Entry[] {
     );
 }
 
+type AuditContext = {
+  id: string;
+  issue: number;
+  repository: string;
+  policy: string;
+  revision: string;
+  requirements: string;
+};
 export function recordDecision(
   db: Database,
-  record: {
-    id: string;
-    issue: number;
-    repository: string;
-    policy: string;
-    revision: string;
-    requirements: string;
-  },
+  record: AuditContext,
   action: Entry["operation"],
   reason: Entry["reason"],
   outcome: Entry["outcome"],

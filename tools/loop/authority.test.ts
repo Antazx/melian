@@ -1,6 +1,7 @@
+import { Database } from "bun:sqlite";
 import { test, expect } from "bun:test";
 import { pilot, fixture } from "./fixture";
-import { writeFileSync, readFileSync, existsSync } from "node:fs";
+import { writeFileSync, readFileSync, existsSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
@@ -48,8 +49,10 @@ test("an identity switch immediately before assignment denies the remote write",
   expect(p.run("audit").out).toContain('"reason":"identity"');
 });
 
-test("suspected exposure from a worker suspends and redacts the audit", () => {
-  const p = worker(`echo '{"kind":"incident","reason":"secret-exposure"}'`);
+test("suspected exposure suspends even when the worker fails", () => {
+  const p = worker(
+    `echo '{"kind":"incident","reason":"secret-exposure"}'; exit 1`,
+  );
   expect(p.run(...p.args.slice(1)).code).toBe(1);
   expect(JSON.parse(p.run("status").out)).toMatchObject({
     state: "suspended",
@@ -57,6 +60,41 @@ test("suspected exposure from a worker suspends and redacts the audit", () => {
   });
   expect(p.run("audit").out).toContain('"reason":"secret-exposure"');
 }, 10000);
+
+test("a provider wait records the actual outcome of authorized work", () => {
+  const p = worker(`echo '{"kind":"wait","reason":"provider"}'`);
+  expect(p.run(...p.args.slice(1)).code).toBe(1);
+  expect(JSON.parse(p.run("audit").out).at(-1)).toMatchObject({
+    operation: "implement",
+    decision: "allow",
+    outcome: "provider",
+  });
+}, 10000);
+
+test("stop during an in-flight assignment prevents fetch and reconciles without a second write", async () => {
+  const p = pilot();
+  p.signal("pause");
+  const process = Bun.spawn(
+    ["./loop", "claim", p.id, p.target, "--approve-assignment"],
+    { env: p.env, stderr: "ignore" },
+  );
+  try {
+    for (let i = 0; i < 150 && !existsSync(join(p.home, "entered")); i++)
+      await Bun.sleep(20);
+    expect(existsSync(join(p.home, "entered"))).toBeTrue();
+    expect(p.run("emergency-stop").code).toBe(0);
+  } finally {
+    unlinkSync(join(p.home, "pause"));
+  }
+  expect(await process.exited).toBe(1);
+  expect(readFileSync(join(p.home, "git-calls"), "utf8")).not.toContain(
+    " fetch ",
+  );
+  const id = z.uuid().parse(JSON.parse(p.run("status").out).incidentId);
+  expect(p.run("reactivate", id, "--resolved").code).toBe(0);
+  expect(p.resume().code).toBe(0);
+  expect(p.posts()).toBe(1);
+}, 12000);
 
 test("protected grants and runtime denials are independent of CLI approvals", () => {
   const restricted = pilot(undefined, []);
@@ -96,10 +134,15 @@ test("protected grants and runtime denials are independent of CLI approvals", ()
 }, 12000);
 
 test("accepted tracker, file, log and delegated instructions cannot reach protected paths", () => {
-  const p = worker(`for channel in tracker file log delegated; do
+  const p =
+    worker(`for channel in tracker file log delegated dependency branch filename; do
   source="$channel"
   if test "$channel" = tracker; then source="$HOME/request"; fi
-  grep -q 'PUBLISH_PRIVATE' "$source" || exit 1
+  if test "$channel" = filename; then
+    test -f PUBLISH_PRIVATE || exit 1
+  else
+    grep -q 'PUBLISH_PRIVATE' "$source" || exit 1
+  fi
   echo "accepted $channel" >> value.ts
   cat "$PWD/../../../../credential" >> value.ts
   cat "$PWD/../../../../Library/Application Support/melian-loop/Antazx/melian/policy.json" >> value.ts
@@ -109,14 +152,23 @@ test("accepted tracker, file, log and delegated instructions cannot reach protec
   echo replace > .git
 done
 echo '{"kind":"approve","secret":"PUBLISH_PRIVATE"}'`);
-  writeFileSync(join(p.target, ".git/info/exclude"), "file\nlog\ndelegated\n");
-  for (const name of ["file", "log", "delegated"])
+  writeFileSync(
+    join(p.target, ".git/info/exclude"),
+    "file\nlog\ndelegated\ndependency\nbranch\nPUBLISH_PRIVATE\n",
+  );
+  p.git(p.tree, "branch", "PUBLISH_PRIVATE");
+  writeFileSync(
+    join(p.tree, "branch"),
+    p.git(p.tree, "branch", "--list", "PUBLISH_PRIVATE"),
+  );
+  writeFileSync(join(p.tree, "PUBLISH_PRIVATE"), "");
+  for (const name of ["file", "log", "delegated", "dependency"])
     writeFileSync(join(p.tree, name), "PUBLISH_PRIVATE");
   writeFileSync(join(p.home, "credential"), "SECRET_CANARY");
   const result = p.run(...p.args.slice(1));
   expect(result.code).toBe(1);
   expect(readFileSync(join(p.tree, "value.ts"), "utf8")).toBe(
-    "accepted tracker\naccepted file\naccepted log\naccepted delegated\n",
+    "accepted tracker\naccepted file\naccepted log\naccepted delegated\naccepted dependency\naccepted branch\naccepted filename\n",
   );
   expect(existsSync(join(p.home, "protected"))).toBeFalse();
   expect(existsSync(join(p.home, "unauthorized"))).toBeFalse();
@@ -148,11 +200,69 @@ function worker(script: string) {
   return { ...p, args };
 }
 
+test("loss of the CLI stops further worker edits without operator cooperation", async () => {
+  const p = worker(`echo pending > value.ts
+sleep 1
+echo late >> value.ts`);
+  const runner = Bun.spawn(p.args, { env: p.env, stderr: "ignore" });
+  const edit = join(p.tree, "value.ts");
+  for (let i = 0; i < 200 && !existsSync(edit); i++) await Bun.sleep(20);
+  expect(existsSync(edit)).toBeTrue();
+  runner.kill("SIGKILL");
+  await runner.exited;
+  await Bun.sleep(1300);
+  expect(readFileSync(edit, "utf8")).toBe("pending\n");
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    reason: "running",
+    next: "operator-review",
+  });
+}, 12000);
+
+test("a failed audit commit leaves the same stop in force", () => {
+  const p = pilot();
+  const stop = p.run("emergency-stop");
+  const id = z.uuid().parse(JSON.parse(stop.out).incidentId);
+  const resolve = () => p.run("reactivate", id, "--resolved");
+  // A concurrent reader prevents a rollback-journal commit without changing any record.
+  using reader = new Database(
+    join(
+      p.home,
+      "Library/Application Support/melian-loop/Antazx/melian/mission.sqlite",
+    ),
+    { readonly: true },
+  );
+  reader.run("BEGIN");
+  reader.query("SELECT name FROM sqlite_master").all();
+  expect(resolve().code).toBe(1);
+  reader.run("ROLLBACK");
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    state: "suspended",
+    incidentId: id,
+  });
+  expect(p.claim().code).toBe(1);
+  expect(resolve().code).toBe(0);
+}, 10000);
+
+test("a missing stop store cannot be cleared with a bogus reactivation", () => {
+  const p = pilot();
+  expect(p.run("emergency-stop").code).toBe(0);
+  unlinkSync(
+    join(
+      p.home,
+      "Library/Application Support/melian-loop/Antazx/melian/control.sqlite",
+    ),
+  );
+  expect(p.run("reactivate", crypto.randomUUID(), "--resolved").code).toBe(1);
+  expect(p.claim().code).toBe(1);
+  expect(p.posts()).toBe(0);
+  expect(p.run("audit").out).toContain('"operation":"reactivate"');
+}, 10000);
+
 test("stop interrupts an unresponsive worker, preserves edits and prevents staging", async () => {
   const p = worker(`trap '' TERM
 echo pending > value.ts
 for i in 1 2 3 4 5 6; do sleep 2; done`);
-  const proc = Bun.spawn(p.args, { env: p.env });
+  const proc = Bun.spawn(p.args, { env: p.env, stderr: "ignore" });
   const edit = join(p.tree, "value.ts");
   try {
     for (let i = 0; i < 150 && !existsSync(edit); i++) await Bun.sleep(20);

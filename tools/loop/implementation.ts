@@ -1,15 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { destination, git, writeGit, verifyTree } from "./worktree";
 import { guard, suspended, rejectIncident, Denied } from "./authority";
-import { isolatedWorker } from "./isolation";
 import { z } from "zod";
-import {
-  accessSync,
-  constants,
-  readFileSync,
-  lstatSync,
-  realpathSync,
-} from "node:fs";
+import { readFileSync, lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
 const primarySkills = [
@@ -246,7 +239,7 @@ function save(db: Database, current: Checkpoint): Checkpoint {
 }
 
 // A fresh process has no conversation to resume. Never forward the operator's token environment.
-async function invoke(
+function invoke(
   path: string,
   prompt: string,
   timeout: number,
@@ -254,102 +247,47 @@ async function invoke(
   base: string,
   files: string[],
 ) {
-  const guards = join(import.meta.dir, "worker-bin");
-  for (const name of ["git", "gh"]) {
-    const command = join(guards, name);
-    if (!lstatSync(command).isFile()) throw Error();
-    accessSync(command, constants.X_OK);
-  }
-  const workerPath = guards + ":/usr/bin:/bin";
-  const worker = isolatedWorker(path, files, diagnose);
   guard();
-  const child = Bun.spawn(
-    [
-      ...worker.command,
-      "exec",
-      "--ephemeral",
-      "--ignore-user-config",
-      "--no-subagents",
-      "--disable",
-      "multi_agent_v2",
-      "--disable",
-      "apps",
-      "-c",
-      'web_search="disabled"',
-      "--sandbox",
-      diagnose ? "read-only" : "workspace-write",
-      "-c",
-      "sandbox_workspace_write.network_access=false",
-      "-c",
-      'shell_environment_policy.inherit="none"',
-      "-c",
-      "shell_environment_policy.set.PATH=" + JSON.stringify(workerPath),
-      "-c",
-      "shell_environment_policy.set.MELIAN_BASE=" + JSON.stringify(base),
-      "-c",
-      'shell_environment_policy.set.GIT_ALLOW_PROTOCOL=""',
-      "-",
-    ],
+  const worker = Bun.spawnSync(
+    [process.execPath, "--no-install", join(import.meta.dir, "isolation.ts")],
     {
-      cwd: path,
-      env: {
-        HOME: worker.home,
-        PWD: path,
-        TMPDIR: worker.home,
-        PATH: workerPath,
-        MELIAN_BASE: base,
-        GIT_ALLOW_PROTOCOL: "",
-      },
-      stdin: Buffer.from(prompt),
+      stdin: Buffer.from(
+        JSON.stringify({
+          parent: process.pid,
+          path,
+          prompt,
+          timeout,
+          diagnose,
+          base,
+          files,
+        }),
+      ),
       stderr: "ignore",
-      detached: true,
-      stdout: "pipe",
     },
   );
-  const output = new Response(child.stdout).text();
-  function terminate() {
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch {
-      if (child.exitCode === null) child.kill("SIGKILL");
-    }
-  }
-  const deadline = setTimeout(terminate, timeout);
-  const monitor = setInterval(() => {
-    try {
-      guard();
-    } catch {
-      terminate();
-    }
-  }, 50);
+  const output = worker.stdout.toString();
+  if (worker.exitCode !== 0 && !output) return;
+  let value: unknown;
   try {
-    const code = await child.exited;
-    terminate();
-    if (code !== 0) return;
-    let value: unknown;
-    try {
-      value = JSON.parse(await output);
-    } catch {
-      rejectIncident("unauthorized-effect");
-    }
-    const warning = z
-      .strictObject({
-        kind: z.literal("incident"),
-        reason: z.enum(["secret-exposure", "tampering", "unauthorized-effect"]),
-      })
-      .safeParse(value);
-    if (warning.success) rejectIncident(warning.data.reason);
-    const parsed = reply.safeParse(value);
-    if (!parsed.success) rejectIncident("unauthorized-effect");
-    return parsed.data;
-  } finally {
-    clearInterval(monitor);
-    clearTimeout(deadline);
+    value = JSON.parse(output);
+  } catch {
+    rejectIncident("unauthorized-effect");
   }
+  const warning = z
+    .strictObject({
+      kind: z.literal("incident"),
+      reason: z.enum(["secret-exposure", "tampering", "unauthorized-effect"]),
+    })
+    .safeParse(value);
+  if (warning.success) rejectIncident(warning.data.reason);
+  const parsed = reply.safeParse(value);
+  if (!parsed.success) rejectIncident("unauthorized-effect");
+  if (worker.exitCode === 0) return parsed.data;
+  return;
 }
 
 function pending(path: string, files: string[]) {
-  if (git(path, "diff", "--cached", "--name-only")) throw Error();
+  if (git(path, "diff", "--cached", "--name-only")) rejectIncident("tampering");
   const changed = git(
     path,
     "ls-files",
@@ -443,9 +381,13 @@ function confirm(
 function fingerprint(text: string) {
   return new Bun.CryptoHasher("sha256").update(text).digest("hex");
 }
-function authorize(args: string[], previous: Checkpoint | undefined) {
+function authorize(
+  args: string[],
+  previous: Checkpoint | undefined,
+  diagnose: boolean,
+) {
   if (args[0] !== "--supervised") throw Error();
-  if (args[1] === "diagnose") {
+  if (diagnose) {
     if (args.length !== 2 || previous?.next !== "independent-diagnosis")
       throw Error();
     return;
@@ -472,15 +414,15 @@ function authorize(args: string[], previous: Checkpoint | undefined) {
   return;
 }
 
-export async function execute(
+export function execute(
   db: Database,
   target: string,
   record: Assignment,
-  command: "implement" | "commit",
+  command: "implement" | "diagnose" | "commit",
   args: string[],
   checkScope: () => Scope,
   permit: (evidence: string) => void,
-): Promise<Checkpoint> {
+): Checkpoint {
   const saved = progress(db);
   const previous = saved?.prior
     ? { ...saved, reason: saved.prior, prior: undefined }
@@ -488,10 +430,10 @@ export async function execute(
   const { path, branch } = destination(record.id);
   const verify = (head: string) =>
     verifyTree(target, path, "refs/heads/" + branch, head);
-  const diagnose = args[1] === "diagnose";
+  const diagnose = command === "diagnose";
 
   const returnedFinding =
-    command === "implement" ? authorize(args, previous) : undefined;
+    command === "commit" ? undefined : authorize(args, previous, diagnose);
   let scope: Scope;
   try {
     scope = checkScope();
@@ -529,7 +471,8 @@ export async function execute(
 
   const candidate = previous?.candidate ?? record.revision;
   verify(candidate);
-  if (pending(path, policy.files).edits !== previous?.edits) throw Error();
+  if (pending(path, policy.files).edits !== previous?.edits)
+    rejectIncident("tampering");
   const acceptance = specification
     .split(/^## Acceptance criteria\s*$/m)[1]
     ?.split(/^## /m)[0]
@@ -588,7 +531,7 @@ export async function execute(
   const start = performance.now();
   const elapsed = () => Math.ceil(performance.now() - start);
   try {
-    const result = await invoke(
+    const result = invoke(
       path,
       prompt,
       remaining,

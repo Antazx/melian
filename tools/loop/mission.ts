@@ -10,6 +10,7 @@ import { Database } from "bun:sqlite";
 import { readFileSync, realpathSync, lstatSync } from "node:fs";
 import {
   directory,
+  project,
   initializeControl,
   guard,
   suspend,
@@ -23,12 +24,6 @@ import {
 import { dirname, join } from "node:path";
 import { z } from "zod";
 
-const project = {
-  repository: "Antazx/melian",
-  base: "develop",
-  issue: 3,
-  parent: 2,
-} as const;
 const file = join(directory, "mission.sqlite");
 const login = z.string().regex(/^[a-zA-Z0-9-]{1,39}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -188,7 +183,7 @@ function grants() {
       implementation: implementationPolicy.optional(),
       permissions: z.array(operation).optional(),
     })
-    .parse(JSON.parse(readFileSync(join(directory, "policy.json"), "utf8")));
+    .parse(JSON.parse(readFileSync(path, "utf8")));
 
   return {
     account,
@@ -360,9 +355,7 @@ function assign(
   return assignment.safeParse(reply).success ? "accepted" : "contested";
 }
 
-async function withLock<T>(
-  action: (db: Database) => T | Promise<T>,
-): Promise<T> {
+function withLock<T>(action: (db: Database) => T): T {
   // A separate SQLite writer lock survives checkpoint commits and is released on process death.
   const lockFile = join(directory, "claim.lock.sqlite");
   const lockInfo = lstatSync(lockFile, { throwIfNoEntry: false });
@@ -373,7 +366,7 @@ async function withLock<T>(
   lock.run("BEGIN IMMEDIATE");
   try {
     using db = new Database(file, { readwrite: true });
-    return await action(db);
+    return action(db);
   } finally {
     lock.run("ROLLBACK");
   }
@@ -454,6 +447,103 @@ function reconcileClaim(
   return status(record, "prepared");
 }
 
+function runOperation(db: Database, args: string[]) {
+  const [command, issueArgument, target, ...rest] = args;
+
+  const { record, phase } = load(db);
+  const parsed = operation.safeParse(command);
+  let action = parsed.success ? parsed.data : ("unknown" as const);
+  if (command === "implement" && rest[1] === "diagnose") action = "diagnose";
+  let authorized = false;
+  let evidence = record.requirements;
+  function permit(reference = record.requirements) {
+    guard();
+    verifyGrants(record);
+    authorized = true;
+    evidence = reference;
+    recordDecision(db, record, action, "validated", "pending", evidence);
+  }
+  try {
+    guard();
+    if (
+      action === "unknown" ||
+      command === "diagnose" ||
+      !target ||
+      issueArgument !== record.id
+    )
+      throw Error();
+    const root = realpathSync(target);
+    if (hash(root) !== record.target) throw Error();
+    if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined)
+      throw new Denied("runtime");
+    const grant = verifyGrants(record);
+    if (
+      (grant.permissions && !grant.permissions.includes(action)) ||
+      (action !== "claim" && !grant.implementation)
+    )
+      throw new Denied("grant");
+    if (action === "claim") {
+      if (
+        rest.length &&
+        (rest.length !== 1 || rest[0] !== "--approve-assignment")
+      )
+        throw Error();
+      const result = reconcileClaim(
+        db,
+        record.id,
+        root,
+        rest.length === 1,
+        permit,
+      );
+      recordDecision(db, record, "claim", "validated", "prepared");
+      return result;
+    }
+    if (
+      phase !== "prepared" ||
+      (command !== "implement" && command !== "commit")
+    )
+      throw Error();
+    function check() {
+      verifyGrants(record);
+      const observed = snapshot(root, record.account, record.id);
+      if (hash(observed.record) !== hash(record) || !observed.implementation)
+        throw Error();
+      return {
+        policy: observed.implementation,
+        title: observed.issue.title,
+        specification: observed.issue.body,
+      };
+    }
+    const result = execute(db, root, record, action, rest, check, permit);
+    guard();
+    const outcome = result.reason;
+    if (outcome === "running" || outcome === "committing") throw Error();
+    const completed = [
+      "implemented",
+      "proposed",
+      "diagnosed",
+      "handoff",
+    ].includes(outcome);
+    if (!completed) process.exitCode = 1;
+    recordDecision(
+      db,
+      record,
+      action,
+      authorized || completed ? "validated" : "invalid",
+      outcome,
+      result.tree ?? result.candidate,
+    );
+    return { ...status(record, phase), ...result };
+  } catch (error) {
+    let reason: "validated" | "invalid" | Denied["reason"] = authorized
+      ? "validated"
+      : "invalid";
+    if (error instanceof Denied) reason = error.reason;
+    recordDecision(db, record, action, reason, "unconfirmed", evidence);
+    throw error;
+  }
+}
+
 function main() {
   process.umask(0o077);
   const [command, issueArgument, target, ...rest] = process.argv.slice(2);
@@ -484,14 +574,21 @@ function main() {
     return stopped;
   }
   if (command === "status" && issueArgument === undefined) {
-    if (!existing && suspended()) return suspended();
+    const incident = suspended();
+    if (!existing && incident) return incident;
     using db = new Database(file, { readonly: true });
     const { record, phase } = load(db);
-    return {
-      ...status(record, phase),
-      ...(phase === "prepared" ? progress(db) : undefined),
-      ...suspended(),
-    };
+    try {
+      return {
+        ...status(record, phase),
+        ...(phase === "prepared" ? progress(db) : undefined),
+        ...incident,
+      };
+    } catch (error) {
+      if (error instanceof Denied && error.reason === "tampering")
+        return suspended();
+      throw error;
+    }
   }
   if (command === "audit" && issueArgument === undefined) {
     using db = new Database(file, { readonly: true });
@@ -503,124 +600,31 @@ function main() {
     target === "--resolved" &&
     !rest.length
   ) {
-    if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined)
-      throw new Denied("runtime");
     if (!existing) {
       reactivate(issueArgument);
       return { state: "reactivated" };
     }
     return withLock((db) => {
-      const { record } = load(db);
-      verifyGrants(record);
-      reactivate(issueArgument);
-      recordDecision(db, record, "reactivate", "validated", "reactivated");
+      const { record, phase } = load(db);
+      try {
+        verifyGrants(record);
+        if (phase === "prepared") progress(db);
+        reactivate(issueArgument, { db, record });
+      } catch (error) {
+        recordDecision(
+          db,
+          record,
+          "reactivate",
+          error instanceof Denied ? error.reason : "invalid",
+          "blocked",
+        );
+        throw error;
+      }
       return { state: "reactivated" };
     });
   }
   if (existing)
-    return withLock(async (db) => {
-      const { record, phase } = load(db);
-      const parsed = operation.safeParse(command);
-      let action = parsed.success ? parsed.data : ("unknown" as const);
-      if (command === "implement" && rest[1] === "diagnose")
-        action = "diagnose";
-      let evidence = record.requirements;
-      function permit(reference = record.requirements) {
-        guard();
-        verifyGrants(record);
-        evidence = reference;
-        recordDecision(db, record, action, "validated", "pending", evidence);
-      }
-      try {
-        guard();
-        if (
-          action === "unknown" ||
-          command === "diagnose" ||
-          !target ||
-          issueArgument !== record.id
-        )
-          throw Error();
-        const root = realpathSync(target);
-        if (hash(root) !== record.target) throw Error();
-        if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined)
-          throw new Denied("runtime");
-        const grant = verifyGrants(record);
-        if (
-          (grant.permissions && !grant.permissions.includes(action)) ||
-          (action !== "claim" && !grant.implementation)
-        )
-          throw new Denied("grant");
-        if (command === "claim") {
-          if (
-            rest.length &&
-            (rest.length !== 1 || rest[0] !== "--approve-assignment")
-          )
-            throw Error();
-          const result = reconcileClaim(
-            db,
-            record.id,
-            root,
-            rest.length === 1,
-            permit,
-          );
-          recordDecision(db, record, "claim", "validated", "prepared");
-          return result;
-        }
-        if (
-          phase !== "prepared" ||
-          (command !== "implement" && command !== "commit")
-        )
-          throw Error();
-        function check() {
-          verifyGrants(record);
-          const observed = snapshot(root, record.account, record.id);
-          if (
-            hash(observed.record) !== hash(record) ||
-            !observed.implementation
-          )
-            throw Error();
-          return {
-            policy: observed.implementation,
-            title: observed.issue.title,
-            specification: observed.issue.body,
-          };
-        }
-        const result = await execute(
-          db,
-          root,
-          record,
-          command,
-          rest,
-          check,
-          permit,
-        );
-        guard();
-        const outcome = result.reason;
-        if (
-          outcome === "implemented" ||
-          outcome === "proposed" ||
-          outcome === "diagnosed" ||
-          outcome === "handoff"
-        )
-          recordDecision(
-            db,
-            record,
-            action,
-            "validated",
-            outcome,
-            result.tree ?? result.candidate,
-          );
-        else {
-          process.exitCode = 1;
-          recordDecision(db, record, action, "invalid", "blocked", evidence);
-        }
-        return { ...status(record, phase), ...result };
-      } catch (error) {
-        const reason = error instanceof Denied ? error.reason : "invalid";
-        recordDecision(db, record, action, reason, "unconfirmed", evidence);
-        throw error;
-      }
-    });
+    return withLock((db) => runOperation(db, process.argv.slice(2)));
   guard();
   if (
     command !== "start" ||
@@ -656,7 +660,7 @@ function main() {
   return record;
 }
 try {
-  console.log(JSON.stringify(await main()));
+  console.log(JSON.stringify(main()));
 } catch {
   console.error("mission unavailable or ineligible");
   process.exitCode = 1;

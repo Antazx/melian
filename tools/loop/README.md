@@ -230,18 +230,25 @@ value denies these operations. The operator can always stop the runner.
 
 Emergency stop persists in the project's private `control.sqlite` even
 before start. It does not need the mission lock or the worker's cooperation.
-The runner polls during execution and kills the controlled process group.
+An independent local supervisor checks for a stop or loss of the CLI
+every 50 ms during execution and kills the controlled process group.
+The supervisor bounds report size to 64 KiB and stops waiting for output
+250 ms after the worker exits. The OS profile still applies to descendants.
+Termination of processes that leave the group is unverified. Keep unattended
+work disabled and inspect the environment before resuming.
 A stop blocks subsequent dispatch, remote writes and Git mutations. An
 already submitted request can still land. Inspect status and reconcile the
 last intent before continuing. Inspect preserved edits and verify the
 original policy. Treat a suspected disclosure as an incident and resolve
 it outside the runner before attesting resolution with the exact current
-incident ID. Reactivation takes the mission lock and never restarts work.
+incident ID. For an existing mission, reactivation takes the mission lock
+and commits the state change and audit decision together. It never restarts work.
 A blocked checkpoint still needs inspection. An interrupted implementation
 with verifiable edits can resume from a supervised handoff.
 
-Audit returns validated decisions and outcomes in order. A pending entry
-without a final outcome is ambiguous. It proves no successful effect.
+Audit returns validated decisions and outcomes in order. An allowed command
+can still fail or wait for a provider. Reconcile pending or unconfirmed
+outcomes before taking further action.
 Reports can signal an incident with a strict object such as
 `{"kind":"incident","reason":"secret-exposure"}`. Other codes are
 `tampering` and `unauthorized-effect`. Invalid worker reports suspend work.
@@ -252,8 +259,9 @@ No command authorizes publication or accepts shell instructions as grants.
 Run the provision and test commands above on macOS ARM64 outside any
 sandbox that prevents applying the native worker profile. Run the same Bun
 binary with `test authority.test.ts` to exercise live process interruption,
-injected instructions, alternate paths, identity drift, policy changes and
-redaction. The simulated compiler uses Bun without JIT inside the profile.
+injected instructions, alternate paths, identity drift, policy changes,
+loss of the CLI, audit failure and redaction. The simulated worker runs
+the pinned TypeScript compiler with Bun's JIT disabled inside the profile.
 No real account, mail, hosted CI, provider usage or cost was measured.
 One supervised consumer still needs the internal serial runner. Revisit
 [ADR 0009](../../docs/adr/0009-keep-development-tools-extractable.md) at the

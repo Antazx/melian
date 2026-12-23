@@ -359,6 +359,12 @@ test("a tracker outage can be retried without losing the handoff or accepting ma
   writeFileSync(join(p.tree, "value.ts"), "manual");
   expect(p.invoke().code).toBe(1);
   expect(readFileSync(join(p.tree, "value.ts"), "utf8")).toBe("manual");
+  expect(p.status()).toMatchObject({
+    state: "suspended",
+    incident: "tampering",
+  });
+  writeFileSync(join(p.tree, "value.ts"), "const value: number = 1\n");
+  expect(p.invoke().code).toBe(1);
   expect(
     readFileSync(join(p.workerHome, "invocations"), "utf8").trim().split("\n"),
   ).toHaveLength(1);
