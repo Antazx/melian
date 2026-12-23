@@ -1,4 +1,11 @@
 import { runCommand, fetchBase, destination, prepareTree } from "./worktree";
+import {
+  implementationPolicy,
+  instructions,
+  execute,
+  progress,
+  TrackerUnavailable,
+} from "./implementation";
 import { Database } from "bun:sqlite";
 import { readFileSync, realpathSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
@@ -56,8 +63,9 @@ function githubFields<T extends z.ZodRawShape>(shape: T) {
 }
 
 function api(path: string, pages = false): unknown {
-  return JSON.parse(
-    runCommand([
+  let response: string;
+  try {
+    response = runCommand([
       "gh",
       "api",
       "--hostname",
@@ -66,8 +74,11 @@ function api(path: string, pages = false): unknown {
       "GET",
       path,
       ...(pages ? ["--paginate", "--slurp"] : []),
-    ]),
-  );
+    ]);
+  } catch {
+    throw new TrackerUnavailable();
+  }
+  return JSON.parse(response);
 }
 
 function verifyTarget(input: string) {
@@ -142,7 +153,7 @@ function verifyIssue(repo: string, requirements: string, owner?: string) {
   z.array(z.array(z.never()))
     .min(1)
     .parse(api(path + "/dependencies/blocked_by", true));
-  return { comments: hash(comments), parentContext: hash(parent) };
+  return { comments: hash(comments), parentContext: hash(parent), issue };
 }
 
 function snapshot(
@@ -151,8 +162,12 @@ function snapshot(
   id: string = crypto.randomUUID(),
 ) {
   const target = verifyTarget(input);
-  const { account, requirements } = z
-    .strictObject({ account: login, requirements: digest })
+  const { account, requirements, implementation } = z
+    .strictObject({
+      account: login,
+      requirements: digest,
+      implementation: implementationPolicy.optional(),
+    })
     .parse(JSON.parse(readFileSync(join(directory, "policy.json"), "utf8")));
   githubFields({ login: z.literal(account) }).parse(api("user"));
   const repo = "repos/" + project.repository;
@@ -161,8 +176,8 @@ function snapshot(
     name: z.literal(project.base),
     commit: githubFields({ sha: z.string() }),
   }).parse(api(repo + "/branches/" + project.base));
-  const context = verifyIssue(repo, requirements, owner);
-  return mission.parse({
+  const { issue, ...context } = verifyIssue(repo, requirements, owner);
+  const record = mission.parse({
     ...project,
     id,
     account,
@@ -174,6 +189,9 @@ function snapshot(
       project,
       account,
       requirements,
+      implementation,
+      instructions,
+      readFileSync(join(import.meta.dir, "implementation.ts"), "utf8"),
       readFileSync(import.meta.path, "utf8"),
       readFileSync(join(import.meta.dir, "worktree.ts"), "utf8"),
     ]),
@@ -182,6 +200,7 @@ function snapshot(
     next: "supervised-claim",
     permissions: "read-only",
   });
+  return { record, issue, implementation };
 }
 
 const phaseSchema = z.enum([
@@ -280,7 +299,7 @@ function assign(
   return assignment.safeParse(reply).success ? "accepted" : "contested";
 }
 
-function claim(id: string, target: string, approved: boolean) {
+function withLock<T>(action: (db: Database) => T): T {
   // A separate SQLite writer lock survives checkpoint commits and is released on process death.
   const lockFile = join(directory, "claim.lock.sqlite");
   const lockInfo = lstatSync(lockFile, { throwIfNoEntry: false });
@@ -291,7 +310,7 @@ function claim(id: string, target: string, approved: boolean) {
   lock.run("BEGIN IMMEDIATE");
   try {
     using db = new Database(file, { readwrite: true });
-    return reconcileClaim(db, id, target, approved);
+    return action(db);
   } finally {
     lock.run("ROLLBACK");
   }
@@ -313,6 +332,7 @@ function reconcileClaim(
       decision,
     ]);
   }
+  if (phase === "prepared" && progress(db)) throw Error();
   if (phase === "denied" || phase === "contested") throw Error();
   if (
     id !== record.id ||
@@ -323,7 +343,7 @@ function reconcileClaim(
     throw Error();
   }
   function check(owned: boolean) {
-    const observed = snapshot(
+    const { record: observed } = snapshot(
       target,
       owned ? record.account : undefined,
       record.id,
@@ -377,7 +397,10 @@ function main() {
   if (command === "status" && issueArgument === undefined) {
     using db = new Database(file, { readonly: true });
     const { record, phase } = load(db);
-    return status(record, phase);
+    return {
+      ...status(record, phase),
+      ...(phase === "prepared" ? progress(db) : undefined),
+    };
   }
   if (
     command === "claim" &&
@@ -387,7 +410,49 @@ function main() {
     (rest.length === 0 ||
       (rest.length === 1 && rest[0] === "--approve-assignment"))
   ) {
-    return claim(issueArgument, realpathSync(target), rest.length === 1);
+    return withLock((db) =>
+      reconcileClaim(
+        db,
+        issueArgument,
+        realpathSync(target),
+        rest.length === 1,
+      ),
+    );
+  }
+  if (
+    (command === "implement" || command === "commit") &&
+    existing &&
+    issueArgument &&
+    target
+  ) {
+    return withLock((db) => {
+      const { record, phase } = load(db);
+      const root = realpathSync(target);
+      if (
+        phase !== "prepared" ||
+        record.id !== issueArgument ||
+        hash(root) !== record.target
+      )
+        throw Error();
+      function check() {
+        const observed = snapshot(root, record.account, record.id);
+        if (hash(observed.record) !== hash(record) || !observed.implementation)
+          throw Error();
+        return {
+          policy: observed.implementation,
+          title: observed.issue.title,
+          specification: observed.issue.body,
+        };
+      }
+      const result = execute(db, root, record, command, rest, check);
+      if (
+        !["implemented", "proposed", "diagnosed", "handoff"].includes(
+          result.reason,
+        )
+      )
+        process.exitCode = 1;
+      return { ...status(record, phase), ...result };
+    });
   }
   if (
     command !== "start" ||
@@ -397,13 +462,16 @@ function main() {
     existing
   )
     throw Error();
-  const record = snapshot(target);
+  const { record } = snapshot(target);
   using db = new Database(file, { create: true });
   db.transaction(() => {
     db.run(
       "CREATE TABLE mission(id INTEGER PRIMARY KEY, record TEXT NOT NULL)",
     );
 
+    db.run(
+      "CREATE TABLE execution(record TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+    );
     db.run("INSERT INTO mission VALUES(1, ?)", [JSON.stringify(record)]);
     db.run(
       "CREATE TABLE checkpoint(phase TEXT NOT NULL, decision TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",

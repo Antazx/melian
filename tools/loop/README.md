@@ -1,11 +1,11 @@
-# Supervised mission start and claim (#24, #25)
+# Supervised mission through local implementation (#24–26)
 
 Use a trusted runner checkout separate from the target clone. Run commands
 from this directory with a trusted PATH, HOME, Git configuration and gh
 session. Never load shell settings or dependencies from the target.
 The only supported scope is Antazx/melian #3 under #2, targeting develop.
 Start and status are read-only on GitHub. Only an explicitly approved claim
-can add the verified operator as assignee. No command starts implementation,
+can add the verified operator as assignee. Implementation requires a separate supervised invocation. No command
 publishes a branch, merges or closes an issue.
 
 ## Provision and test
@@ -40,7 +40,8 @@ gh api --hostname github.com --method GET repos/Antazx/melian/issues/3 |
 
 In a private, unsynced directory outside Git at
 `~/Library/Application Support/melian-loop/Antazx/melian` (mode 0700),
-create `policy.json` with exactly these keys. Substitute the independently
+create `policy.json` with these keys. Add the optional implementation grant
+below before starting if authorized. Substitute the independently
 authorized GitHub login and approved digest. Keep permissions at 0600.
 
 ```json
@@ -122,6 +123,93 @@ do not authorize the updated runner.
 The CLI tests use local Git remotes and a simulated tracker. They interrupt
 the runner after each external effect and exercise concurrent claims,
 fetch failure and preservation of local changes. No live assignment is tested.
+
+## One supervised implementation
+
+Use a reviewed runner checkout including its `.agents/skills` directory.
+The two-key policy permits preparation only. For implementation add this
+`implementation` property to the private policy **before start**. Replace
+the synthetic example with the exact approved paths and relevant decisions
+from the parent and ADRs. No dependency is permitted in this pilot.
+
+```json
+{
+  "implementation": {
+    "files": ["check.sh", "value.ts"],
+    "decisions": ["Test the public type check locally."],
+    "seconds": 900,
+    "attempts": 4
+  }
+}
+```
+
+Allow 1–64 literal relative paths, 1–7200 seconds of cumulative Codex runtime
+and 1–10 functional attempts including corrections. Git, tracker checks and
+time between invocations are outside that timer. The approved policy, runner
+and skill contents are fingerprinted. A changed scope stops work. Do not
+change the policy under an active mission.
+
+**Supervision is required.** Only run with an authorized Codex session,
+trusted PATH, Git hooks and configuration in a controlled environment
+where candidate commands cannot access secrets, protected state, privileged
+tools or remote writes. Inspect project configuration first. The runner
+requests ephemeral Codex with apps, web search, nested agents and sandbox
+network disabled. It passes only HOME and PATH to the CLI. This does not
+prove OS isolation, block access to every file under HOME or verify termination
+of descendant processes. Keep unattended operation disabled. Use only disposable
+synthetic targets until the environment has been independently verified.
+
+After claim, check the UUID, worktree and base. Each command runs once.
+
+```sh
+./loop implement MISSION_UUID /absolute/path/to/clone --supervised
+./loop status
+```
+
+The runner supplies the approved skill texts and ticket via stdin. The
+`skills` field identifies dispatched instructions. The JSON checks and
+ordered acceptance results are agent reports. Inspect the worktree and
+reproduce the checks before confirming. Neither a report nor a commit
+authorizes approval. Tracker comments, raw reports, output, task contents
+and finding text are excluded from execution history. Token usage and
+monetary cost are unavailable. Status is a local checkpoint.
+
+- For `proposed`, inspect `git diff --cached BASE_SHA` in the named worktree.
+  Confirm the printed Git tree ID only after checking every staged file.
+  A changed index, additional changes, wrong HEAD or stale scope stops the commit.
+- For `committing`, use the same command to reconcile an interrupted result.
+  The runner only accepts a direct child with the recorded tree. It never
+  blindly repeats the commit. An ambiguous intent requires manual inspection.
+- For `implemented`, compare `revision` (base) and `candidate` (commit).
+  Gaps require verification. Otherwise return control for independent review.
+  A returned finding must name the current candidate. Use only a short,
+  sanitized finding suitable for shell history. Confirm the new tree separately.
+- For `handoff`, retryable waits or functional failures, follow `next` and
+  manually repeat the supervised invocation when appropriate. A fresh process
+  receives the checkpoint and must find the same pending edits. Respect
+  provider delays and denials. Waits consume elapsed runtime only.
+  The third failure of the same check requires a separate read-only diagnosis.
+  The diagnostic can return one classification and cannot delegate.
+- On `budget`, `running` after interruption, `scope`, `blocked` or
+  `operator-review`, preserve the checkout and stop for inspection. Nonzero
+  exit signals a wait or failure. Missing evidence never means success.
+
+```sh
+./loop commit MISSION_UUID /absolute/path/to/clone TREE_SHA
+./loop implement MISSION_UUID /absolute/path/to/clone --supervised diagnose
+./loop implement MISSION_UUID /absolute/path/to/clone --supervised correct CANDIDATE_SHA 'Sanitized finding'
+```
+
+### Delivery review (#26)
+
+Run `node_modules/@oven/bun-darwin-aarch64/bin/bun test implement.test.ts`
+for the CLI demonstration. A process substitute for Codex writes a real
+TypeScript regression, observes TS2322, verifies the correction and rejects
+a second invalid assignment. Tests inspect the skill request, actual Git
+history, interrupted commit, failure limits, renewal and forbidden reports.
+They prove the local protocol only. No live pilot, hosted CI, independent
+mission review or publication was exercised. The next experiment is to test
+independent review against the exact local candidate and returned findings.
 
 ### Delivery review (#25)
 
