@@ -23,24 +23,50 @@ extraction and checks Bun's version. Repeating the command verifies an
 existing installation without replacing it. If it differs, keep your files
 and use a clean clone.
 
-For offline runs, set `MELIAN_ARCHIVES` to an absolute directory containing
-all six registry archives named `<lowercase SHA-512 hex>.tgz`. The hashes
-are the hexadecimal equivalents of the lockfile's base64 integrity values.
-Without that directory each run downloads the pinned archives again.
+For offline installation, set `MELIAN_ARCHIVES` to an absolute directory
+containing the 149 registry archives for macOS ARM64 named
+`<lowercase SHA-512 hex>.tgz`. Convert the lockfile's base64 integrity
+values to hex. Omit packages whose `os` or `cpu` list excludes this platform.
+Without that directory each installation downloads the pinned archives again.
 
-Run the CI regression and strict type check separately:
+## Fast local validation
+
+After bootstrap, run this from the repository root, even when offline.
 
 ```sh
-export BUN_JSC_useJIT=0
+./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install run check:fast
+```
+
+The command prints each result, the working directory and command for
+each failure, and total elapsed time. Any failure makes the command exit
+nonzero. It runs two checks at a time by default. Set `MELIAN_FAST_JOBS`
+to an integer from 1 to 4 to adjust concurrency.
+
+- Prettier checks TypeScript, MJS and JSON. Typed ESLint, strict
+  `tsc --noEmit` and Knip cover the root TypeScript project.
+- The [architecture check](tools/loop/boundaries.ts) rejects imports
+  from development tools into product code, including through helpers.
+- Markdown checks require a single top-level title, no skipped heading
+  levels, no trailing spaces and a final newline. They verify local
+  links, images and Markdown heading fragments without fetching URLs.
+  Third-party skill examples are excluded and no file is reformatted.
+- Bun runs the root test suite on every change until impact selection
+  is available. The [supervised loop](tools/loop/README.md) retains
+  its own installation, formatting, type checks and tests.
+
+To isolate the bootstrap regression and strict type check, run separately.
+
+```sh
 bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
 "$bun" --no-install test ./tools/bootstrap.test.ts
 "$bun" --no-install ./node_modules/typescript/lib/tsc.js --noEmit
 ```
 
-Verified on macOS 27.0.1 ARM64 with Bun 1.3.14, TypeScript 5.9.3,
-`@types/bun` and `bun-types` 1.3.14, `@types/node` 26.6.12 and
-`undici-types` 8.9.0. Linux is unverified. These checks cover development
-tooling only. The independently provisioned `tools/loop` is unchanged.
+The ten-second target is informational. On macOS 27.0.1 ARM64 with
+Bun 1.3.14 and TypeScript 5.9.3, three consecutive runs took 3.33, 3.38
+and 3.34 seconds with default concurrency. A clean installation from
+cached archives took 4.05 seconds separately. These measurements cover
+development tooling only. Linux is unverified.
 
 ## License
 
