@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { z } from "zod";
 import { deferred } from "../loop/delivery";
 import { thresholds } from "./doctor.json";
 import { checkRelease } from "./release";
@@ -201,6 +202,17 @@ test("approval is independent of both envelopes, destination, safety review and 
     "pages",
   );
   const { approval } = plan;
+  const releases = {
+    destination: "releases",
+    sha256: approval.sha256,
+    previousSha256: approval.previousSha256,
+    security: "clear",
+    compatibility: "verified",
+  };
+  expect(rehearsePromotion({ ...plan, approval: releases })).toEqual({
+    kind: "blocked",
+    reason: "wrong_destination",
+  });
   for (const patch of [
     { approval: undefined },
     { approval: { ...approval, sha256: undefined } },
@@ -210,7 +222,6 @@ test("approval is independent of both envelopes, destination, safety review and 
     { approval: { ...approval, cost: undefined } },
     { approval: { ...approval, previousSha256: "b".repeat(64) } },
     { approval: { ...approval, sha256: "c".repeat(64) } },
-    { approval: { ...approval, destination: "releases", cost: undefined } },
     { candidate: plan.previous },
     { previous: plan.candidate },
     { destination: "SENTINEL" },
@@ -220,6 +231,24 @@ test("approval is independent of both envelopes, destination, safety review and 
     expect(rehearsePromotion({ ...plan, ...patch })).toMatchObject({
       kind: "blocked",
     });
+  const policy = join(cwd, "tools/ci/doctor.json");
+  const originalPolicy = readFileSync(policy);
+  try {
+    writeFileSync(
+      policy,
+      JSON.stringify({
+        version: 1,
+        thresholds,
+        reviews: { sbom: { decision: "open", opened: "2020-01-01" } },
+      }),
+    );
+    expect(rehearsePromotion(plan)).toEqual({
+      kind: "blocked",
+      reason: "overdue_review",
+    });
+  } finally {
+    writeFileSync(policy, originalPolicy);
+  }
   git("commit", "--allow-empty", "-qm", "stale");
   expect(rehearsePromotion(plan)).toEqual({
     kind: "blocked",
@@ -294,12 +323,19 @@ test("the reusable rehearsal is restricted to trusted callers and serializes eac
     join(original, ".github/workflows/promotion.yml"),
     "utf8",
   );
+  const actual: unknown = Bun.YAML.parse(raw);
   const required = { type: "string", required: true };
   const checkout: unknown = expect.stringMatching(
     /^actions\/checkout@[a-f0-9]{40}$/,
   );
-  const sandbox: unknown = expect.stringContaining("(deny network*)");
-  expect(Bun.YAML.parse(raw)).toEqual({
+  const steps = z
+    .object({
+      jobs: z.object({ rehearse: z.object({ steps: z.array(z.unknown()) }) }),
+    })
+    .parse(actual).jobs.rehearse.steps;
+  const guard = z.strictObject({ run: z.string() }).parse(steps[0]).run;
+  expect(guard).not.toContain("${{");
+  expect(actual).toEqual({
     name: "Rehearse promotion",
     on: {
       workflow_call: {
@@ -324,6 +360,7 @@ test("the reusable rehearsal is restricted to trusted callers and serializes eac
         "runs-on": "macos-15",
         "timeout-minutes": 15,
         steps: [
+          { run: guard },
           {
             uses: checkout,
             with: { ref: "${{ github.sha }}", "persist-credentials": false },
@@ -339,30 +376,35 @@ test("the reusable rehearsal is restricted to trusted callers and serializes eac
               MELIAN_PREVIOUS: "${{ inputs.previous }}",
               MELIAN_SCENARIO: "${{ inputs.scenario }}",
             },
-            run: sandbox,
+            run: "/bin/sh ./tools/ci/rehearse-promotion.sh",
           },
         ],
       },
     },
   });
-  const shell = raw.slice(raw.lastIndexOf("run: |") + 6);
-  expect(shell).not.toContain("${{");
-  expect(shell).toContain("(deny file-write*)");
-  expect(
-    shell
-      .trim()
-      .replaceAll(/\n +/g, "\n")
-      .replaceAll(/\\\n\s*/g, ""),
-  ).toEqual(
-    [
-      'private=$(mktemp -d "$RUNNER_TEMP/promotion.XXXXXXXX")\nprivate=$(cd "$private" && pwd -P)\n/usr/bin/env -i HOME="$private" TMPDIR="$private" PATH=/usr/bin:/bin',
-      ...["DESTINATION", "APPROVAL", "CANDIDATE", "PREVIOUS", "SCENARIO"].map(
-        (name) => "MELIAN_" + name + '="$MELIAN_' + name + '"',
-      ),
-      `/usr/bin/sandbox-exec -D ROOT="$private" -p '(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath (param "ROOT")) (literal "/dev/null"))'`,
-      "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install --no-env-file ./tools/ci/promotion.ts",
-    ].join(" "),
-  );
-  expect(Bun.spawnSync(["/bin/bash", "-n", "-c", shell]).success).toBe(true);
+  for (const [ref, event, allowed] of [
+    ["refs/heads/main", "workflow_dispatch", true],
+    ["refs/heads/Main", "workflow_dispatch", false],
+    ["refs/heads/main", "pull_request", false],
+  ] as const) {
+    const run = Bun.spawnSync(["/bin/bash", "-e", "-c", guard], {
+      env: { PATH: "/usr/bin:/bin", GITHUB_REF: ref, GITHUB_EVENT_NAME: event },
+    });
+    expect(run.success).toBe(allowed);
+  }
   expect(raw).not.toContain("secrets.");
+
+  const script = readFileSync(
+    join(original, "tools/ci/rehearse-promotion.sh"),
+    "utf8",
+  );
+  expect(Bun.spawnSync(["/bin/sh", "-n", "-c", script]).success).toBe(true);
+  expect(script).toContain(
+    '(deny network*)(deny file-write*)(allow file-write* (subpath (param "ROOT")) (literal "/dev/null"))',
+  );
+  expect(script).toContain("/usr/bin/env -i");
+  expect(script).toContain("/usr/bin/sandbox-exec");
+  expect(script).toContain(
+    "exec ./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install --no-env-file ./tools/ci/promotion.ts",
+  );
 });

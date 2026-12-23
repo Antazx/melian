@@ -2,7 +2,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { checkRelease, verifyCandidate } from "./release";
+import {
+  type VerificationFailure,
+  verifyCurrentCandidate,
+  verifyCandidate,
+} from "./release";
 
 const envelope = z.base64().min(1).max(32768);
 const destination = z.enum(["releases", "pages"]);
@@ -35,7 +39,10 @@ type Observation = {
   active: string;
 };
 type Result =
-  | { kind: "blocked"; reason: string }
+  | {
+      kind: "blocked";
+      reason: VerificationFailure | "wrong_destination" | "unsafe_rollback";
+    }
   | (Observation & { kind: "promoted"; smoke: "passed"; retained: string })
   | (Observation & {
       kind: "restored";
@@ -94,39 +101,34 @@ function stable(tag: string) {
 function verifyAndSimulate(plan: Request): Result {
   const { destination, approval, candidate, previous } = plan;
   const dir = mkdtempSync(join(tmpdir(), "melian-promotion-"));
-  function read(name: string, encoded: string, sha256: string) {
+  function stage(name: string, encoded: string) {
     const path = join(dir, name);
     const bytes = Buffer.from(encoded, "base64");
     writeFileSync(path, bytes, { flag: "wx", mode: 0o400 });
-    return { path, bytes, value: verifyCandidate(path, sha256) };
+    return { path, bytes };
   }
   try {
-    const next = read("candidate", candidate, approval.sha256);
-    const prior = read("previous", previous, approval.previousSha256);
-    const { product, tag } = next.value;
+    const next = stage("candidate", candidate);
+    const current = verifyCurrentCandidate(next.path, approval.sha256);
+    if (current.kind === "blocked") return current;
+    const { product, tag } = current;
     const expected =
       destination === "releases" ? "local-filter" : "static-demo";
     if (approval.destination !== destination || product !== expected)
       return { kind: "blocked", reason: "wrong_destination" };
-    const from = stable(prior.value.tag);
+    const prior = stage("previous", previous);
+    const retained = verifyCandidate(prior.path, approval.previousSha256);
+    const from = stable(retained.tag);
     const to = stable(tag);
     if (
-      prior.value.product !== product ||
-      prior.value.target !== next.value.target ||
+      retained.product !== product ||
+      retained.target !== current.target ||
       !from ||
       !to ||
       from.series !== to.series ||
       from.patch >= to.patch
     )
       return { kind: "blocked", reason: "unsafe_rollback" };
-    const valid = checkRelease([
-      product,
-      tag,
-      "--verify",
-      next.path,
-      approval.sha256,
-    ]);
-    if (valid.kind === "blocked") return valid;
     return simulate(plan, next.bytes, prior.bytes);
   } finally {
     rmSync(dir, { recursive: true });

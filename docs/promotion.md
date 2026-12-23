@@ -81,9 +81,10 @@ export MELIAN_APPROVAL="$(printf '{"destination":"releases","sha256":"%s","previ
 ## Workflow boundary
 
 Only a manually dispatched caller in `Antazx/melian` on `main` can run
-the reusable job. There is no caller enabled here. The caller must pass
-the values below through `with`. Do not pass or inherit secrets. Treat
-workflow inputs and logs as public and use synthetic data only.
+the reusable job. Before checkout a shell guard compares the event and
+exact branch spelling, including case. There is no caller enabled here.
+Pass the values below through `with`. Do not pass or inherit secrets.
+Treat workflow inputs and logs as public and use synthetic data only.
 
 | Input | Environment variable | Contract |
 | --- | --- | --- |
@@ -102,6 +103,24 @@ No deployment credentials, write scopes, uploads or provider APIs are
 needed by the simulator. The job has a 15-minute limit. Each destination
 has its own concurrency group with cancellation of active runs disabled.
 Do not depend on pending runs being preserved or ordered.
+
+## Verify isolation
+
+After exporting the approved inputs above, run the [same step as the
+workflow](../tools/ci/rehearse-promotion.sh) on macOS outside an existing
+sandbox. The OS does not allow nested profiles.
+
+```sh
+MELIAN_SCENARIO=healthy /bin/sh ./tools/ci/rehearse-promotion.sh
+MELIAN_SCENARIO=smoke-failure /bin/sh ./tools/ci/rehearse-promotion.sh
+```
+
+Before launching Bun, the sandboxed process must observe `EPERM` both
+when opening a disposable writable probe outside its private directory for
+writing and when attempting a TCP connection to loopback port 1. Any
+other result aborts the step before promotion. The probe never addresses
+an external host. The wrapper removes its scratch directory on exit.
+Expect the same JSON and exit codes as the local command.
 
 Run `"$bun" --no-install --no-env-file test ./tools/ci/promotion.test.ts`
 for local command and workflow contract tests. Provider-side permissions,

@@ -30,6 +30,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 15
     steps:
+      - run: test "$GITHUB_REF" = refs/heads/main && test "$GITHUB_EVENT_NAME" = workflow_dispatch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -41,11 +42,4 @@ jobs:
           MELIAN_CANDIDATE: ${{ inputs.candidate }}
           MELIAN_PREVIOUS: ${{ inputs.previous }}
           MELIAN_SCENARIO: ${{ inputs.scenario }}
-        run: |
-          private=$(mktemp -d "$RUNNER_TEMP/promotion.XXXXXXXX")
-          private=$(cd "$private" && pwd -P)
-          /usr/bin/env -i HOME="$private" TMPDIR="$private" PATH=/usr/bin:/bin \
-            MELIAN_DESTINATION="$MELIAN_DESTINATION" MELIAN_APPROVAL="$MELIAN_APPROVAL" \
-            MELIAN_CANDIDATE="$MELIAN_CANDIDATE" MELIAN_PREVIOUS="$MELIAN_PREVIOUS" MELIAN_SCENARIO="$MELIAN_SCENARIO" \
-            /usr/bin/sandbox-exec -D ROOT="$private" -p '(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath (param "ROOT")) (literal "/dev/null"))' \
-            ./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install --no-env-file ./tools/ci/promotion.ts
+        run: /bin/sh ./tools/ci/rehearse-promotion.sh
