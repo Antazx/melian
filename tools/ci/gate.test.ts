@@ -1,0 +1,271 @@
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { manifest } from "./manifest";
+
+const checkout = mkdtempSync(join(tmpdir(), "melian-gate-git-"));
+const options = {
+  cwd: checkout,
+  env: { HOME: checkout, PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1" },
+};
+let originalPlan: unknown;
+beforeAll(() => {
+  copyFileSync("package.json", join(checkout, "package.json"));
+  for (const dir of ["tools", "node_modules"])
+    symlinkSync(resolve(dir), join(checkout, dir));
+  writeFileSync(join(checkout, ".gitignore"), "tools\nnode_modules\n");
+  const git = (...args: string[]) =>
+    Bun.spawnSync(["/usr/bin/git", ...args], options).exitCode;
+  expect(git("init", "-q")).toBe(0);
+  expect(git("add", "package.json", ".gitignore")).toBe(0);
+  expect(
+    git(
+      "-c",
+      "user.name=CI",
+      "-c",
+      "user.email=ci@melian.example",
+      "commit",
+      "-qm",
+      "fixture",
+    ),
+  ).toBe(0);
+  const plan = Bun.spawnSync(
+    [
+      process.execPath,
+      "--no-install",
+      "--eval",
+      'import {fullPlan} from "./tools/ci/manifest.ts"; console.log(JSON.stringify(fullPlan()));',
+    ],
+    options,
+  );
+  originalPlan = JSON.parse(plan.stdout.toString());
+});
+afterAll(() => rmSync(checkout, { recursive: true }));
+
+const fixtures: string[] = [];
+afterEach(() => {
+  for (const root of fixtures.splice(0)) rmSync(root, { recursive: true });
+});
+
+function fixture(plan = manifest.parse(originalPlan)) {
+  const root = mkdtempSync(join(tmpdir(), "melian-gate-"));
+  fixtures.push(root);
+  const dir = join(root, "reports");
+  mkdirSync(dir);
+  const receipt = join(root, "receipt.json");
+  const file = (name: string) => join(dir, name);
+  function save(path: string, value: unknown) {
+    const bytes = JSON.stringify(value);
+    writeFileSync(path, bytes);
+    return Bun.SHA256.hash(bytes, "hex");
+  }
+  const digest = save(file("manifest.json"), plan);
+  const jobs = plan.obligations.map(
+    ({ job, suite, shard, files, artifact, required }) => {
+      const outcome = required ? "passed" : "intentionally_skipped";
+      const sha256 = save(file(artifact), {
+        version: 1,
+        candidate: plan.candidate,
+        plan: digest,
+        job,
+        suite,
+        shard,
+        outcome,
+        reason: required ? "completed" : "never-introduced",
+        durationMs: 1,
+        counts: suite
+          ? {
+              passed: files.length,
+              failed: 0,
+              skipped: 0,
+              additional: { passed: 0, failed: 0, skipped: 0 },
+              byFile: files.map((file) => ({
+                file,
+                passed: 1,
+                failed: 0,
+                skipped: 0,
+              })),
+            }
+          : null,
+      });
+      return { artifact, outcome, sha256 };
+    },
+  );
+  const control = { version: 1, plan: digest, jobs };
+  function run(startup?: { timeoutMs: number }) {
+    save(receipt, { ...control, startup });
+    const result = Bun.spawnSync(
+      [process.execPath, "--no-install", "run", "ci:gate", dir, receipt],
+      { ...options, timeout: 5000 },
+    );
+    return { exit: result.exitCode, output: result.stdout.toString().trim() };
+  }
+  function patch(artifact: string, changes: Record<string, unknown>) {
+    const job = jobs.find((item) => item.artifact === artifact);
+    if (!job) throw Error();
+    const path = file(artifact);
+    const original: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (!original || typeof original !== "object") throw Error();
+    job.sha256 = save(path, { ...original, ...changes });
+    if (typeof changes["outcome"] === "string")
+      job.outcome = changes["outcome"];
+  }
+  return { run, file, control, plan, patch, save, receipt };
+}
+
+test("ci:gate accepts complete reports and the two planned product exclusions", () => {
+  const { run, plan } = fixture();
+  const total = plan.obligations.reduce(
+    (sum, item) => sum + item.files.length,
+    0,
+  );
+  expect(run()).toEqual({
+    exit: 0,
+    output: "ci-gate passed " + total + " tests",
+  });
+});
+
+test("ci:gate rejects unplanned or substituted evidence even when a report still parses", () => {
+  const { run, file, control, patch } = fixture();
+  const invalid = { exit: 4, output: "ci-gate invalid_evidence" };
+  const first = control.jobs[0];
+  if (!first) throw Error();
+  control.jobs.push(first);
+  expect(run()).toEqual(invalid);
+  control.jobs.pop();
+  first.outcome = "failed";
+  expect(run()).toEqual(invalid);
+  first.outcome = "passed";
+  const path = file("tests.json");
+  const original = readFileSync(path, "utf8");
+  writeFileSync(file("duplicate.json"), original);
+  expect(run()).toEqual(invalid);
+  rmSync(file("duplicate.json"));
+  writeFileSync(path, original + " ");
+  expect(run()).toEqual(invalid);
+  rmSync(path);
+  expect(run()).toEqual(invalid);
+  const external = file("../outside.json");
+  writeFileSync(external, original);
+  symlinkSync(external, path);
+  expect(run()).toEqual(invalid);
+  rmSync(path);
+  writeFileSync(path, original);
+  patch("types.json", { job: "lint" });
+  expect(run()).toEqual(invalid);
+  patch("types.json", { job: "types", plan: "a".repeat(64) });
+  expect(run()).toEqual(invalid);
+});
+
+test("ci:gate binds the current candidate, the original plan bytes and strict reports", () => {
+  for (const changes of [
+    { candidate: { head: "0".repeat(40), files: "a".repeat(64) } },
+    { outcome: "cached", reason: "cache-hit" },
+    { outcome: "not_affected", reason: "outside-scope" },
+    { outcome: "intentionally_skipped", reason: "never-introduced" },
+    { extra: "PRIVATE" },
+  ]) {
+    const { run, patch } = fixture();
+    patch("format.json", changes);
+    expect(run()).toEqual({ exit: 4, output: "ci-gate invalid_evidence" });
+  }
+  const { run, control, save, file, plan } = fixture();
+  plan.candidate.head = "0".repeat(40);
+  const hash = save(file("manifest.json"), plan);
+  expect(run().exit).toBe(4);
+  control.plan = hash;
+  expect(run().exit).toBe(4);
+});
+
+test("ci:gate preserves failed attempts and distinguishes a diagnostic recovery from a pass", () => {
+  const { run, patch, control, plan } = fixture();
+  patch("types.json", { outcome: "failed", reason: "nonzero-exit" });
+  expect(run()).toEqual({ exit: 1, output: "ci-gate failed" });
+  const types = control.jobs.find((item) => item.artifact === "types.json");
+  if (!types) throw Error();
+  Object.assign(types, { retry: "passed" });
+  expect(run()).toEqual({ exit: 3, output: "ci-gate flaky" });
+  patch("types.json", { outcome: "passed", reason: "completed" });
+  expect(run().exit).toBe(4);
+  const { run: empty, patch: update } = fixture();
+  const files = plan.obligations.find((job) => job.job === "tests")?.files;
+  const zero = { passed: 0, failed: 0, skipped: 0 };
+  update("tests.json", {
+    outcome: "failed",
+    reason: "empty-suite",
+    counts: {
+      ...zero,
+      additional: zero,
+      byFile: files?.map((file) => ({ file, ...zero })),
+    },
+  });
+  expect(empty().exit).toBe(1);
+  update("tests.json", { outcome: "passed", reason: "completed" });
+  expect(empty().exit).toBe(4);
+});
+
+test("ci:gate bounds readiness and refuses stale or missing startup proof", () => {
+  const { run, save, receipt, plan, patch, file } = fixture();
+  const startup = { timeoutMs: 40 };
+  const infrastructure = { exit: 2, output: "ci-gate infrastructure_failure" };
+  expect(run(startup)).toEqual(infrastructure);
+  save(receipt + ".ready", "another-run");
+  expect(run(startup)).toEqual(infrastructure);
+  save(receipt + ".ready", plan.run);
+  expect(run(startup).exit).toBe(0);
+  expect(run({ timeoutMs: 600_000 }).exit).toBe(4);
+  patch("lint.json", {
+    outcome: "infrastructure_failure",
+    reason: "missing-runtime",
+  });
+  expect(run()).toEqual(infrastructure);
+  rmSync(receipt + ".ready");
+  rmSync(file("lint.json"));
+  expect(run(startup)).toEqual(infrastructure);
+});
+
+test("ci:gate aggregates only complete, disjoint shards of the planned suite", () => {
+  const plan = manifest.parse(originalPlan);
+  const tests = plan.obligations.find((job) => job.job === "tests");
+  if (!tests) throw Error();
+  const total = plan.obligations.reduce(
+    (sum, item) => sum + item.files.length,
+    0,
+  );
+  const shards = [tests.files.slice(0, 1), tests.files.slice(1)].map(
+    (files, index) => ({
+      ...tests,
+      files,
+      shard: index + 1,
+      artifact: "tests-" + (index + 1) + ".json",
+    }),
+  );
+  plan.obligations.splice(plan.obligations.indexOf(tests), 1, ...shards);
+  const { run, file, control, patch } = fixture(plan);
+  control.jobs.reverse();
+  expect(run()).toEqual({
+    exit: 0,
+    output: "ci-gate passed " + total + " tests",
+  });
+  patch("tests-2.json", { shard: 1 });
+  expect(run().exit).toBe(4);
+  rmSync(file("tests-2.json"));
+  control.jobs = control.jobs.filter(
+    (item) => item.artifact !== "tests-2.json",
+  );
+  expect(run().exit).toBe(4);
+  tests.files.splice(1);
+  shards[1]?.files.push(...tests.files);
+  expect(fixture(plan).run().exit).toBe(4);
+  shards[1]?.files.splice(0, 1);
+  expect(fixture(plan).run().exit).toBe(4);
+});

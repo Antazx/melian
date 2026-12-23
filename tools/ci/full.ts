@@ -118,6 +118,7 @@ function main(home: string) {
   const plan = Bun.SHA256.hash(content, "hex");
   writeFileSync(file, content, { flag: "wx" });
   console.log("Evidence: " + dir);
+  const jobs = [];
   for (const {
     job,
     suite,
@@ -138,8 +139,12 @@ function main(home: string) {
       durationMs: Math.round(performance.now() - start),
       ...verdict,
     });
-    writeFileSync(join(dir, artifact), JSON.stringify(record, null, 2) + "\n", {
-      flag: "wx",
+    const bytes = JSON.stringify(record, null, 2) + "\n";
+    writeFileSync(join(dir, artifact), bytes, { flag: "wx" });
+    jobs.push({
+      artifact,
+      outcome: verdict.outcome,
+      sha256: Bun.SHA256.hash(bytes, "hex"),
     });
     console.log(
       job,
@@ -155,6 +160,12 @@ function main(home: string) {
     readFileSync(file, "utf8") !== content
   )
     throw Error();
+  const receipt = dir + ".receipt.json";
+  writeFileSync(receipt, JSON.stringify({ version: 1, plan, jobs }) + "\n", {
+    flag: "wx",
+    mode: 0o600,
+  });
+  console.log("Receipt: " + receipt);
 }
 try {
   const home = mkdtempSync(join(tmpdir(), "melian-full-home-"));

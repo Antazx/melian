@@ -38,6 +38,7 @@ function project() {
   for (const path of [
     "package.json",
     "tools/ci/full.ts",
+    "tools/ci/gate.ts",
     "tools/ci/manifest.ts",
     "tools/ci/junit.ts",
     "tools/ci/commands.ts",
@@ -58,6 +59,7 @@ test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeG
   );
   for (const name of [
     "tools/ci/fast.test.ts",
+    "tools/ci/gate.test.ts",
     "tools/bootstrap.test.ts",
     "tools/ci/offline.test.ts",
     "tools/ci/supply-chain.test.ts",
@@ -89,7 +91,7 @@ test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeG
     const report = (job: string) =>
       evidence.parse(JSON.parse(raw(job + ".json")));
     const plan = manifest.parse(JSON.parse(raw("manifest.json")));
-    return { result, plan, report, raw };
+    return { result, plan, report, raw, directory };
   }
   return {
     file,
@@ -112,6 +114,7 @@ test("check:full declares the candidate, tests and absent products before execut
       "tools/bootstrap.test.ts",
       "tools/ci/fast.test.ts",
       "tools/ci/full.test.ts",
+      "tools/ci/gate.test.ts",
       "tools/ci/offline.test.ts",
       "tools/ci/supply-chain.test.ts",
     ],
@@ -140,7 +143,7 @@ test("check:full declares the candidate, tests and absent products before execut
   }
   expect(report("tests")).toMatchObject({
     outcome: "passed",
-    counts: { passed: 5, failed: 0, skipped: 0 },
+    counts: { passed: 6, failed: 0, skipped: 0 },
   });
   expect(report("local-filter")).toMatchObject({
     outcome: "intentionally_skipped",
@@ -171,7 +174,7 @@ test("a failing test changes the candidate and cannot leak its output into evide
     outcome: "failed",
     reason: "nonzero-exit",
     counts: {
-      passed: 5,
+      passed: 6,
       failed: 1,
       skipped: 0,
       additional: { passed: 0, failed: 1, skipped: 0 },
@@ -206,7 +209,7 @@ test("versioned evidence rejects malformed fields and distinguishes each outcome
     { version: 2 },
     { counts: { ...valid.counts, failed: 1 } },
     { counts: { ...valid.counts, passed: 0 } },
-    { counts: { ...valid.counts, passed: 6 } },
+    { counts: { ...valid.counts, passed: 7 } },
     { counts: { ...valid.counts, byFile: [] } },
     { counts: null },
     { suite: "loop" },
@@ -265,7 +268,7 @@ test("each required file must actually run a test", () => {
     expect(root).toMatchObject({
       outcome: "failed",
       reason: "empty-suite",
-      counts: { passed: 4, failed: 0, skipped },
+      counts: { passed: 5, failed: 0, skipped },
     });
     expect(root.counts?.byFile).toContainEqual({
       file: "tools/ci/fast.test.ts",
@@ -329,4 +332,24 @@ test("child jobs get a temporary home without inherited or dotenv credentials", 
  });`,
   );
   expect(check().report("tests").outcome).toBe("passed");
+});
+
+test("ci:gate reconciles the runner receipt without trusting the report directory", () => {
+  const { check, run, file } = project();
+  const { directory, result } = check();
+  const receipt = result.stdout.toString().match(/^Receipt: (.+)$/m)?.[1];
+  if (!receipt) throw Error("missing trusted receipt");
+  const gate = () =>
+    run(process.execPath, "--no-install", "run", "ci:gate", directory, receipt);
+  const original = gate();
+  expect(original.exitCode).toBe(2);
+  expect(original.stdout.toString().trim()).toBe(
+    "ci-gate infrastructure_failure",
+  );
+  writeFileSync(file("new-source.ts"), "export const changed = true;");
+  expect(gate().exitCode).toBe(4);
+  rmSync(file("new-source.ts"));
+  const path = join(directory, "types.json");
+  writeFileSync(path, readFileSync(path, "utf8") + "\n");
+  expect(gate().exitCode).toBe(4);
 });
