@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+
+fail() {
+  echo "FAIL $1" >&2
+  exit 1
+}
+
+head=$(git --no-replace-objects rev-parse --verify HEAD) || fail HEAD
+while read -r local_ref oid remote_ref remote_oid; do
+  if [ "$local_ref" != "(delete)" ] && [ "$oid" != "$head" ]; then
+    fail 'push must match the checked-out HEAD'
+  fi
+done
+state=$(git --no-replace-objects status --porcelain --untracked-files=normal) || fail status
+[ -z "$state" ] || fail 'push requires a clean working tree'
+
+# Nested tests create their own repositories.
+local_vars=$(git --no-replace-objects rev-parse --local-env-vars) || fail Git
+unset $local_vars
+bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
+echo 'Pre-push: full local checks (offline check:fast, inventory and check:full). External evidence unavailable.' >&2
+/bin/sh ./tools/ci/verify-offline.sh >/dev/null 2>&1 || fail 'offline verification'
+"$bun" --no-install ./tools/ci/supply-chain.ts inventory "$head" >/dev/null 2>&1 || fail 'supply-chain inventory'
+"$bun" --no-install run check:full >/dev/null 2>&1 || fail 'check:full'

@@ -68,15 +68,67 @@ and 3.34 seconds with default concurrency. A clean installation from
 cached archives took 4.05 seconds separately. These measurements cover
 development tooling only. Linux is unverified.
 
+## Optional Git hooks
+
+Use a trusted macOS ARM64 clone after bootstrap. Provision the
+[standalone loop tools](tools/loop/README.md#provision-and-test) too.
+Install [Gitleaks 8.30.1](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)
+([MIT](https://github.com/gitleaks/gitleaks/blob/v8.30.1/LICENSE)) from
+the root. The installer verifies the release archive's SHA-256 before
+extracting the binary to the ignored `.melian-tools` directory. For an
+offline install, pass the path to `gitleaks_8.30.1_darwin_arm64.tar.gz`
+as the script's only argument.
+
+```sh
+/bin/sh ./tools/ci/setup-gitleaks.sh
+./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install test ./tools/ci/hooks.integration.ts
+git config --show-origin --get core.hooksPath
+```
+
+The last command exits 1 if unset. Check for existing hooks in the
+configured directory or `.git/hooks` before opting in. The following
+setting replaces the active hooks directory for this clone and its
+linked worktrees. It leaves global configuration alone. Each worktree
+needs the tracked hooks and local tools.
+
+```sh
+git config --local core.hooksPath .githooks
+```
+
+- Pre-commit verifies the scanner's SHA-256 and scans the complete
+  indexed contents of added, modified, renamed or type-changed files
+  with the built-in rules. Deleted files have no content to scan.
+  It runs Prettier and typed ESLint on staged files in the scope of
+  `check:fast`, plus Prettier for the loop. It uses a private temporary
+  copy of the index and leaves partial edits, untracked files and the
+  actual index alone. No automatic fixes or stashing.
+- Pre-push requires a clean checkout of the revision being pushed.
+  Until affected checks exist it runs all available local checks.
+  [Offline validation](#offline-validation-on-macos-arm64) runs
+  `check:fast` under network isolation. The hook then inspects the
+  [dependency and action inventory](tools/ci/supply-chain.ts) of that
+  exact commit and runs [`check:full`](#full-local-validation).
+  The inventory checks action pins locally. External advisory evidence
+  remains unavailable.
+- Failures and missing tools block the operation. Hooks report the
+  failed stage only. Raw tool output and scanner reports are suppressed
+  to avoid exposing sensitive values. Inspect the staged changes locally.
+  Secret detection covers known patterns and does not guarantee that all
+  secrets are found. These optional hooks require trusted project code
+  and configuration and cannot enforce server policy.
+
 ## Full local validation
 
 Bootstrap the root first. The [loop](tools/loop/README.md#provision-and-test)
 also needs its own pinned Bun and dependencies, Git, npm and the macOS
 sandbox. Install from the loop lockfile in a clean checkout. Add `--offline`
-to `npm ci` when its separate npm cache is warm.
+to `npm ci` when its separate npm cache is warm. Provision the
+[verified Gitleaks binary](#optional-git-hooks) even if hooks are disabled.
+For offline setup pass the cached release archive to the installer.
 
 ```sh
 (cd tools/loop && npm ci --ignore-scripts --no-audit --no-fund)
+/bin/sh ./tools/ci/setup-gitleaks.sh
 ./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install run check:full
 ```
 
@@ -86,10 +138,12 @@ environment variables and Bun's `--no-env-file` option. The command does not
 block network access. The [offline verifier](#offline-validation-on-macos-arm64)
 tests the root checks with a network denial policy. Run full validation where
 macOS allows loop tests to start their own sandbox.
-The root checks run sequentially, then the loop checks formatting, types
-and tests with four test workers. Each root job has two minutes and each
-loop job ten minutes. To diagnose a failure, rerun `check:fast` or the
-corresponding loop command from the linked instructions.
+The root checks run sequentially. A separate required `hooks-tests` job
+runs the integration tests with the real scanner. It fails if the scanner
+is missing or modified. No check installs tools. The loop then checks
+formatting, types and tests with four test workers. Each root job has two minutes and each
+loop job ten minutes. To diagnose a failure, rerun `check:fast`,
+[hook integration](#optional-git-hooks) or the corresponding loop command.
 
 Before starting any job, the command prints a private temporary directory
 containing `manifest.json`. This versioned plan identifies the Git HEAD,
