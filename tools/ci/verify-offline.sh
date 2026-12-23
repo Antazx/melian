@@ -16,11 +16,10 @@ done
 
 bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
 [ -x "$bun" ] || infra 'missing Bun, run /bin/sh ./bootstrap.sh first'
-for asset in prettier/bin/prettier.cjs eslint/bin/eslint.js typescript/lib/tsc.js \
-  knip/bin/knip-bun.js typescript-eslint/package.json zod/package.json @types/bun/package.json
-do
-  [ -r "node_modules/$asset" ] || infra "missing $asset, provision a clean tree with /bin/sh ./bootstrap.sh"
-done
+# This covers internal modules too, including the compiler behind the tsc shim.
+expected=bfbc9113727fcbbe37e4bb800bead6c89e2ee09e180a1c39618f9ae8d36337d8
+inventory=$(find node_modules -type f | LC_ALL=C sort | /usr/bin/shasum -a 256)
+[ "${inventory%% *}" = "$expected" ] || infra 'incomplete or unexpected package files, run /bin/sh ./bootstrap.sh in a clean clone'
 [ -x /usr/bin/sandbox-exec ] || infra 'requires sandbox-exec on macOS ARM64'
 
 home=$(mktemp -d /private/tmp/melian-offline.XXXXXXXX) || infra 'cannot create temporary home'
@@ -42,16 +41,6 @@ rc=0
 '
 echo 'offline: TCP connect denied (EPERM), external evidence unavailable'
 echo ready > "$HOME/probe"
-"$1" --no-install ./tools/bootstrap.ts > "$HOME/packages" || {
-  echo 'infrastructure: check the frozen installation with /bin/sh ./bootstrap.sh' >&2
-  exit 2
-}
-while read -r directory url digest; do
-  if [ ! -f "$directory/package.json" ]; then
-    echo 'infrastructure: incomplete package tree, run /bin/sh ./bootstrap.sh in a clean clone' >&2
-    exit 2
-  fi
-done < "$HOME/packages"
 "$1" --no-install run check:fast
 OFFLINE
 [ -f "$home/probe" ] || infra 'cannot verify network isolation on this machine'
