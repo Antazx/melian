@@ -39,4 +39,9 @@ On 2026-12-23, commit `4bd7cd08928171e100b9450bd78b0d2529165e34` ran on native m
 
 Four processes saved 33.8 ms at the median while consuming about 2.3 times the worker CPU and 3.6 times the sum of peak RSS. The hypothetical warm run executed zero tests. The experiment says nothing about the determinism of real suites or their ability to find regressions after reuse.
 
-Keep whole suites and fresh test execution. At the [deferred capability review](adr/0002-review-deferred-ci-capabilities.md), compare representative suite partitions on a quiet machine and separately on hosted workers. Replay input changes and failures against uncached controls. After any future adoption, repeat with the same workload version, Bun, platform, execution mode and resource limits. Compare raw samples, outcomes, p50, p95 and resource costs with the pre-adoption run. Keep both reports outside Git. This observation leaves existing review dates and obligations unchanged.
+For the next [deferred capability review](adr/0002-review-deferred-ci-capabilities.md) on 2026-12-30, repeat both experiments.
+
+- Defer sharding because the measured speedup came at higher CPU and memory cost under concurrent load. Compare representative suite partitions on a quiet machine and separately on hosted workers.
+- Keep fresh test execution because the synthetic cache cannot establish the safety of real test reuse. Replay input changes and failures against uncached controls before extending the current static cache.
+
+After any future adoption, repeat with the same workload version, Bun, platform, execution mode and resource limits. Compare raw samples, outcomes, p50, p95 and resource costs with the pre-adoption run. Keep both reports outside Git. This experiment date leaves existing obligations and deadlines unchanged.

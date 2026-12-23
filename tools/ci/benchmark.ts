@@ -21,9 +21,13 @@ type Sample = Scenario & {
   sumPeakBytes: number;
 };
 
+function changedInputs(phase: Scenario["phase"]): boolean {
+  return phase === "changed" || phase === "invalidated";
+}
+
 async function measure(root: string, scenario: Scenario): Promise<Sample> {
   const { shards, policy, phase } = scenario;
-  const changed = phase === "invalidated" || phase === "changed";
+  const changed = changedInputs(phase);
   const trial = crypto.randomUUID();
   const start = performance.now();
   const workers = Array.from({ length: shards }, async (_, shard) => {
@@ -46,6 +50,7 @@ async function measure(root: string, scenario: Scenario): Promise<Sample> {
         stdout: "ignore",
         stderr: "ignore",
         timeout: 10_000,
+        killSignal: "SIGKILL",
       },
     );
     if ((await child.exited) !== 0 || child.signalCode) throw Error();
@@ -148,7 +153,7 @@ function summarize(samples: Sample[]) {
     const first = rows[0];
     if (!first || rows.length !== repetitions) throw Error();
     const { shards, policy, phase, jobs, hits, isolatedWorkers } = first;
-    const changed = phase === "invalidated" || phase === "changed";
+    const changed = changedInputs(phase);
     const baseline = groups.get(changed ? "1-none-changed" : "1-none-uncached");
     if (!baseline) throw Error();
     const p50Ms = percentile(rows, "wallMs", 0.5);
