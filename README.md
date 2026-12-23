@@ -118,6 +118,56 @@ git config --local core.hooksPath .githooks
   secrets are found. These optional hooks require trusted project code
   and configuration and cannot enforce server policy.
 
+## Full local validation
+
+Bootstrap the root first. The [loop](tools/loop/README.md#provision-and-test)
+also needs its own pinned Bun and dependencies, Git, npm and the macOS
+sandbox. Install from the loop lockfile in a clean checkout. Add `--offline`
+to `npm ci` when its separate npm cache is warm.
+
+```sh
+(cd tools/loop && npm ci --ignore-scripts --no-audit --no-fund)
+./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install run check:full
+```
+
+The checks need no network access or credentials after setup. Run them in a
+trusted checkout. Each run gives jobs a temporary home, a restricted set of
+environment variables and Bun's `--no-env-file` option. The command does not
+block network access. The [offline verifier](#offline-validation-on-macos-arm64)
+tests the root checks with a network denial policy. Run full validation where
+macOS allows loop tests to start their own sandbox.
+The root checks run sequentially, then the loop checks formatting, types
+and tests with four test workers. Each root job has two minutes and each
+loop job ten minutes. To diagnose a failure, rerun `check:fast` or the
+corresponding loop command from the linked instructions.
+
+Before starting any job, the command prints a private temporary directory
+containing `manifest.json`. This versioned plan identifies the Git HEAD,
+a digest of tracked and non-ignored untracked working files, a fresh run ID,
+required jobs, suites, shards and expected JSON artifacts. Use a regular Git
+checkout with a commit and regular files. Changing the candidate or manifest
+during execution invalidates the run. Each artifact binds its outcome,
+reason, elapsed milliseconds and test counts to the candidate and the
+SHA-256 of the exact manifest bytes. Keep the directory for inspection before
+the system clears temporary files. The system `/usr/bin/xmllint` verifies Bun's
+JUnit reports offline. Test counts include a row for each required file and
+a separate aggregate for additional files. Raw test output is excluded.
+
+Full checks report `passed`, `failed` or `infrastructure_failure`.
+The Local filter and Static demo are explicitly `intentionally_skipped`
+because neither has been introduced. The result schema also distinguishes
+`cached`, `not_affected` and `flaky` for future producers. Full runs always
+execute required work without a cache or retries. Exit 0 requires all
+required jobs to pass. Exit 1 indicates an unsuccessful job, and exit 2
+indicates invalid invocation, candidate, plan or evidence.
+
+Register new commands in [commands.ts](tools/ci/commands.ts) and required
+test files in [manifest.ts](tools/ci/manifest.ts). Bun also discovers new
+test files automatically. When introducing a product, replace its explicit
+exclusion with required checks in the same change. A missing, empty or entirely
+skipped required file fails validation even when other tests pass. This local execution
+report does not independently reconcile artifacts or authorize a release.
+
 ## Offline validation on macOS ARM64
 
 Use a clean checkout without credentials or local dotenv files. First

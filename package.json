@@ -15,6 +15,7 @@
     "bun": "1.3.14"
   },
   "scripts": {
-    "check:fast": "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install ./tools/ci/fast.ts"
+    "check:fast": "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install ./tools/ci/fast.ts",
+    "check:full": "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install ./tools/ci/full.ts"
   }
 }
