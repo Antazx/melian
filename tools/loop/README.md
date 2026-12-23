@@ -143,9 +143,10 @@ from the parent and ADRs. No dependency is permitted in this pilot.
 }
 ```
 
-Allow 1–64 literal relative paths, 1–7200 seconds of cumulative worker and review time
-and 1–10 functional attempts including corrections. Git, tracker checks and
-time between invocations are outside that timer. The approved policy, runner
+Allow 1–64 literal relative paths, 1–7200 seconds of cumulative worker and
+review time and 1–10 functional attempts including corrections. The review
+timer includes local Git inspection and parallel review wall time. Tracker
+reads and time between invocations are excluded. The approved policy, runner
 and skill contents are fingerprinted. A changed scope stops work. Do not
 change the policy under an active mission.
 
@@ -238,7 +239,13 @@ A successful command exits zero and emits only a JSON object such as
 using the supplied full SHAs. Criteria are one-based in issue order.
 A failing, empty, missing or mismatched result blocks the candidate.
 Only an explicitly deferred script with no history can be unavailable.
-Every criterion still needs a passing local check. The project owns the
+Every criterion still needs a passing local check. The pilot checks the
+contents and executable mode of each regular file against the Git tree
+before and after review. Links, checkout filters that change bytes and
+untracked or ignored dependencies are unsupported. For the offline compiler
+test only, the fixture versions copies of Bun and TypeScript in a disposable
+repository. No compiler or dependency is added to Melian. A clean target
+must supply its own verified tools before a live bootstrap trial. The project owns the
 checks. The runner validates their output and independently reviews changes
 to checks. A script can misrepresent its work, so inspect its implementation.
 
@@ -272,7 +279,10 @@ printed base and candidate, repeat the review with the following arguments.
 A missing or invalid report leaves the review incomplete. On a rejection
 or check failure, follow `supervised-implementation` with the original
 `implement ... --supervised` command. The engine returns the finding codes
-to `$loop-implement`. Confirm a new tree and repeat review. All obligations
+and affected criterion numbers to `$loop-implement`. Confirm a new tree
+and repeat review. Each reviewer must explicitly report resolution of
+every open finding on the assigned axes. A transport outage after review
+preserves rejections and discards approval. All obligations
 and reviewer assignments run again. Base drift requires operator inspection
 and a fresh authorized scope. Preserve the existing worktree.
 

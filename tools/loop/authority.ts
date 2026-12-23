@@ -139,7 +139,7 @@ const entry = z.strictObject({
   mission: z.uuid(),
   ticket: z.literal(project.issue),
   target: z.literal(project.repository),
-  executor: z.enum(["runner", "implementer", "diagnostician"]),
+  executor: z.enum(["runner", "implementer", "diagnostician", "reviewer"]),
   operation: z.enum([
     ...operation.options,
     "start",
@@ -212,7 +212,11 @@ export function recordDecision(
   outcome: Entry["outcome"],
   evidence = record.requirements,
 ): void {
-  const roles = { implement: "implementer", diagnose: "diagnostician" };
+  const roles = {
+    review: "reviewer",
+    implement: "implementer",
+    diagnose: "diagnostician",
+  };
   const event = entry.parse({
     mission: record.id,
     ticket: record.issue,
@@ -222,7 +226,7 @@ export function recordDecision(
     evidence,
     operation: action,
     executor:
-      action === "diagnose" || action === "implement"
+      action === "diagnose" || action === "implement" || action === "review"
         ? roles[action]
         : "runner",
     decision: reason === "validated" ? "allow" : "deny",

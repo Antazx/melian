@@ -1,7 +1,13 @@
 import type { Database } from "bun:sqlite";
 import { destination, git, writeGit, verifyTree } from "./worktree";
 import { runIsolated } from "./isolation";
-import { reviewPolicy, reviewEvidence, assess, feedback } from "./review";
+import {
+  reviewPolicy,
+  reviewEvidence,
+  assess,
+  feedback,
+  verifyContents,
+} from "./review";
 import { suspended, rejectIncident, Denied } from "./authority";
 import { z } from "zod";
 import { readFileSync, lstatSync, realpathSync } from "node:fs";
@@ -372,7 +378,6 @@ function confirm(
     ...previous,
     candidate,
     findingDigest: undefined,
-    feedback: undefined,
     reason: "implemented",
     next: previous.evidence.gaps.length ? "verify-gaps" : "independent-review",
   });
@@ -411,9 +416,45 @@ function authorize(
     return text;
   }
   if (canResume && previous?.feedback && args.length === 1)
-    return previous.feedback.join(", ");
+    return previous.feedback.length
+      ? JSON.stringify(previous.feedback)
+      : "validation-failed";
   if (!canResume || previous?.findingDigest || args.length !== 1) throw Error();
   return;
+}
+
+function reviewDecision(
+  review: z.infer<typeof reviewEvidence>,
+  pendingFindings: Checkpoint["feedback"],
+): Pick<Checkpoint, "reason" | "next" | "feedback"> {
+  const passed = review.result === "passed";
+  let next: Checkpoint["next"] = "independent-review";
+  let findings = pendingFindings;
+  if (passed) next = "reverify-before-publication";
+  if (review.result === "protected") next = "operator-review";
+  if (review.result === "rejected" || review.result === "checks") {
+    next = "supervised-implementation";
+    findings = [...(pendingFindings ?? [])];
+    for (const report of review.reports) {
+      for (const finding of report.findings) {
+        if (
+          !findings.some(
+            (f) =>
+              f.axis === report.axis &&
+              f.code === finding.code &&
+              f.criterion === finding.criterion,
+          )
+        )
+          findings.push({ ...finding, axis: report.axis });
+      }
+    }
+  }
+
+  return {
+    reason: passed ? "reviewed" : "review-blocked",
+    next,
+    feedback: passed ? undefined : findings,
+  };
 }
 
 export async function execute(
@@ -500,12 +541,13 @@ export async function execute(
       !["implemented", "reviewed", "review-blocked"].includes(
         previous.reason,
       ) ||
-      previous.feedback ||
+      previous.next === "supervised-implementation" ||
       (args.length !== 1 && !approvedControls) ||
       args[0] !== "--supervised"
     )
       throw Error();
     permit(candidate);
+    let elapsedMs = previous.elapsedMs;
     const start = performance.now();
     const remaining = () =>
       policy.seconds * 1000 -
@@ -515,11 +557,9 @@ export async function execute(
     save(db, { ...current, reason: "running", next: "operator-review" });
     try {
       verify(candidate);
-      if (
-        git(path, "status", "--porcelain", "--ignored") ||
-        git(path, "rev-parse", "HEAD^{tree}") !== previous.tree
-      )
+      if (git(path, "rev-parse", "HEAD^{tree}") !== previous.tree)
         throw Error();
+      verifyContents(path, candidate);
       const review = await assess(
         {
           path,
@@ -530,43 +570,52 @@ export async function execute(
           specification,
           acceptance,
           decisions: policy.decisions,
+          openFindings: previous.feedback ?? [],
         },
         policy.review,
         remaining,
         approvedControls,
+        z.string().parse(instructions["ponytail"]),
       );
-      checkScope();
-      verify(candidate);
-      if (git(path, "status", "--porcelain", "--ignored"))
-        rejectIncident("tampering");
-      const elapsedMs =
-        previous.elapsedMs + Math.ceil(performance.now() - start);
-      if (remaining() <= 0)
+      elapsedMs += Math.ceil(performance.now() - start);
+      if (elapsedMs >= policy.seconds * 1000)
         return save(db, {
           ...current,
           reason: "budget",
           next: "operator-review",
           elapsedMs,
         });
-      const passed = review.result === "passed";
-      let next: Checkpoint["next"] = "independent-review";
-      let findings: Checkpoint["feedback"];
-      if (passed) next = "reverify-before-publication";
-      if (review.result === "protected") next = "operator-review";
-      if (review.result === "rejected" || review.result === "checks") {
-        next = "supervised-implementation";
-        findings =
-          review.result === "checks"
-            ? ["validation-failed"]
-            : review.reports.flatMap((r) => r.findings);
+      const decision = reviewDecision(review, previous.feedback);
+      try {
+        checkScope();
+      } catch (error) {
+        if (!(error instanceof TrackerUnavailable)) throw error;
+        // Never lose a rejection or carry an approval across an offline restart.
+        if (decision.next === "supervised-implementation") {
+          return save(db, {
+            ...current,
+            ...decision,
+            review,
+            elapsedMs,
+            reason: "connectivity",
+            prior: "review-blocked",
+          });
+        }
+        return save(db, {
+          ...current,
+          reason: "connectivity",
+          prior: "implemented",
+          next: "independent-review",
+          elapsedMs,
+        });
       }
+      verify(candidate);
+      verifyContents(path, candidate);
       return save(db, {
         ...current,
         elapsedMs,
         review,
-        reason: passed ? "reviewed" : "review-blocked",
-        next,
-        feedback: findings,
+        ...decision,
       });
     } catch (error) {
       save(db, {

@@ -5,6 +5,9 @@ import { z } from "zod";
 import { pilot } from "./fixture";
 
 const check = { path: "verify.sh", criteria: [1] };
+const isolationProbe = `if (echo overwrite > value.ts) 2>/dev/null; then exit 1; fi
+if cat "../../../../Library/Application Support/melian-loop/Antazx/melian/policy.json" >/dev/null 2>&1; then exit 1; fi
+if cat "../worker/request" >/dev/null 2>&1; then exit 1; fi`;
 const passing = `test "$(cat value.ts)" = good || exit 1
 printf '{"base":"%s","candidate":"%s","criteria":[1],"result":"passed"}' "$1" "$2"
 `;
@@ -14,10 +17,11 @@ function candidate(
   script = passing,
   edit = "echo good > value.ts",
   gap = false,
+  withCompiler = false,
 ) {
   const p = pilot(
     {
-      files: ["value.ts", "verify.sh"],
+      files: ["value.ts", "verify.sh", ".prettierignore", "bunfig.toml"],
       seconds: 60,
       attempts: 4,
       decisions: [],
@@ -29,6 +33,7 @@ function candidate(
     undefined,
     "Bootstrap",
     script,
+    withCompiler,
   );
   expect(p.claim().code).toBe(0);
   function codex(body: string) {
@@ -57,11 +62,12 @@ echo '{"kind":"ready","checks":{"regression":"red-green","negative":"passed","ty
   const review = (...args: string[]) =>
     p.run("review", p.id, p.target, "--supervised", ...args);
   function reviewer(change = "") {
-    codex(`test ! -f "$HOME/results"
+    codex(`${isolationProbe}
+test ! -f "$HOME/results"
 grep -q 'read-only' "$HOME/request"
 tail -1 "$HOME/request" | BUN_JSC_useJIT=0 "${process.execPath}" --no-install -e '
-const {reviewer,base,candidate,axes}=await Bun.stdin.json();
-const report={reviewer,base,candidate,reports:axes.map(axis=>({axis,verdict:"pass",findings:[]}))};
+const {reviewer,base,candidate,axes,openFindings}=await Bun.stdin.json();
+const report={reviewer,base,candidate,resolved:openFindings,reports:axes.map(axis=>({axis,verdict:"pass",findings:[]}))};
 ${change}
 console.log(JSON.stringify(report))'`);
   }
@@ -128,7 +134,7 @@ test("security scope dispatches two distinct $code-review processes pinned to th
 test("a blocking finding requires a follow-up commit and fresh checks and reports", () => {
   const p = candidate();
   p.reviewer(
-    'report.reports[1]={axis:"specification",verdict:"reject",findings:["missing-test"]}',
+    'report.reports[1]={axis:"specification",verdict:"reject",findings:[{code:"missing-test",criterion:1}]}',
   );
   const blocked = p.review();
   expect(blocked.code).toBe(1);
@@ -146,6 +152,12 @@ echo 'test -f value.ts || exit 1' >> verify.sh`);
   const corrected = p.commit();
   expect(p.git(p.tree, "rev-parse", "HEAD^")).toBe(p.head);
   expect(p.run("status").out).not.toContain('"review":');
+  p.reviewer("report.resolved=[]");
+  const unresolved = p.review();
+  expect(unresolved.code).toBe(1);
+  expect(JSON.parse(unresolved.out)).toMatchObject({
+    review: { result: "incomplete" },
+  });
   p.reviewer();
   const renewed = p.review();
   expect(renewed.code).toBe(1);
@@ -156,7 +168,7 @@ echo 'test -f value.ts || exit 1' >> verify.sh`);
       checks: [{ result: "passed" }, { result: "unavailable" }],
     },
   });
-  expect(p.requests()).toHaveLength(3);
+  expect(p.requests()).toHaveLength(5);
   expect(p.review("--approve-controls", p.sha, p.head).code).toBe(1);
   expect(p.review("--approve-controls", p.sha, corrected).code).toBe(0);
 }, 30000);
@@ -280,4 +292,83 @@ test("an incident signalled during independent review suspends further work", ()
     state: "suspended",
     incident: "secret-exposure",
   });
+}, 20000);
+
+test("Git index hints cannot hide a local replacement for a failing script", () => {
+  const p = candidate({}, "exit 1");
+  p.git(p.tree, "update-index", "--assume-unchanged", "verify.sh");
+  writeFileSync(join(p.tree, "verify.sh"), passing);
+  expect(p.git(p.tree, "status", "--porcelain")).toBe("");
+  expect(p.review().code).toBe(1);
+  expect(p.requests()).toHaveLength(0);
+}, 20000);
+
+for (const [file, change] of [
+  [".prettierignore", "src/**"],
+  ["bunfig.toml", '[test]\\nroot = "./smoke"'],
+] as const) {
+  test(
+    file + " selection changes need protected review",
+    () => {
+      const p = candidate(
+        {},
+        passing,
+        `echo good > value.ts\nprintf '%b' '${change}' > ${file}`,
+      );
+      const result = p.review();
+      expect(result.code).toBe(1);
+      expect(JSON.parse(result.out)).toMatchObject({
+        review: { result: "protected" },
+      });
+      expect(p.requests()).toHaveLength(2);
+    },
+    20000,
+  );
+}
+
+test("a transport failure after review discards approvals and permits a fresh review", () => {
+  const p = candidate();
+  p.signal("offline-after-review");
+  expect(p.review().code).toBe(1);
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    reason: "connectivity",
+  });
+  expect(p.run("status").out).not.toContain('"review":');
+  expect(p.review().code).toBe(0);
+  expect(p.requests()).toHaveLength(2);
+}, 20000);
+
+test("a project-local TypeScript check runs read-only with no access to the runner or private state", () => {
+  const script = `${isolationProbe}
+if cat "${process.execPath}" >/dev/null 2>&1; then exit 1; fi
+export BUN_JSC_useJIT=0
+echo 'const rejected: number = false' > "$HOME/invalid.ts"
+./bun --no-install ./typescript/bin/tsc --strict --skipLibCheck --noEmit "$HOME/invalid.ts" 2>&1 | grep -q TS2322 || exit 1
+./bun --no-install ./typescript/bin/tsc --strict --skipLibCheck --noEmit value.ts || exit 1
+${passing.slice(passing.indexOf("printf"))}`;
+  const p = candidate(
+    {},
+    script,
+    "echo 'const value: number = 1' > value.ts",
+    false,
+    true,
+  );
+  const result = p.review();
+  expect(result.code).toBe(0);
+  expect(readFileSync(join(p.tree, "value.ts"), "utf8")).toBe(
+    "const value: number = 1\n",
+  );
+}, 45000);
+
+test("an outage cannot erase a rejection received before the final scope check", () => {
+  const p = candidate();
+  p.signal("offline-after-review");
+  p.reviewer(
+    'report.reports[1]={axis:"specification",verdict:"reject",findings:[{code:"missing-test",criterion:1}]}',
+  );
+  expect(p.review().code).toBe(1);
+  p.reviewer();
+  expect(p.review().code).toBe(1);
+  expect(p.requests()).toHaveLength(1);
+  expect(p.run("status").out).toContain("missing-test");
 }, 20000);
