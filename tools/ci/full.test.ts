@@ -19,6 +19,7 @@ import { probe } from "./coverage-probe";
 import { measurement } from "./metrics";
 import { parseJUnit } from "./junit";
 import { manifest, evidence, fullPlan } from "./manifest";
+import { checkedShardCoverage, rootShards } from "./shards-fixture";
 
 test("LCOV control exercises only the true branch", () => {
   expect(probe(true)).toBe(1);
@@ -638,10 +639,13 @@ test("partitioned root tests combine complementary hits once and require safety 
     file("decision.ts"),
     "export function value(flag:boolean) {\n if (flag) return 1;\n return 0;\n}\n",
   );
-  for (const [path, flag] of [
-    ["tools/ci/fast.test.ts", true],
-    ["tools/ci/hooks.test.ts", false],
-  ] as const) {
+  for (const [index, { files }] of rootShards.entries()) {
+    const path = files.find(
+      (name) =>
+        name.startsWith("tools/ci/") && name !== "tools/ci/gate.test.ts",
+    );
+    if (!path) throw Error("missing decision test file");
+    const flag = index === 0;
     writeFileSync(
       file(path),
       `import {test, expect} from "bun:test"; import {value} from "../../decision"; test("decision",()=>expect(value(${flag})).toBe(${Number(flag)}));`,
@@ -649,18 +653,11 @@ test("partitioned root tests combine complementary hits once and require safety 
   }
   const { result, raw } = execute();
   expect(result.exitCode).toBe(0);
-  const rows = [1, 2].map((n): unknown =>
-    JSON.parse(raw("tests-" + n + ".json")),
-  );
-  expect(rows[0]).not.toHaveProperty("safety");
-  expect(rows[1]).toHaveProperty("safety", ["ci-forced-false-negative"]);
-  const merged = rows.filter(
-    (row) => row && typeof row === "object" && "coverage" in row,
-  );
-  expect(merged).toHaveLength(1);
   // The fixture also changes commands.ts, loaded only by the controller.
-  expect(merged[0]).toMatchObject({
-    coverage: { changedLines: { hit: 3, total: 3, unmeasuredFiles: 1 } },
+  expect(checkedShardCoverage(raw)?.changedLines).toEqual({
+    hit: 3,
+    total: 3,
+    unmeasuredFiles: 1,
   });
   writeFileSync(
     file("tools/ci/gate.test.ts"),

@@ -471,7 +471,7 @@ test("ci:gate accepts complete affected shards and rejects overlapping coverage"
 
 test("a complete sharded suite requires exactly one coverage result and safety on its owner", () => {
   const plan = manifest.parse(originalPlan);
-  splitTests(plan);
+  const { shards } = splitTests(plan);
   const missing = fixture(plan);
   missing.patch("tests-1.json", { coverage: undefined });
   expect(missing.run().exit).toBe(4);
@@ -485,7 +485,11 @@ test("a complete sharded suite requires exactly one coverage result and safety o
   });
   expect(duplicate.run().exit).toBe(4);
   const unsafe = fixture(plan);
-  unsafe.patch("tests-2.json", { safety: undefined });
+  const owner = shards.find(({ files }) =>
+    files.includes("tools/ci/gate.test.ts"),
+  );
+  if (!owner) throw Error();
+  unsafe.patch(owner.artifact, { safety: undefined });
   expect(unsafe.run().exit).toBe(4);
 });
 

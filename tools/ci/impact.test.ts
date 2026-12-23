@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { affectedManifest } from "./impact";
 import { measurement } from "./metrics";
 import { evidence, evidenceFor, obligations as requiredJobs } from "./manifest";
+import { checkedShardCoverage } from "./shards-fixture";
 
 const fixtures: string[] = [];
 afterEach(() => {
@@ -763,19 +764,13 @@ test("affected coverage and gate replay use only the selected stack layer", () =
     candidate: { coverageBase: parent },
     impact: { mergeBase: parent },
   });
-  const shards = [1, 2].map((index): unknown =>
-    JSON.parse(readFileSync(join(dir, "tests-" + index + ".json"), "utf8")),
+  const coverage = checkedShardCoverage((artifact) =>
+    readFileSync(join(dir, artifact), "utf8"),
   );
-  expect(shards[0]).not.toHaveProperty("safety");
-  expect(shards[1]).toMatchObject({
-    outcome: "passed",
-    safety: ["ci-forced-false-negative"],
-  });
-  const merged = shards.find(
-    (row) => row && typeof row === "object" && "coverage" in row,
-  );
-  expect(merged).toMatchObject({
-    coverage: { changedLines: { hit: 1, total: 1, unmeasuredFiles: 0 } },
+  expect(coverage?.changedLines).toEqual({
+    hit: 1,
+    total: 1,
+    unmeasuredFiles: 0,
   });
   expect(
     run(process.execPath, "--no-install", "run", "ci:gate", dir, receipt)
