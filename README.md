@@ -107,8 +107,7 @@ git config --local core.hooksPath .githooks
   [Offline validation](#offline-validation-on-macos-arm64) runs
   `check:fast` under network isolation. The hook then inspects the
   [dependency and action inventory](tools/ci/supply-chain.ts) of that
-  exact commit, runs hook integration and checks the loop's types,
-  formatting, standalone architecture and tests (`bun test --parallel=4`).
+  exact commit and runs [`check:full`](#full-local-validation).
   The inventory checks action pins locally. External advisory evidence
   remains unavailable.
 - Failures and missing tools block the operation. Hooks report the
@@ -123,10 +122,13 @@ git config --local core.hooksPath .githooks
 Bootstrap the root first. The [loop](tools/loop/README.md#provision-and-test)
 also needs its own pinned Bun and dependencies, Git, npm and the macOS
 sandbox. Install from the loop lockfile in a clean checkout. Add `--offline`
-to `npm ci` when its separate npm cache is warm.
+to `npm ci` when its separate npm cache is warm. Provision the
+[verified Gitleaks binary](#optional-git-hooks) even if hooks are disabled.
+For offline setup pass the cached release archive to the installer.
 
 ```sh
 (cd tools/loop && npm ci --ignore-scripts --no-audit --no-fund)
+/bin/sh ./tools/ci/setup-gitleaks.sh
 ./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install run check:full
 ```
 
@@ -136,10 +138,12 @@ environment variables and Bun's `--no-env-file` option. The command does not
 block network access. The [offline verifier](#offline-validation-on-macos-arm64)
 tests the root checks with a network denial policy. Run full validation where
 macOS allows loop tests to start their own sandbox.
-The root checks run sequentially, then the loop checks formatting, types
-and tests with four test workers. Each root job has two minutes and each
-loop job ten minutes. To diagnose a failure, rerun `check:fast` or the
-corresponding loop command from the linked instructions.
+The root checks run sequentially. A separate required `hooks-tests` job
+runs the integration tests with the real scanner. It fails if the scanner
+is missing or modified. No check installs tools. The loop then checks
+formatting, types and tests with four test workers. Each root job has two minutes and each
+loop job ten minutes. To diagnose a failure, rerun `check:fast`,
+[hook integration](#optional-git-hooks) or the corresponding loop command.
 
 Before starting any job, the command prints a private temporary directory
 containing `manifest.json`. This versioned plan identifies the Git HEAD,

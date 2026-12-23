@@ -23,7 +23,7 @@ type Repository = {
 };
 
 export function repository(
-  options: { offline?: string; workflow?: string } = {},
+  options: { offline?: string; workflow?: string; full?: string } = {},
 ): Repository {
   const cwd = mkdtempSync(join(tmpdir(), "melian-hooks-"));
   function git(...args: string[]) {
@@ -78,6 +78,13 @@ export function repository(
     if (options.offline) {
       write("tools/ci/verify-offline.sh", options.offline);
       must("add", "tools/ci/verify-offline.sh");
+    }
+    if (options.full) {
+      write(
+        "package.json",
+        JSON.stringify({ scripts: { "check:full": options.full } }),
+      );
+      must("add", "package.json");
     }
     if (options.workflow) {
       mkdirSync(join(cwd, ".github/workflows"), { recursive: true });

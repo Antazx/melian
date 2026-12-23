@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
-import { fullCommands, commandDirectory } from "./commands";
+import { fullCommands } from "./commands";
 
 export const products = ["local-filter", "static-demo"] as const;
 const requiredFiles = {
@@ -10,9 +10,11 @@ const requiredFiles = {
     "tools/bootstrap.test.ts",
     "tools/ci/fast.test.ts",
     "tools/ci/full.test.ts",
+    "tools/ci/hooks.test.ts",
     "tools/ci/offline.test.ts",
     "tools/ci/supply-chain.test.ts",
   ],
+  hooks: ["tools/ci/hooks.integration.ts"],
   loop: [
     "tools/loop/authority.test.ts",
     "tools/loop/boundaries.test.ts",
@@ -27,6 +29,12 @@ const requiredFiles = {
     "tools/loop/review.test.ts",
   ],
 };
+const testSuite = {
+  tests: "root",
+  "hooks-tests": "hooks",
+  "loop-tests": "loop",
+} as const;
+const testFile = z.enum(Object.values(requiredFiles).flat());
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const candidate = z.strictObject({
   head: z.string().regex(/^[a-f0-9]{40}$/),
@@ -34,24 +42,24 @@ const candidate = z.strictObject({
 });
 const identity = {
   job: z.enum([...fullCommands.map(([job]) => job), ...products]),
-  suite: z.enum(["root", "loop"]).nullable(),
+  suite: z.enum(Object.values(testSuite)).nullable(),
   shard: z.int().positive().nullable(),
 };
 const obligation = z.strictObject({
   ...identity,
-  files: z.array(z.enum([...requiredFiles.root, ...requiredFiles.loop])),
+  files: z.array(testFile),
   artifact: z.string().regex(/^[a-z-]+\.json$/),
   required: z.boolean(),
   reason: z.enum(["full", "never-introduced"]),
 });
 const obligations: z.infer<typeof obligation>[] = [];
 for (const [job, command] of fullCommands) {
-  const suite = commandDirectory(job) === "tools/loop" ? "loop" : "root";
+  const suite = command === "test" ? testSuite[job] : null;
   obligations.push({
     job,
-    suite: command === "test" ? suite : null,
-    shard: command === "test" ? 1 : null,
-    files: command === "test" ? requiredFiles[suite] : [],
+    suite,
+    shard: suite ? 1 : null,
+    files: suite ? requiredFiles[suite] : [],
     artifact: job + ".json",
     required: true,
     reason: "full",
@@ -86,7 +94,7 @@ export const counts = totals.extend({
   additional: totals,
   byFile: z.array(
     totals.extend({
-      file: z.enum([...requiredFiles.root, ...requiredFiles.loop]),
+      file: testFile,
     }),
   ),
 });

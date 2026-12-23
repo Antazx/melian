@@ -66,7 +66,11 @@ test("pushes fail closed for absent or failing commands, suppressing raw errors"
       },
       "supply-chain inventory",
     ],
-    [{ offline: "exit 0" }, "hook integration"],
+    [{ offline: "exit 0" }, "check:full"],
+    [
+      { offline: "exit 0", full: "echo private-sentinel >&2 && exit 1" },
+      "check:full",
+    ],
   ] as const) {
     const { git, must, clean } = repository(options);
     try {
