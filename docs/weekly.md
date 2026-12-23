@@ -1,0 +1,78 @@
+# Weekly validation audit
+
+From a clean, trusted macOS ARM64 checkout, follow the
+[full setup](../README.md#full-local-validation) including Gitleaks and the
+loop dependencies. After provisioning, the comparison runs offline. Keep the
+output outside the repository. Use a fetched branch or a full commit ID.
+
+```sh
+bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
+"$bun" --no-install --no-env-file run ci:weekly --base "$(git rev-parse HEAD^1)"
+"$bun" --no-install --no-env-file test tools/ci/weekly.test.ts
+```
+
+The [schedule](../.github/workflows/weekly.yml) uses the same first-parent
+comparison on Mondays at 04:17 UTC. It starts only when present on the
+default branch `main`. It audits that revision, so it cannot reproduce every
+historical PR. Use another base locally to investigate a specific stack.
+
+## Reading the result
+
+Both passes use the same head, tree digest, merge base, pinned runtime and
+one worker, with separate run IDs and no task cache. The audit checks each
+manifest and reruns the [gate](ci-gate.md) against its original receipt.
+A dirty checkout, moving base, invalid evidence or mismatched platform
+prevents a valid comparison. Exit 2 indicates unavailable audit evidence.
+Exit 1 includes failures, instability and unresolved holds. Exit 0 requires
+both passes and applicable security checks to succeed.
+
+- `missed` lists omitted jobs that failed or were flaky in the full pass.
+  A failure shared by both runs cannot hide another missed job.
+- `unstable` records disagreements on shared job outcomes, reasons or test
+  counts. A failure followed by a pass is flagged as `flaky` and still blocks.
+  This comparison covers overlapping jobs. A single execution of an
+  omitted suite cannot establish repeatability.
+- The two metric samples include platform, duration, queueing, CPU, peak
+  memory where available and test counts. `durationDeltaMs` subtracts the
+  selected duration from the full duration. It is a single observation.
+  Compare like cohorts using [CI reports](ci-reports.md). Linux and other
+  product platforms remain unverified. When registered, `ci:doctor` reads
+  this pair with a separate UUID for the selector comparison.
+- The local security pass checks the committed dependency and action
+  inventory and scans reachable Git history with redacted Gitleaks output.
+  External advisory evidence remains unavailable under the
+  [supply-chain policy](supply-chain.md). The full pass includes the hook
+  integration tests. Absent products keep their declared exclusions.
+
+## Retention and resolution
+
+A local miss writes the first aggregate report to
+`$(git rev-parse --git-common-dir)/melian-audit-<scope>`, shared across
+linked worktrees. The [selector](impact.md) and its gate require the full
+plan for that class of changes (`documentation`, `functional` or `loop`).
+Later successes preserve the hold. Local metrics follow normal history
+retention. Fresh clones have independent local history. To resolve a local
+hold, reproduce the miss in an isolated clean checkout, fix the selection,
+add a regression and compare again. After review, archive the corresponding
+marker outside the Git directory and rerun the comparison.
+
+The hosted workflow retains aggregate JSON for 30 days, subject to repository
+limits. It carries unresolved scopes forward in the immutable artifact name
+bound to the scheduled run ID and attempt. Its fresh checkout probes normal
+selection even during a hold. A later successful comparison alone cannot
+clear the previous hold. Each PR reads only scheduled run and artifact
+metadata using the built-in token with read-only Actions permission.
+Candidate commands run without that token. PR artifacts never supply audit
+state. No job writes branches, settings or issues.
+
+Only the first scheduled run can start without history. Missing, invalid,
+expired, rerun or older-than-nine-day evidence forces full selection across
+all scopes. So does a failed schedule without a reliable affected scope.
+PRs use full selection until the first usable scheduled result. When a
+discrepancy appears, preserve the summary, affected scopes, run ID and
+candidate in the reviewed fix before the artifact expires. After resolving
+**all** outstanding holds, set `resolvedThrough` in
+[weekly-history.ts](../tools/ci/weekly-history.ts) to the immediately
+preceding schedule number in the reviewed fix on main. Only its successor
+can start a fresh chain. PRs remain conservative until that audit succeeds.
+If it fails, inspect the new evidence before another resolution.

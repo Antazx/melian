@@ -1,0 +1,70 @@
+name: Weekly validation audit
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions: {}
+concurrency:
+  group: weekly-validation
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read weekly audit metadata without executing checkout code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir audit-history
+          cd audit-history
+          api="repos/$GITHUB_REPOSITORY/actions"
+          if gh api "$api/workflows/weekly.yml/runs?event=schedule&branch=main&per_page=2" --jq '.workflow_runs[1]' > run.json 2>/dev/null; then
+            id=$(jq -er '.id | select(type == "number")' run.json) || exit 0
+            gh api "$api/runs/$id/artifacts" > artifacts.json 2>/dev/null || echo '{}' > artifacts.json
+          fi
+      - name: Provision verified dependencies
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/ci-home"
+          env -i HOME="$RUNNER_TEMP/ci-home" PATH="$PATH" /bin/bash -eu <<'CHECK'
+          /bin/sh ./bootstrap.sh
+          /bin/sh tools/ci/setup-gitleaks.sh
+          (cd tools/loop && npm ci --ignore-scripts --no-audit --no-fund)
+          CHECK
+      - name: Compare selected and exhaustive validation on the same revision
+        id: audit
+        run: |
+          bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
+          prior=$(env -i HOME="$RUNNER_TEMP/ci-home" PATH=/usr/bin:/bin "$bun" --no-install --no-env-file tools/ci/weekly-history.ts "$RUNNER_TEMP/audit-history" "$GITHUB_RUN_NUMBER")
+          report="$RUNNER_TEMP/weekly.json"
+          status=0
+          env -i HOME="$RUNNER_TEMP/ci-home" PATH=/usr/bin:/bin TMPDIR="$RUNNER_TEMP" \
+            GITHUB_ACTIONS=true MELIAN_EXECUTION=native MELIAN_PREVIOUS_HOLDS="$prior" \
+            "$bun" --no-install --no-env-file run ci:weekly --base "$(git rev-parse HEAD^1)" > "$report" || status=$?
+          test "$status" -le 1
+          hold=$(jq -er '.hold' "$report")
+          [[ "$hold" =~ ^(none|all|documentation|functional|loop|documentation-functional|documentation-loop|functional-loop)$ ]] || exit 2
+          echo "hold=$hold" >> "$GITHUB_OUTPUT"
+          jq -c '{base, candidate, scope, selectorMiss, missed, unstable, flaky, durationDeltaMs, hold, affected, full, security, doctor}' "$report" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Preserve the aggregate comparison and unresolved scopes
+        if: always() && steps.audit.outputs.hold != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: weekly-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.audit.outputs.hold }}
+          path: ${{ runner.temp }}/weekly.json
+          if-no-files-found: error
+          retention-days: 30

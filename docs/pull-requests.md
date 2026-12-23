@@ -74,7 +74,9 @@ validation errors can leave no report. They block the PR. Only a completed
 adapter write enables the summary. Upload requires the summary step to
 verify both regular files. Failed jobs can still produce diagnostic evidence.
 
-Each runner has read-only contents access. Checkout discards credentials
+Each runner has read-only contents access. The validation job also reads
+Actions metadata to apply [weekly audit holds](weekly.md). Only a separate
+metadata step receives the built-in read-only token. Checkout discards credentials
 and the shell starts the project commands with an explicit environment.
 No repository secrets, environment credentials, self-hosted runners,
 deployment privileges or privileged PR triggers are needed. Treat code

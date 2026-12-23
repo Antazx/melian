@@ -48,6 +48,10 @@ const workflow = z.strictObject({
     integrity: z.strictObject(provider),
     validate: z.strictObject({
       ...provider,
+      permissions: z.strictObject({
+        contents: z.literal("read"),
+        actions: z.literal("read"),
+      }),
       outputs: z.strictObject({
         checked: z.string(),
         artifact: z.string(),
@@ -97,19 +101,12 @@ test("a single unprivileged pull request trigger runs independent jobs and a fix
   expect(jobs.validate.steps.find((step) => step.id === "upload")?.if).toBe(
     "always() && steps.summary.outcome == 'success'",
   );
-  for (const name of ["integrity", "validate", "ci-gate"]) {
-    expect(
-      workflow.safeParse(
-        Bun.YAML.parse(
-          name === "ci-gate"
-            ? raw.replace("permissions: {}", "permissions: write-all")
-            : raw.replace(
-                "  " + name + ":\n",
-                "  " + name + ":\n    permissions: write-all\n",
-              ),
-        ),
-      ).success,
-    ).toBe(false);
+  for (const modified of [
+    raw.replace("permissions: {}", "permissions: write-all"),
+    raw.replace("actions: read", "actions: write"),
+    raw.replace("  integrity:\n", "  integrity:\n    permissions: write-all\n"),
+  ]) {
+    expect(workflow.safeParse(Bun.YAML.parse(modified)).success).toBe(false);
   }
   expect(
     jobs.validate.steps.some(

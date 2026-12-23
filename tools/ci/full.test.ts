@@ -30,6 +30,7 @@ const rootTests = [
   "tools/ci/offline.test.ts",
   "tools/ci/report.test.ts",
   "tools/ci/supply-chain.test.ts",
+  "tools/ci/weekly.test.ts",
 ];
 const hookTests = ["tools/ci/hooks.integration.ts"];
 

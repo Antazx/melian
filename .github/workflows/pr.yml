@@ -49,6 +49,9 @@ jobs:
           CHECK
 
   validate:
+    permissions:
+      contents: read
+      actions: read
     runs-on: macos-15
     timeout-minutes: 35
     outputs:
@@ -66,6 +69,18 @@ jobs:
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
           git merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null
           mkdir "$RUNNER_TEMP/ci-home"
+      - name: Read weekly audit metadata without executing checkout code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir audit-history
+          cd audit-history
+          api="repos/$GITHUB_REPOSITORY/actions"
+          if gh api "$api/workflows/weekly.yml/runs?event=schedule&branch=main&per_page=2" --jq '.workflow_runs[0]' > run.json 2>/dev/null; then
+            id=$(jq -er '.id | select(type == "number")' run.json) || exit 0
+            gh api "$api/runs/$id/artifacts" > artifacts.json 2>/dev/null || echo '{}' > artifacts.json
+          fi
       - name: Reuse the PR's verified npm downloads
         if: github.event.pull_request.head.repo.full_name == github.repository
         id: npm-cache
@@ -83,6 +98,11 @@ jobs:
           (cd tools/loop && npm ci --cache "$TMPDIR/npm" --ignore-scripts --no-audit --no-fund)
           CHECK
           bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
+          hold=$(env -i HOME="$RUNNER_TEMP/ci-home" PATH=/usr/bin:/bin "$bun" --no-install --no-env-file tools/ci/weekly-history.ts "$RUNNER_TEMP/audit-history" 0)
+          for scope in all documentation functional loop; do
+            case "-$hold-" in *-"$scope"-*) touch ".git/melian-audit-$scope" ;; esac
+          done
+          echo "Weekly selector hold · $hold" >> "$GITHUB_STEP_SUMMARY"
           status=0
           receipt=$(env -i HOME="$RUNNER_TEMP/ci-home" PATH=/usr/bin:/bin TMPDIR="$RUNNER_TEMP" \
             "$bun" --no-install --no-env-file tools/ci/hosted.ts check:affected "$HEAD_SHA" "$BASE_SHA" "$RUNNER_TEMP") || status=$?

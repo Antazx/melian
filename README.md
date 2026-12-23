@@ -127,6 +127,9 @@ git config --local core.hooksPath .githooks
 
 ## Full local validation
 
+Use the [weekly audit](docs/weekly.md) to compare affected and full checks
+on a single candidate and investigate selection discrepancies.
+
 Bootstrap the root first. The [loop](tools/loop/README.md#provision-and-test)
 also needs its own pinned Bun and dependencies, Git, npm and the macOS
 sandbox. Install from the loop lockfile in a clean checkout. Add `--offline`
