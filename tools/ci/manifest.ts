@@ -48,9 +48,14 @@ const identity = {
   suite: z.enum(Object.values(testSuite)).nullable(),
   shard: z.int().positive().nullable(),
 };
-const safety = z.literal("ci-forced-false-negative");
+export const safetyCases = [
+  { id: "ci-forced-false-negative", file: "tools/ci/gate.test.ts" },
+] as const;
+const safety = z.enum(safetyCases.map(({ id }) => id));
 function requiredSafety(files: string[]) {
-  return files.includes("tools/ci/gate.test.ts") ? [safety.value] : [];
+  return safetyCases
+    .filter(({ file }) => files.includes(file))
+    .map(({ id }) => id);
 }
 
 const obligation = z.strictObject({

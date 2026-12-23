@@ -1,6 +1,6 @@
 import { relative } from "node:path";
 import type { z } from "zod";
-import { counts } from "./manifest";
+import { counts, safetyCases } from "./manifest";
 
 // Ask the system XML parser for numeric results only. Never return names,
 // diagnostics, paths or failure details from the untrusted report.
@@ -35,7 +35,6 @@ export function parseJUnit(
   xml: string,
   files: string[],
   cwd: string,
-  safety: string[] = [],
 ): z.infer<typeof counts> {
   if (
     !xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n') ||
@@ -44,9 +43,10 @@ export function parseJUnit(
   )
     throw Error();
   let checks = valid;
-  for (const id of safety) {
+  for (const { id, file } of safetyCases) {
+    if (!files.includes(file)) continue;
     if (!/^[a-z-]+$/.test(id)) throw Error();
-    const matches = `//testcase[@file='tools/ci/gate.test.ts' and @name='${id}']`;
+    const matches = `//testcase[@file='${relative(cwd, file)}' and @name='${id}']`;
     checks += ` and (/testsuites/@failures>0 or
       (count(${matches})=1 and ${matches}[not(*) and @assertions>0]))`;
   }

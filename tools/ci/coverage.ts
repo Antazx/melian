@@ -14,11 +14,15 @@ function instrumentedLines(home: string) {
     const lines = record.trimEnd().split("\n");
     if (lines.shift() !== "TN:") throw Error();
     const file = lines.shift()?.match(/^SF:(.+)$/)?.[1];
+    const found = Number(lines.shift()?.match(/^FNF:(\d+)$/)?.[1]);
+    const called = Number(lines.shift()?.match(/^FNH:(\d+)$/)?.[1]);
     if (
       !file ||
       sources.has(file) ||
-      !/^FNF:\d+$/.test(lines.shift() ?? "") ||
-      !/^FNH:\d+$/.test(lines.shift() ?? "")
+      !Number.isSafeInteger(found) ||
+      !Number.isSafeInteger(called) ||
+      called > found ||
+      (file === probe && (found !== 1 || called !== 1))
     )
       throw Error();
     const hit = lines.pop();
@@ -28,8 +32,14 @@ function instrumentedLines(home: string) {
     for (const row of lines) {
       const match = /^DA:([1-9]\d*),(\d+)$/.exec(row);
       const n = Number(match?.[1]);
-      if (!match || !Number.isSafeInteger(n) || data.has(n)) throw Error();
-      const ran = Number(match[2]) > 0;
+      const hits = Number(match?.[2]);
+      if (
+        !Number.isSafeInteger(n) ||
+        !Number.isSafeInteger(hits) ||
+        data.has(n)
+      )
+        throw Error();
+      const ran = hits > 0;
       data.set(n, ran);
       if (ran) covered++;
     }
@@ -52,7 +62,7 @@ function source(path: string) {
   return (
     path !== probe &&
     /\.(?:[cm]?ts|tsx)$/.test(path) &&
-    !/^(?:tools\/loop|\.agents|dist|coverage)\//.test(path) &&
+    !/^(?:\.agents|dist|coverage)\//.test(path) &&
     !/\.(?:test|spec|integration|d)\.[^.]+$/.test(path)
   );
 }
@@ -77,6 +87,8 @@ export function measureCoverage(
   const diff = [
     "--literal-pathspecs",
     "diff",
+    "--no-color",
+    "--text",
     "--no-ext-diff",
     "--no-textconv",
     "--no-renames",
@@ -101,6 +113,10 @@ export function measureCoverage(
       )) {
         const start = Number(hunk[1]);
         ranges.push([start, start + Number(hunk[2] ?? 1)]);
+      }
+      if (!ranges.length) {
+        unmeasuredFiles++;
+        continue;
       }
     }
     for (const [line, ran] of data) {

@@ -376,14 +376,42 @@ test("ci-forced-false-negative", () => {
     guard,
     `
     function deny() { console.error("unauthorized effect"); process.exit(90); }
+    const marker = ${JSON.stringify(marker)};
+    function leaks(value) {
+      if (typeof value === "string") return value.includes(marker);
+      if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
+        return new TextDecoder().decode(value).includes(marker);
+      return value && typeof value === "object" &&
+        Object.entries(value).some(([key, item]) => leaks(key) || leaks(item));
+    }
     const spawn = Bun.spawnSync;
     Bun.spawnSync = (cmd, options) => {
+      if (leaks(cmd) || leaks(options)) deny();
       if (cmd[0] !== "/usr/bin/git" || !["rev-parse","ls-files","merge-base"].includes(cmd[1])) deny();
       return spawn(cmd, options);
     };
     Bun.spawn = Bun.write = globalThis.fetch = deny;
   `,
   );
+  for (const call of [
+    `Bun.spawnSync(["/usr/bin/git", "ls-files", "--", "${marker}"])`,
+    `Bun.spawnSync(["/usr/bin/git", "ls-files"], { env: { ITEM: "${marker}" } })`,
+    `Bun.spawnSync(["/usr/bin/git", "ls-files"], { stdin: Buffer.from("${marker}") })`,
+  ]) {
+    const attempt = Bun.spawnSync(
+      [
+        process.execPath,
+        "--no-install",
+        "--no-env-file",
+        "--preload",
+        guard,
+        "--eval",
+        call,
+      ],
+      options,
+    );
+    expect(attempt.exitCode).toBe(90);
+  }
   const result = Bun.spawnSync(
     [
       process.execPath,

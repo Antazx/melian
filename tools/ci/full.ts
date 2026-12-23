@@ -25,7 +25,7 @@ type Verdict<T extends Result = Result> = T extends Result
   : never;
 
 function execute(
-  { job, files, safety }: ReturnType<typeof fullPlan>["obligations"][number],
+  { job, files }: ReturnType<typeof fullPlan>["obligations"][number],
   base: string | null,
   file: string,
   report: string,
@@ -97,7 +97,6 @@ function execute(
           new TextDecoder("utf8", { fatal: true }).decode(readFileSync(report)),
           files,
           cwd,
-          safety,
         );
       } catch {
         return {

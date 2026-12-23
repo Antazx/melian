@@ -355,9 +355,7 @@ test("JUnit must be complete and agree with the individual cases, suites and tot
       { file: "tools/ci/fast.test.ts", passed: 1, failed: 0, skipped: 0 },
     ],
   });
-  expect(() =>
-    parseJUnit(xml, files, ".", ["ci-forced-false-negative"]),
-  ).toThrow();
+  expect(() => parseJUnit(xml, ["tools/ci/gate.test.ts"], ".")).toThrow();
   for (const damaged of [
     xml.slice(0, xml.indexOf("</testsuites>")),
     xml.replace('tests="1"', 'tests="2"'),
@@ -470,9 +468,12 @@ test("check:full cannot substitute a passing test for the safety case", () => {
 
 test("check:full measures changed Bun lines and does not invent branch or product coverage", () => {
   const { file, check, run } = project();
-  expect(
-    run("git", "update-ref", "refs/remotes/origin/develop", "HEAD").exitCode,
-  ).toBe(0);
+  function setBase() {
+    expect(
+      run("git", "update-ref", "refs/remotes/origin/develop", "HEAD").exitCode,
+    ).toBe(0);
+  }
+  setBase();
   writeFileSync(
     file("decision.ts"),
     "export function value(flag:boolean) {\n  if(flag) return 1;\n  return 0;\n}\n",
@@ -504,18 +505,19 @@ test("check:full measures changed Bun lines and does not invent branch or produc
       "base",
     ).exitCode,
   ).toBe(0);
-  expect(
-    run("git", "update-ref", "refs/remotes/origin/develop", "HEAD").exitCode,
-  ).toBe(0);
+  setBase();
+  expect(run("git", "config", "color.ui", "always").exitCode).toBe(0);
+  writeFileSync(file(".gitattributes"), "decision.ts -diff\n");
   writeFileSync(
     file("decision.ts"),
     "export function value(flag:boolean) {\n  if(flag) return 1 + 0;\n  return 0;\n}\n",
   );
   writeFileSync(file("unloaded.ts"), "export const unloaded = true;");
+  writeFileSync(file("tools/loop/worker.ts"), "export const worker = true;");
   const good = check();
   expect(good.report("tests")).toMatchObject({
     outcome: "passed",
-    coverage: { changedLines: { hit: 1, total: 1, unmeasuredFiles: 1 } },
+    coverage: { changedLines: { hit: 1, total: 1, unmeasuredFiles: 2 } },
   });
 });
 
@@ -567,4 +569,29 @@ test("check:full blocks a missing or miscalibrated coverage probe", () => {
     outcome: "infrastructure_failure",
     reason: "invalid-report",
   });
+});
+
+test("LCOV refuses impossible function totals and corrupt hit counters", () => {
+  const { file, run } = project();
+  const valid =
+    "TN:\nSF:tools/ci/coverage-probe.ts\nFNF:1\nFNH:1\nDA:1,15\nDA:2,20\nDA:3,0\nLF:3\nLH:2\nend_of_record\n";
+  const measure = (lcov: string) => {
+    writeFileSync(file("lcov.info"), lcov);
+    return run(
+      process.execPath,
+      "--no-install",
+      "--eval",
+      'import {measureCoverage} from "./tools/ci/coverage"; measureCoverage(".",null);',
+    ).exitCode;
+  };
+  expect(measure(valid)).toBe(0);
+  for (const damaged of [
+    valid +
+      valid.replace("coverage-probe.ts", "other.ts").replace("FNH:1", "FNH:2"),
+    valid.replace("FNH:1", "FNH:0"),
+    valid.replace("FNF:1", "FNF:9007199254740992"),
+    valid.replace("DA:1,15", "DA:1,9007199254740992"),
+    valid.replace("LH:2", "LH:3"),
+  ])
+    expect(measure(damaged)).not.toBe(0);
 });

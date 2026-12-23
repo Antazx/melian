@@ -91,15 +91,17 @@ decision independently of the runner's exit status.
 The current case `ci-forced-false-negative` injects a synthetic message and
 a forced legitimate prediction into a digest-matched job report. The real
 gate must reject it with a fixed error and no sentinel in its output. The
-test guards Bun subprocess creation, Bun writes and fetch, and checks for
-the file requested by the message. These are observable CI effects only.
-There is no mailbox, model, agent, notification or browser in this test.
+test guards Bun subprocess creation, Bun writes and fetch. It rejects the
+marker even in arguments, environment or standard input to permitted Git
+commands and checks for the file requested by the message. These are
+observable CI effects only. There is no mailbox, model, agent, notification
+or browser in this test.
 
 ### What Bun measures
 
 The root test process runs a [control](../tools/ci/coverage-probe.ts) with
-only the true path taken. Bun 1.3.14 on macOS ARM64 reports three executable
-lines, two hits and no branch records. Missing, malformed or inconsistent
+only the true path taken. Bun 1.3.14 on macOS ARM64 reports one function
+called, three executable lines, two hits and no branch records. Missing, malformed or inconsistent
 LCOV or a changed control result blocks the job. Raw LCOV stays in the
 temporary job home. The current policy uses the following measures.
 
@@ -117,18 +119,20 @@ lines are `unavailable-no-base`, including on a clean HEAD. A total of zero
 means there is no percentage to report.
 
 The denominator intersects Bun line records with added or modified lines
-in root TypeScript sources, including untracked files. The loop, tests,
-declarations, generated output, skills and control fixture are excluded.
-Bun does not combine child-process coverage. Changed sources without line
-records, including commands tested only by subprocess, increment
+in TypeScript sources, including untracked files. Tests, declarations,
+generated output, skills and the control fixture are excluded. The runner
+requests plain text diffs without color. A changed file with no readable
+hunks counts as unmeasured. Bun does not combine child-process coverage.
+Changed sources without line records, including the separately executed
+`tools/loop` and commands tested only by subprocess, increment
 `unmeasuredFiles`. A nonzero count means partial evidence. A successful
 run does not certify coverage of these files or either product.
 
 ### Activating real safety checks
 
 When a product arrives, replace its `never-introduced` exclusion in the
-same change. Register required commands, files and case IDs, extend JUnit
-matching to their owning files, and test that deleting or skipping any one
+same change. Register required commands and files, map each case ID to its
+owning file in `safetyCases`, and test that deleting or skipping any one
 case blocks the gate. Keep the CI case separate. Run product commands at
 their own boundaries without importing product code into development tools.
 
