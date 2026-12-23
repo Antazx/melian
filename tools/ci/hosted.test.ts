@@ -56,6 +56,10 @@ const workflow = z.strictObject({
     integrity: z.strictObject(provider),
     validate: z.strictObject({
       ...provider,
+      permissions: z.strictObject({
+        contents: z.literal("read"),
+        actions: z.literal("read"),
+      }),
       outputs: z.strictObject({
         checked: z.string(),
         artifact: z.string(),
@@ -105,19 +109,12 @@ test("unprivileged PR and queue validation runs independent jobs and a fixed gat
   expect(jobs.validate.steps.find((step) => step.id === "upload")?.if).toBe(
     "always() && steps.summary.outcome == 'success'",
   );
-  for (const name of ["integrity", "validate", "ci-gate"]) {
-    expect(
-      workflow.safeParse(
-        Bun.YAML.parse(
-          name === "ci-gate"
-            ? raw.replace("permissions: {}", "permissions: write-all")
-            : raw.replace(
-                "  " + name + ":\n",
-                "  " + name + ":\n    permissions: write-all\n",
-              ),
-        ),
-      ).success,
-    ).toBe(false);
+  for (const modified of [
+    raw.replace("permissions: {}", "permissions: write-all"),
+    raw.replace("actions: read", "actions: write"),
+    raw.replace("  integrity:\n", "  integrity:\n    permissions: write-all\n"),
+  ]) {
+    expect(workflow.safeParse(Bun.YAML.parse(modified)).success).toBe(false);
   }
   expect(
     jobs.validate.steps.some(
@@ -469,3 +466,54 @@ test("the workflow distinguishes a stack, strict fallback and a group queued beh
     rmSync(root, { recursive: true, force: true });
   }
 }, 15000);
+
+test("the approved PR scanner checks the event range and rejects even a zero exit with diagnostics", () => {
+  const script = z
+    .string()
+    .parse(
+      pipeline().jobs.integrity.steps.find((step) =>
+        step.run?.includes("git archive"),
+      )?.run,
+    );
+  expect(script).toContain(
+    "git archive e67c8723afcde4cc8118f07ee9379ac22658f562",
+  );
+  const recipe = readFileSync("docs/pull-requests.md", "utf8");
+  expect(recipe).toContain(
+    script.slice(script.indexOf('mkdir "$RUNNER_TEMP/approved"')).trimEnd(),
+  );
+  const scan = script.slice(
+    script.indexOf("errors=$("),
+    script.indexOf("\nCHECK"),
+  );
+  expect(scan).toContain("--log-level=error");
+  const root = mkdtempSync(join(tmpdir(), "melian-pr-integrity-"));
+  try {
+    mkdirSync(join(root, ".melian-tools"));
+    writeFileSync(
+      join(root, ".melian-tools/gitleaks"),
+      `#!/bin/sh
+test "$1" = git && test "$2" = "--log-opts=$BASE_SHA..$HEAD_SHA" || exit 2
+if test "$MODE" = diagnostics; then echo PRIVATE-SENTINEL >&2; fi
+test "$MODE" != leak
+`,
+      { mode: 0o700 },
+    );
+    for (const mode of ["clean", "leak", "diagnostics"]) {
+      const result = Bun.spawnSync(["/bin/bash", "-euc", scan], {
+        env: {
+          APPROVED: root,
+          BASE_SHA: "a".repeat(40),
+          HEAD_SHA: "f".repeat(40),
+          MODE: mode,
+        },
+      });
+      expect(result.success).toBe(mode === "clean");
+      expect(result.stdout.toString() + result.stderr.toString()).not.toContain(
+        "PRIVATE-SENTINEL",
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

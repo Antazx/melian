@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { rejects } from "node:assert/strict";
 import {
   copyFileSync,
   cpSync,
@@ -6,13 +7,15 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { affectedManifest } from "./impact";
+import { affectedManifest, affectedPlan } from "./impact";
+import { runValidation } from "./validation";
 import { measurement } from "./metrics";
 import { evidence, evidenceFor, obligations as requiredJobs } from "./manifest";
 import { checkedShardCoverage } from "./shards-fixture";
@@ -726,6 +729,71 @@ test("affected checks and their gate replay reject the full runner's local cache
   expect(replay.exitCode).toBe(4);
 });
 
+test("holds cover every affected component even when another change takes precedence", () => {
+  const first = project();
+  const other = project();
+  const root = process.cwd();
+  try {
+    process.chdir(first.file("."));
+    first.put(".git/melian-audit-documentation", "");
+    first.put("tools/loop/mission.ts", "export const work = 1;\n");
+    expect(affectedPlan(first.base).impact.reason).toBe("loop");
+    first.put("README.md", "# Edited\n");
+    const plan = affectedPlan(first.base);
+    expect(plan.impact.reason).toBe("audit-hold");
+    expect(plan.obligations.find((row) => row.job === "lint")?.required).toBe(
+      true,
+    );
+    first.put("src/alpha/index.ts", "export const x = 1;\n");
+    expect(affectedPlan(first.base).impact.reason).toBe("audit-hold");
+    process.chdir(other.file("."));
+    other.put(".git/melian-audit-loop", "");
+    other.put("src/alpha/index.ts", "export const x = 1;\n");
+    expect(affectedPlan(other.base).impact.reason).toBe("functional");
+    other.put("tools/loop/mission.ts", "export const work = 1;\n");
+    expect(affectedPlan(other.base).impact.reason).toBe("audit-hold");
+  } finally {
+    process.chdir(root);
+  }
+}, 15000);
+
+test("shared validation reconciles affected reports and rejects a substituted evidence directory", async () => {
+  const { file, base, put } = project();
+  const root = process.cwd();
+  try {
+    process.chdir(file("."));
+    const validate = () =>
+      runValidation({
+        command: "check:affected",
+        base,
+        root: realpathSync(file("tmp")),
+        hosted: true,
+        verifyPlan(plan) {
+          expect(plan.candidate.coverageBase).toBe(base);
+        },
+      });
+    put("README.md", "# Edited\n");
+    const result = await validate();
+    expect(result.decision).toBe("passed");
+    expect(result.plan.candidate.coverageBase).toBe(base);
+    expect(result.jobs.find(({ item }) => item.job === "docs")).toMatchObject({
+      sample: { outcome: "passed" },
+      row: { outcome: "passed" },
+    });
+    put("README.md", "# Edited\n[broken](missing.md)\n");
+    expect((await validate()).decision).toBe("failed");
+    put(
+      "package.json",
+      JSON.stringify({
+        scripts: { "check:affected": "echo Evidence: . && true" },
+      }),
+    );
+    await rejects(validate());
+  } finally {
+    process.chdir(root);
+  }
+}, 15000);
+
 test("affected coverage and gate replay use only the selected stack layer", () => {
   const { file, put, git, commit, check, run } = project(
     "",
@@ -811,4 +879,51 @@ test("affected coverage and gate replay use only the selected stack layer", () =
   expect(report + summary).not.toContain("PRIVATE-SENTINEL");
   expect(report + summary).not.toContain("src/rules/value.ts");
   expect(report + summary).not.toContain("tools/ci/gate.test.ts");
-}, 15000);
+
+  put(
+    "tools/ci/commands.ts",
+    'export const execution = { tests: {shards: 2} }; export const fullCommands = [["tests", "test"], ["lint", "missing-tool.ts"]]; export function commandDirectory() {return ".";}',
+  );
+  const unavailable = file("tmp/unavailable");
+  mkdirSync(unavailable);
+  const failed = run(
+    process.execPath,
+    "--no-install",
+    "--no-env-file",
+    "tools/ci/hosted.ts",
+    "check:affected",
+    commit(),
+    parent,
+    unavailable,
+  );
+  expect(failed.exitCode).toBe(1);
+  const read = (name: string) => readFileSync(join(unavailable, name), "utf8");
+  const denied: unknown = JSON.parse(read("melian-evidence.json"));
+  expect(denied).toMatchObject({ accepted: false });
+  expect(denied).not.toHaveProperty("safety");
+  expect(denied).not.toHaveProperty("coverage");
+  expect(read("melian-summary.md")).not.toMatch(/Changed lines|Safety cases/);
+  const metrics = measurement.parse(JSON.parse(read("melian-metrics.json")));
+  expect(metrics.gate).toBe("infrastructure_failure");
+  expect(metrics.jobs.find(({ job }) => job === "lint")?.outcome).toBe(
+    "infrastructure_failure",
+  );
+  expect(
+    metrics.jobs
+      .filter(({ job }) => job === "tests")
+      .map(({ outcome }) => outcome),
+  ).toEqual(["passed", "passed"]);
+}, 25000);
+
+test("the PR integrity recipe selects its hosted regression while other guides stay focused", () => {
+  const { put, preview, commit } = project();
+  put("docs/other.md", "# Contributor guide\n");
+  expect(preview().impact.reason).toBe("documentation");
+  const base = commit();
+  put("docs/pull-requests.md", "# PR integrity recipe\n");
+  const plan = preview("--base", base);
+  expect(plan.impact.reason).toBe("global-input");
+  const suite = plan.obligations.find((item) => item.job === "tests");
+  expect(suite?.required).toBe(true);
+  expect(suite?.files).toContain("tools/ci/hosted.test.ts");
+});

@@ -22,6 +22,7 @@ const requiredFiles = {
     "tools/ci/release.test.ts",
     "tools/ci/report.test.ts",
     "tools/ci/supply-chain.test.ts",
+    "tools/ci/weekly.test.ts",
   ],
   hooks: ["tools/ci/hooks.integration.ts"],
   loop: [

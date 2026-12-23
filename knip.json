@@ -1,7 +1,7 @@
 {
   "entry": [
     "tools/bootstrap.ts",
-    "tools/ci/{benchmark,benchmark-worker,coverage-preload,docs,doctor,fast,full,gate,hooks.integration,hosted,impact,pre-commit,promotion,release,report,supply-chain}.ts",
+    "tools/ci/{benchmark,benchmark-worker,coverage-preload,docs,doctor,fast,full,gate,hooks.integration,hosted,impact,pre-commit,promotion,release,report,supply-chain,weekly}.ts",
     "**/*.{test,spec}.{ts,tsx}"
   ],
   "project": ["**/*.{ts,tsx,cts,mts}"],

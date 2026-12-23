@@ -90,7 +90,9 @@ export function directScope(files: string[]): {
   for (const path of files) {
     const name = owner(path);
     if (name) components.add(name);
-    if (globalInput.test(path)) components.add("global");
+    // The hosted regression reads the integrity recipe as an input.
+    if (globalInput.test(path) || path === "docs/pull-requests.md")
+      components.add("global");
     else if (!name) unknown = true;
   }
   return { components: [...components].sort(), unknown };
