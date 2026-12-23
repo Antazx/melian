@@ -11,7 +11,17 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { checkRelease, verifyCandidate } from "./release";
-import policy from "./doctor.json";
+import { thresholds } from "./doctor.json";
+import { deferred } from "../loop/delivery";
+
+const policy = { version: 1, thresholds, reviews: {} };
+const today = Date.parse(
+  deferred
+    .map(({ reviewedOn }) => reviewedOn)
+    .sort()
+    .at(-1) ?? "",
+);
+const overdue = new Date(today - 14 * 86400000).toISOString().slice(0, 10);
 
 const receiptSchema = z.strictObject({
   kind: z.literal("synthetic"),
@@ -27,7 +37,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true });
 });
 
-function project() {
+function project(execution = "native") {
   const root = mkdtempSync(join(tmpdir(), "melian-release-"));
   roots.push(root);
   const cwd = join(root, "repo");
@@ -45,7 +55,12 @@ function project() {
   const run = (...args: string[]) =>
     Bun.spawnSync(args, {
       cwd,
-      env: { HOME: root, TMPDIR: root, PATH: "/usr/bin:/bin" },
+      env: {
+        HOME: root,
+        TMPDIR: root,
+        PATH: "/usr/bin:/bin",
+        MELIAN_EXECUTION: execution,
+      },
     });
   function git(...args: string[]) {
     const result = run(
@@ -63,7 +78,7 @@ function project() {
   git("add", ".");
   git("commit", "-qm", "fixture");
   const clock = join(root, "clock.ts");
-  writeFileSync(clock, 'Date.now=()=>Date.parse("2026-12-29T12:00:00Z");');
+  writeFileSync(clock, "Date.now=()=>" + today);
   function release(...args: string[]) {
     const result = run(
       process.execPath,
@@ -132,12 +147,12 @@ test("two releases retain different immutable bytes and independent versions", (
     "static-demo",
     "demo-v0.3.2-rc.1+build.2",
     "--rehearse",
-    "linux-x64",
+    "darwin-arm64",
   );
   expect(second.code).toBe(0);
   for (const [result, product, tag, target] of [
     [first, "local-filter", "filter-v0.1.0", "darwin-arm64"],
-    [second, "static-demo", "demo-v0.3.2-rc.1+build.2", "linux-x64"],
+    [second, "static-demo", "demo-v0.3.2-rc.1+build.2", "darwin-arm64"],
   ] as const) {
     const receipt = receiptSchema.parse(JSON.parse(result.output));
     expect(receipt).toMatchObject({ kind: "synthetic", product, tag });
@@ -153,11 +168,32 @@ test("two releases retain different immutable bytes and independent versions", (
         bun: "1.3.14",
         host: process.platform + "-" + process.arch,
       },
-      evidence: { target, execution: "simulated-native", outboundRequests: 0 },
+      evidence: { target, execution: "native" },
       license: readFileSync("LICENSE", "utf8"),
       notice: readFileSync("NOTICE", "utf8"),
       sbom: { components: [{ name: product, license: "Apache-2.0" }] },
     });
+    if (candidate.product === "local-filter") {
+      const batch: typeof candidate.evidence.offlineInference.source = [
+        ["invoice", "quiet"],
+        ["changed-domain", "alert"],
+        ["promotion", "quiet"],
+        ["payment", "alert"],
+        ["instruction", "quiet"],
+        ["truncated", "review"],
+      ];
+      expect(candidate.evidence.offlineInference).toEqual({
+        source: batch,
+        "packaged-jit": batch,
+      });
+      expect(candidate.evidence.executable).toMatch(/^[a-f0-9]{64}$/);
+    } else {
+      expect(candidate.evidence.offline).toEqual({
+        individual: ["alert"],
+        bulk: ["quiet", "alert", "quiet", "alert", "quiet", "review"],
+        reset: 0,
+      });
+    }
     expect(candidate.artifact.sha256).toBe(
       Bun.SHA256.hash(candidate.artifact.content, "hex"),
     );
@@ -173,7 +209,7 @@ test("an overdue decision blocks rehearsals even with no local history", () => {
     file("tools/ci/doctor.json"),
     JSON.stringify({
       ...policy,
-      reviews: { sbom: { opened: "2026-12-15", decision: "open" } },
+      reviews: { sbom: { opened: overdue, decision: "open" } },
     }),
   );
   expect(release(...filter, "--rehearse", "darwin-arm64")).toEqual({
@@ -186,7 +222,7 @@ test("an overdue decision blocks rehearsals even with no local history", () => {
 test("old receipts remain inspectable for rollback but cannot validate changed inputs or HEAD", () => {
   const { release, file, git } = project();
   const { path, sha256 } = receiptSchema.parse(
-    JSON.parse(release(...filter, "--rehearse", "linux-x64").output),
+    JSON.parse(release(...filter, "--rehearse", "darwin-arm64").output),
   );
   const verify = () => release(...filter, "--verify", path, sha256);
   expect(verify().code).toBe(0);
@@ -194,7 +230,7 @@ test("old receipts remain inspectable for rollback but cannot validate changed i
   expect(verify().code).toBe(1);
   expect(verifyCandidate(path, sha256).product).toBe("local-filter");
   const fresh = receiptSchema.parse(
-    JSON.parse(release(...filter, "--rehearse", "linux-x64").output),
+    JSON.parse(release(...filter, "--rehearse", "darwin-arm64").output),
   );
   writeFileSync(file("tsconfig.json"), "{}");
   expect(release(...filter, "--verify", fresh.path, fresh.sha256).code).toBe(1);
@@ -203,8 +239,12 @@ test("old receipts remain inspectable for rollback but cannot validate changed i
 test("the approved digest and the product-specific evidence are checked independently", () => {
   const { file } = project();
   const original = process.cwd();
+  const home = process.env["HOME"];
+  const execution = process.env["MELIAN_EXECUTION"];
+  delete process.env["MELIAN_EXECUTION"];
+  process.env["HOME"] = dirname(file("."));
   process.chdir(file("."));
-  setSystemTime(new Date("2026-12-29T12:00:00Z"));
+  setSystemTime(new Date(today));
   try {
     expect(checkRelease(filter)).toEqual({
       kind: "blocked",
@@ -235,7 +275,27 @@ test("the approved digest and the product-specific evidence are checked independ
       const changed = join(folder, "changed.json");
       writeFileSync(changed, readFileSync(path, "utf8").trimEnd());
       expect(() => verifyCandidate(changed, sha256)).toThrow();
+      const altered =
+        candidate.product === "local-filter"
+          ? {
+              offlineInference: {
+                ...candidate.evidence.offlineInference,
+                "packaged-jit":
+                  candidate.evidence.offlineInference.source.toReversed(),
+              },
+            }
+          : { offline: { ...candidate.evidence.offline, reset: 1 } };
+      const { evidence: originalEvidence, ...subject } = candidate;
+      const { binding, ...observations } = originalEvidence;
+      const forged = { ...observations, ...altered };
+      const forgedBinding = Bun.SHA256.hash(
+        JSON.stringify([subject, forged]),
+        "hex",
+      );
+      expect(binding).not.toBe(forgedBinding);
       for (const patch of [
+        { evidence: { binding: forgedBinding, ...forged } },
+        { evidence: { ...evidence, executable: "c".repeat(64) } },
         { kind: "production" },
         { evidence: undefined },
         { sbom: undefined },
@@ -251,7 +311,7 @@ test("the approved digest and the product-specific evidence are checked independ
         { target: "linux-x64" },
         { provenance: { ...candidate.provenance, rules: "a".repeat(64) } },
         { evidence: { ...evidence, execution: "emulated" } },
-        { evidence: { ...evidence, execution: "native" } },
+        { evidence: { ...evidence, execution: "simulated-native" } },
         { evidence: { ...evidence, outboundRequests: 1 } },
         { evidence: { ...evidence, target: "linux-x64" } },
         { evidence: { ...evidence, offlineInference: { aot: true } } },
@@ -284,7 +344,58 @@ test("the approved digest and the product-specific evidence are checked independ
       }
     }
   } finally {
+    if (execution !== undefined) process.env["MELIAN_EXECUTION"] = execution;
+    if (home === undefined) delete process.env["HOME"];
+    else process.env["HOME"] = home;
     setSystemTime();
     process.chdir(original);
   }
+});
+
+test("the pinned macOS toolchain cannot supply native Linux results for either product", () => {
+  const { release } = project();
+  for (const [product, tag] of [
+    filter,
+    ["static-demo", "demo-v0.1.0"],
+  ] as const) {
+    expect(release(product, tag, "--rehearse", "linux-x64")).toEqual({
+      code: 1,
+      output: "",
+      error: "check:release unverified_target\n",
+    });
+  }
+});
+test("an explicitly emulated run cannot supply native evidence", () => {
+  const { release } = project("emulated");
+  expect(release(...filter, "--rehearse", "darwin-arm64")).toEqual({
+    code: 1,
+    output: "",
+    error: "check:release unverified_target\n",
+  });
+});
+
+test("blank distribution terms block rehearsal without trimming preserved files", () => {
+  for (const name of ["LICENSE", "NOTICE"]) {
+    const { release, file } = project();
+    writeFileSync(file(name), " \n\t");
+    expect(release(...filter, "--rehearse", "darwin-arm64")).toEqual({
+      code: 1,
+      output: "",
+      error: "check:release invalid_evidence\n",
+    });
+  }
+});
+
+test("public validation never discloses a private path or malformed request", () => {
+  const { file } = project();
+  expect(() => verifyCandidate(file("SENTINEL"), "a".repeat(64))).toThrow(
+    /^invalid_evidence$/,
+  );
+  expect(() => verifyCandidate(file("SENTINEL"), "SENTINEL")).toThrow(
+    /^invalid_evidence$/,
+  );
+  expect(checkRelease(["SENTINEL"])).toEqual({
+    kind: "blocked",
+    reason: "invalid_request",
+  });
 });

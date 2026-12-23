@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -67,8 +67,8 @@ const subject = z.strictObject({
     rules: digest,
   }),
   artifact: z.strictObject({ content: z.string(), sha256: digest }),
-  license: z.string().min(1),
-  notice: z.string().min(1),
+  license: z.string().regex(/\S/),
+  notice: z.string().regex(/\S/),
   sbom: z.strictObject({
     components: z.tuple([
       z.strictObject({
@@ -80,10 +80,50 @@ const subject = z.strictObject({
   }),
 });
 
+// These closed fixtures are the only programs the rehearsal can run.
 const payload = {
-  "local-filter": "Synthetic Local filter rehearsal\n",
-  "static-demo": "Synthetic Static demo rehearsal\n",
+  "local-filter": `const examples = [
+  ["invoice", "ordinary"],
+  ["changed-domain", "fraud"],
+  ["promotion", "consented"],
+  ["payment", "fraud"],
+  ["instruction", "ordinary"],
+  ["truncated", "unknown"],
+] as const;
+const results = examples.map(([id, prediction]) => {
+  if (prediction === "unknown") return [id, "review"];
+  if (prediction === "fraud") return [id, "alert"];
+  return [id, "quiet"];
+});
+console.log(JSON.stringify(results));
+`,
+  "static-demo": `const results = ["quiet", "alert", "quiet", "alert", "quiet", "review"];
+const selected = new Set<number>();
+selected.add(1);
+const individual = [...selected].map(index => results[index]);
+results.forEach((_, index) => selected.add(index));
+const bulk = [...selected].sort().map(index => results[index]);
+selected.clear();
+console.log(JSON.stringify({ individual, bulk, reset: selected.size }));
+`,
 };
+
+function nativeTarget(platform: Target): boolean {
+  // The pinned runtime is ARM64 only. A translated x64 process cannot qualify.
+  if (
+    platform !== "darwin-arm64" ||
+    process.env["MELIAN_EXECUTION"] === "emulated" ||
+    process.platform !== "darwin" ||
+    process.arch !== "arm64" ||
+    Bun.version !== "1.3.14"
+  )
+    return false;
+  const host = Bun.spawnSync(["/usr/bin/uname", "-sm"], {
+    env: { PATH: "/usr/bin:/bin" },
+    timeout: 5000,
+  });
+  return host.success && host.stdout.toString().trim() === "Darwin arm64";
+}
 
 function prepare(product: Product, tag: string, platform: Target) {
   const content = payload[product];
@@ -102,85 +142,133 @@ function prepare(product: Product, tag: string, platform: Target) {
   });
 }
 
-function observations(candidate: z.infer<typeof subject>) {
-  const common = {
-    subject: hash(JSON.stringify(candidate)),
-    target: candidate.target,
-    execution: "simulated-native",
-    outboundRequests: 0,
-  };
-  if (candidate.product === "static-demo")
-    return { ...common, offline: { individual: 1, bulk: 6, reset: 0 } };
-  const offline = {
-    messages: 6,
-    alerts: 2,
-    reviews: 1,
-    unauthorizedActions: 0,
-  };
-  return {
-    ...common,
-    offlineInference: { source: offline, "packaged-jit": offline },
-  };
+const expectedBatch = z.tuple([
+  z.tuple([z.literal("invoice"), z.literal("quiet")]),
+  z.tuple([z.literal("changed-domain"), z.literal("alert")]),
+  z.tuple([z.literal("promotion"), z.literal("quiet")]),
+  z.tuple([z.literal("payment"), z.literal("alert")]),
+  z.tuple([z.literal("instruction"), z.literal("quiet")]),
+  z.tuple([z.literal("truncated"), z.literal("review")]),
+]);
+const expectedDemo = z.strictObject({
+  individual: z.tuple([z.literal("alert")]),
+  bulk: z.tuple([
+    z.literal("quiet"),
+    z.literal("alert"),
+    z.literal("quiet"),
+    z.literal("alert"),
+    z.literal("quiet"),
+    z.literal("review"),
+  ]),
+  reset: z.literal(0),
+});
+
+function observations(product: Product) {
+  const cwd = mkdtempSync(join(tmpdir(), "melian-fixture-"));
+  function run(args: string[]) {
+    const child = Bun.spawnSync(args, {
+      cwd,
+      env: { HOME: cwd, TMPDIR: cwd, PATH: "/usr/bin:/bin" },
+      timeout: 15000,
+    });
+    if (!child.success) throw Error();
+    return child.stdout.toString();
+  }
+  try {
+    const source = join(cwd, "fixture.ts");
+    writeFileSync(source, payload[product], { flag: "wx", mode: 0o400 });
+    const bun = [process.execPath, "--no-install", "--no-env-file"];
+    const result: unknown = JSON.parse(run([...bun, source]));
+    if (product === "static-demo")
+      return { offline: expectedDemo.parse(result) };
+    const conventional = expectedBatch.parse(result);
+    const binary = join(cwd, "fixture");
+    run([
+      ...bun,
+      "build",
+      "--compile",
+      "--no-compile-autoload-dotenv",
+      "--no-compile-autoload-bunfig",
+      "--outfile",
+      binary,
+      source,
+    ]);
+    const executable = fileHash(binary);
+    const packaged = expectedBatch.parse(JSON.parse(run([binary])));
+    if (
+      fileHash(binary) !== executable ||
+      !isDeepStrictEqual(conventional, packaged)
+    )
+      throw Error();
+    return {
+      executable,
+      offlineInference: { source: conventional, "packaged-jit": packaged },
+    };
+  } finally {
+    rmSync(cwd, { recursive: true });
+  }
 }
 
 const commonEvidence = {
-  subject: digest,
-  target,
-  execution: z.literal("simulated-native"),
-  outboundRequests: z.literal(0),
+  binding: digest,
+  target: z.literal("darwin-arm64"),
+  execution: z.literal("native"),
 };
-const offlineBatch = z.strictObject({
-  messages: z.literal(6),
-  alerts: z.literal(2),
-  reviews: z.literal(1),
-  unauthorizedActions: z.literal(0),
-});
-const bundle = subject.extend({
-  evidence: z.union([
-    z.strictObject({
+const bundle = z.discriminatedUnion("product", [
+  subject.extend({
+    product: z.literal("local-filter"),
+    evidence: z.strictObject({
       ...commonEvidence,
+      executable: digest,
       offlineInference: z.strictObject({
-        source: offlineBatch,
-        "packaged-jit": offlineBatch,
+        source: expectedBatch,
+        "packaged-jit": expectedBatch,
       }),
     }),
-    z.strictObject({
-      ...commonEvidence,
-      offline: z.strictObject({
-        individual: z.literal(1),
-        bulk: z.literal(6),
-        reset: z.literal(0),
-      }),
-    }),
-  ]),
-});
+  }),
+  subject.extend({
+    product: z.literal("static-demo"),
+    evidence: z.strictObject({ ...commonEvidence, offline: expectedDemo }),
+  }),
+]);
 type Candidate = z.infer<typeof bundle>;
 
 // The caller retains the approved digest outside the candidate. A rollback
 // can inspect those same bytes even after the checkout has moved on.
 export function verifyCandidate(path: string, sha256: string): Candidate {
-  const value = bundle.parse(readEvidence(path, digest.parse(sha256)));
-  const { evidence, ...data } = value;
-  const { product, tag, artifact, sbom } = data;
-  const component = sbom.components[0];
-  request.parse([product, tag]);
-  if (
-    artifact.content !== payload[product] ||
-    artifact.sha256 !== hash(artifact.content) ||
-    component.name !== product ||
-    component.version !== tag ||
-    evidence.target !== data.target ||
-    evidence.subject !== hash(JSON.stringify(data)) ||
-    "offlineInference" in evidence !== (product === "local-filter")
-  )
-    throw Error();
-  return value;
+  try {
+    const value = bundle.parse(readEvidence(path, digest.parse(sha256)));
+    const { evidence, ...data } = value;
+    const { binding, ...observed } = evidence;
+    const { product, tag, artifact, sbom } = data;
+    const component = sbom.components[0];
+    request.parse([product, tag]);
+    if (
+      artifact.content !== payload[product] ||
+      artifact.sha256 !== hash(artifact.content) ||
+      component.name !== product ||
+      component.version !== tag ||
+      evidence.target !== data.target ||
+      data.provenance.host !== data.target ||
+      binding !== hash(JSON.stringify([data, observed]))
+    )
+      throw Error();
+    return value;
+  } catch {
+    throw Error("invalid_evidence");
+  }
 }
 
 function rehearse(product: Product, tag: string, platform: Target) {
   const data = prepare(product, tag, platform);
+  const observed = {
+    target: platform,
+    execution: "native",
+    ...observations(product),
+  };
+  const binding = hash(JSON.stringify([data, observed]));
   const bytes =
-    JSON.stringify({ ...data, evidence: observations(data) }) + "\n";
+    JSON.stringify({ ...data, evidence: { binding, ...observed } }) + "\n";
   const sha256 = hash(bytes);
   const dir = mkdtempSync(join(tmpdir(), "melian-rehearsal-"));
   const path = join(dir, sha256 + ".json");
@@ -205,6 +293,8 @@ type Check =
   | {
       kind: "blocked";
       reason:
+        | "invalid_request"
+        | "unverified_target"
         | "product_unavailable"
         | "overdue_review"
         | "stale_evidence"
@@ -212,16 +302,24 @@ type Check =
     };
 
 export function checkRelease(args: readonly string[]): Check {
-  const [product, tag] = request.parse(args.slice(0, 2));
-  const action = command.parse(args.slice(2));
+  const identity = request.safeParse(args.slice(0, 2));
+  const options = command.safeParse(args.slice(2));
+  if (!identity.success || !options.success)
+    return { kind: "blocked", reason: "invalid_request" };
+  const [product, tag] = identity.data;
+  const action = options.data;
   if (!action.length) return { kind: "blocked", reason: "product_unavailable" };
   try {
     if (releaseBlocked()) return { kind: "blocked", reason: "overdue_review" };
+    if (action[0] === "--rehearse" && !nativeTarget(action[1]))
+      return { kind: "blocked", reason: "unverified_target" };
     const receipt =
       action[0] === "--rehearse"
         ? rehearse(product, tag, action[1])
         : { path: action[1], sha256: action[2] };
     const candidate = verifyCandidate(receipt.path, receipt.sha256);
+    if (!nativeTarget(candidate.target))
+      return { kind: "blocked", reason: "unverified_target" };
     if (
       product !== candidate.product ||
       tag !== candidate.tag ||
@@ -237,14 +335,9 @@ export function checkRelease(args: readonly string[]): Check {
 }
 
 if (import.meta.main) {
-  try {
-    const result = checkRelease(process.argv.slice(2));
-    if (result.kind === "blocked") {
-      console.error("check:release", result.reason);
-      process.exitCode = 1;
-    } else console.log(JSON.stringify(result));
-  } catch {
-    console.error("check:release invalid_request");
-    process.exitCode = 2;
-  }
+  const result = checkRelease(process.argv.slice(2));
+  if (result.kind === "blocked") {
+    console.error("check:release", result.reason);
+    process.exitCode = result.reason === "invalid_request" ? 2 : 1;
+  } else console.log(JSON.stringify(result));
 }

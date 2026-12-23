@@ -18,7 +18,7 @@ With [deferred reviews](ci-doctor.md) current, run either rehearsal.
 
 ```sh
 "$bun" --no-install --no-env-file run check:release local-filter filter-v0.1.0 --rehearse darwin-arm64
-"$bun" --no-install --no-env-file run check:release static-demo demo-v0.2.0 --rehearse linux-x64
+"$bun" --no-install --no-env-file run check:release static-demo demo-v0.2.0 --rehearse darwin-arm64
 ```
 
 Exit 0 prints a JSON receipt with `kind: "synthetic"`, the product, the tag,
@@ -32,22 +32,33 @@ For the first example, set `path` and `sha256` from its retained receipt and run
 ```
 
 The digest covers the exact JSON file including the final newline. The file
-contains only a fixed text fixture with its own digest, the checkout LICENSE
+contains the exact synthetic TypeScript source with its own digest, the checkout LICENSE
 and NOTICE, a single-component software bill of materials, provenance and
-synthetic observations. The provenance records HEAD, the CI file fingerprint,
+observed fixture results. The provenance records HEAD, the CI file fingerprint,
 the Bun version and host, manifest, lockfile and TypeScript configuration
 digests, and synthetic filter, model and rules revisions. The observations
 bind to this whole subject. Development tools and model weights stay outside
 the artifact.
 
-Both targets model **simulated** native runs. The host identifies where
-the rehearsal ran. Selecting Linux on a Mac supplies no evidence of Linux
-support. The filter fixture models offline inference on the same six inputs
-from source and packaged JIT. Bun 1.3.14 exposes `--compile` and bytecode
-caching. Neither demonstrates native AOT. The demo fixture models individual
-analysis, bulk filtering and reset offline. All counts including zero network
-requests are fixture values. The command performs no product build, inference,
-browser test, tag creation or publication.
+The current bootstrap pins Bun 1.3.14 for macOS ARM64. The command checks
+the runtime version, OS, process architecture and system `uname -sm` before
+running either fixture. A translated x64 process, a run marked emulated or
+a request for `linux-x64` exits 1 with `unverified_target`. Linux remains
+blocked pending a pinned native toolchain and native evidence.
+
+The filter fixture runs the same six fixed predictions from source and
+a temporary packaged JIT executable. Both ordered output batches must match
+the expected decisions and each other. The command checks the executable
+digest before and after the run, retains it with the outputs and removes
+the temporary build. Bun's `--compile` and bytecode caching do not establish
+native AOT support. The demo fixture runs in memory and checks individual
+selection, bulk results and reset against fixed expectations.
+
+Only the built-in fixture sources run. Verification never executes received
+bytes. Both fixtures work with local inputs alone. These rehearsals measure
+neither network traffic nor product performance. They establish no platform
+support for the actual products. No real inference, browser test, Git tag
+creation or publication takes place.
 
 ## Interpret the result
 
