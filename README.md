@@ -156,8 +156,9 @@ A separate required `hooks-tests` job
 runs the integration tests with the real scanner. It fails if the scanner
 is missing or modified. No check installs tools. The loop checks formatting,
 types and tests. Its test job runs alone and caps Bun's worker pool at the
-same limit. Root jobs have two minutes each. Loop formatting and type
-checks have ten minutes each. The loop test suite has twenty minutes
+same limit. In `check:full` and `check:affected`, each instrumented root
+test worker has four minutes. Other root jobs have two minutes each.
+Loop formatting and type checks have ten minutes each. The loop test suite has twenty minutes
 to accommodate serial runs on constrained hosted workers. To diagnose a failure, rerun `check:fast`,
 [hook integration](#optional-git-hooks) or the corresponding loop command.
 
@@ -185,6 +186,12 @@ runs automatically after the runner writes the receipt, even on a job failure.
 Exit 1 indicates an unsuccessful job. Exit 2 indicates invalid invocation,
 candidate, plan or evidence, a gate failure after successful jobs, or
 an unavailable metrics artifact after successful validation.
+
+The root suite records [coverage and mandatory safety evidence](docs/ci-gate.md#coverage-and-mandatory-safety-evidence).
+For a stacked change with `check:full`, set `MELIAN_COVERAGE_BASE` to the
+actual base commit SHA before validation and again when replaying the gate.
+[check:affected](docs/impact.md) uses its own selected merge base for both
+coverage and gate replay.
 
 Register new commands in [commands.ts](tools/ci/commands.ts) and required
 test files in [manifest.ts](tools/ci/manifest.ts). Bun also discovers new

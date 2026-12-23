@@ -137,6 +137,7 @@ test("check:fast reports type, lint, dependency and architecture failures in a d
       "tools/ci/impact.ts",
       "tools/ci/impact-graph.ts",
       "tools/ci/full.ts",
+      "tools/ci/coverage.ts",
       "tools/ci/scheduler.ts",
       "tools/ci/static-cache.ts",
       "tools/loop/boundaries.ts",

@@ -15,9 +15,15 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
+import { probe } from "./coverage-probe";
 import { measurement } from "./metrics";
 import { parseJUnit } from "./junit";
-import { manifest, evidence } from "./manifest";
+import { manifest, evidence, fullPlan } from "./manifest";
+import { checkedShardCoverage, rootShards } from "./shards-fixture";
+
+test("LCOV control exercises only the true branch", () => {
+  expect(probe(true)).toBe(1);
+});
 
 const rootTests = [
   "tools/bootstrap.test.ts",
@@ -66,6 +72,9 @@ function project(
     "tools/ci/gate.ts",
     "tools/ci/report.ts",
     "tools/ci/manifest.ts",
+    "tools/ci/coverage.ts",
+    "tools/ci/coverage-probe.ts",
+    "tools/ci/coverage-preload.ts",
     "tools/ci/metrics.ts",
     "tools/ci/junit.ts",
     "tools/ci/commands.ts",
@@ -87,9 +96,14 @@ function project(
   writeFileSync(
     file("tools/ci/full.test.ts"),
     `import { expect, test } from "bun:test";
-test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeGreaterThan(0));`,
+import {probe} from "./coverage-probe";
+test("synthetic", () => { expect(probe(true)).toBe(1); expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeGreaterThan(0); });`,
   );
 
+  writeFileSync(
+    file("tools/ci/gate.test.ts"),
+    'import {test,expect} from "bun:test";test("ci-forced-false-negative",()=>expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeGreaterThan(0));',
+  );
   expect(run("git", "init", "-q").exitCode).toBe(0);
   function commit() {
     expect(run("git", "add", ".").success).toBe(true);
@@ -143,12 +157,20 @@ test("check:full declares the candidate, tests and absent products before execut
   const { check, head } = project();
   const { result, plan, report, raw } = check();
   expect(plan.version).toBe(1);
+  expect(plan.coverageTargets).toEqual({
+    changedLines: 90,
+    changedBranches: 85,
+    criticalLines: 95,
+  });
+  expect(plan.candidate.coverageBase).toBeNull();
+  expect(report("tests").coverage?.changedLines).toBe("unavailable-no-base");
   expect(plan.candidate.head).toBe(head);
   expect(plan.obligations).toContainEqual({
     job: "tests",
     suite: "root",
     shard: 1,
     files: rootTests,
+    safety: ["ci-forced-false-negative"],
     artifact: "tests.json",
     required: true,
     reason: "full",
@@ -158,6 +180,7 @@ test("check:full declares the candidate, tests and absent products before execut
     suite: "hooks",
     shard: 1,
     files: hookTests,
+    safety: [],
     artifact: "hooks-tests.json",
     required: true,
     reason: "full",
@@ -167,6 +190,7 @@ test("check:full declares the candidate, tests and absent products before execut
     suite: null,
     shard: null,
     files: [],
+    safety: [],
     artifact: "local-filter.json",
     required: false,
     reason: "never-introduced",
@@ -262,6 +286,7 @@ test("versioned evidence rejects malformed fields and distinguishes each outcome
   );
   for (const patch of [
     { version: 2 },
+    { safety: [] },
     { counts: { ...valid.counts, failed: 1 } },
     { counts: { ...valid.counts, passed: 0 } },
     { counts: { ...valid.counts, passed: rootTests.length + 1 } },
@@ -283,6 +308,8 @@ test("versioned evidence rejects malformed fields and distinguishes each outcome
   expect(
     evidence.safeParse({
       ...valid,
+      coverage: undefined,
+      safety: undefined,
       outcome: "not_affected",
       reason: "outside-scope",
       counts: null,
@@ -294,9 +321,15 @@ test("versioned evidence rejects malformed fields and distinguishes each outcome
     ["cached", "cache-hit"],
     ["flaky", "retry-passed"],
   ])
-    expect(evidence.safeParse({ ...valid, outcome, reason }).success).toBe(
-      true,
-    );
+    expect(
+      evidence.safeParse({
+        ...valid,
+        outcome,
+        reason,
+        coverage: outcome === "passed" ? valid.coverage : undefined,
+        safety: outcome === "passed" ? valid.safety : undefined,
+      }).success,
+    ).toBe(true);
 });
 
 test("check:full rejects unexpected arguments without echoing input or running a plan", () => {
@@ -357,6 +390,7 @@ test("JUnit must be complete and agree with the individual cases, suites and tot
       { file: "tools/ci/fast.test.ts", passed: 1, failed: 0, skipped: 0 },
     ],
   });
+  expect(() => parseJUnit(xml, ["tools/ci/gate.test.ts"], ".")).toThrow();
   for (const damaged of [
     xml.slice(0, xml.indexOf("</testsuites>")),
     xml.replace('tests="1"', 'tests="2"'),
@@ -592,6 +626,50 @@ test("a synthetic partition cannot omit an unregistered failing test", () => {
   expect(result.stdout.toString()).toContain(
     `tests merged ${rootTests.length} passed 1 failed 0 skipped`,
   );
+});
+
+test("partitioned root tests combine complementary hits once and require safety on the owning shard", () => {
+  const { file, execute, run } = project();
+  writeFileSync(
+    file("tools/ci/commands.ts"),
+    `
+    export const execution = { tests: { shards: 2 } };
+    export const fullCommands = [["tests", "test"]];
+    export function commandDirectory() {return ".";}
+  `,
+  );
+  expect(
+    run("git", "update-ref", "refs/remotes/origin/develop", "HEAD").exitCode,
+  ).toBe(0);
+  writeFileSync(
+    file("decision.ts"),
+    "export function value(flag:boolean) {\n if (flag) return 1;\n return 0;\n}\n",
+  );
+  for (const [index, { files }] of rootShards.entries()) {
+    const path = files.find(
+      (name) =>
+        name.startsWith("tools/ci/") && name !== "tools/ci/gate.test.ts",
+    );
+    if (!path) throw Error("missing decision test file");
+    const flag = index === 0;
+    writeFileSync(
+      file(path),
+      `import {test, expect} from "bun:test"; import {value} from "../../decision"; test("decision",()=>expect(value(${flag})).toBe(${Number(flag)}));`,
+    );
+  }
+  const { result, raw } = execute();
+  expect(result.exitCode).toBe(0);
+  // The fixture also changes commands.ts, loaded only by the controller.
+  expect(checkedShardCoverage(raw)?.changedLines).toEqual({
+    hit: 3,
+    total: 3,
+    unmeasuredFiles: 1,
+  });
+  writeFileSync(
+    file("tools/ci/gate.test.ts"),
+    'import {test} from "bun:test";test("replacement",()=>{});',
+  );
+  expect(execute().result.exitCode).not.toBe(0);
 });
 
 test("synthetic shards merge complete reports only and retain the other workers on failure", () => {
@@ -853,7 +931,7 @@ test("ci:gate reconciles the runner receipt without trusting the report director
 test("a metrics write failure cannot prevent independent gate verification", () => {
   const { file, check } = project();
   writeFileSync(
-    file("tools/ci/gate.test.ts"),
+    file("tools/ci/fast.test.ts"),
     `
     import {test} from "bun:test";
     import {writeFileSync} from "node:fs";
@@ -863,7 +941,8 @@ test("a metrics write failure cannot prevent independent gate verification", () 
     });
   `,
   );
-  const { result } = check();
+  const { result, report } = check();
+  expect(report("tests").outcome).toBe("passed");
   expect(result.stdout.toString()).toContain("ci-gate infrastructure_failure");
   expect(result.exitCode).toBe(1);
   expect(result.stderr.toString()).toContain("metrics unavailable");
@@ -889,10 +968,11 @@ test("check:full blocks a passing job that leaves an unplanned report", () => {
   writeFileSync(
     file("tools/ci/gate.test.ts"),
     `
-    import {test} from "bun:test";
+    import {test,expect} from "bun:test";
     import {writeFileSync} from "node:fs";
     import {dirname,join} from "node:path";
-    test("fixture", () => {
+    test("ci-forced-false-negative", () => {
+      expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeGreaterThan(0);
       writeFileSync(join(dirname(process.env.MELIAN_MANIFEST), "unexpected.json"), "{}");
     });
   `,
@@ -942,7 +1022,7 @@ function integrationProject() {
       parent,
       file("tmp"),
     );
-  return { file, commit, validate };
+  return { file, commit, validate, run };
 }
 
 test("hosted integration runs every registered suite for a docs-only candidate", () => {
@@ -1012,3 +1092,233 @@ test("removing a migration cannot turn a required integration check into an abse
   expect(rejected.stdout.toString()).toBe("");
   expect(existsSync(file("tmp/melian-evidence.json"))).toBe(false);
 });
+
+test("check:full cannot substitute a passing test for the safety case", () => {
+  const { file, check } = project();
+  for (const replacement of [
+    "",
+    'test.skip("ci-forced-false-negative", () => {});',
+    'test("ci-forced-false-negative", () => {});',
+  ]) {
+    writeFileSync(
+      file("tools/ci/gate.test.ts"),
+      `import {test, expect} from "bun:test";
+      test("another case",()=>expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeGreaterThan(0));
+      ${replacement}`,
+    );
+    const { report, result } = check();
+    expect(report("tests")).toMatchObject({
+      outcome: "infrastructure_failure",
+      reason: "invalid-report",
+    });
+    expect(result.stdout.toString()).toContain("Receipt: ");
+  }
+});
+
+test("check:full measures changed Bun lines and does not invent branch or product coverage", () => {
+  const { file, check, run } = project();
+  function setBase() {
+    expect(
+      run("git", "update-ref", "refs/remotes/origin/develop", "HEAD").exitCode,
+    ).toBe(0);
+  }
+  setBase();
+  writeFileSync(
+    file("decision.ts"),
+    "export function value(flag:boolean) {\n  if(flag) return 1;\n  return 0;\n}\n",
+  );
+  writeFileSync(
+    file("decision.test.ts"),
+    'import {test, expect} from "bun:test"; import {value} from "./decision"; test("true",()=>expect(value(true)).toBe(1));',
+  );
+  const low = check();
+  expect(low.report("tests")).toMatchObject({
+    outcome: "failed",
+    reason: "coverage-below-target",
+    coverage: {
+      changedLines: { hit: 2, total: 3, unmeasuredFiles: 0 },
+      changedBranches: "unavailable",
+      criticalLines: "never-introduced",
+    },
+  });
+  const sample = measurement.parse(
+    JSON.parse(readFileSync(low.directory + ".metrics.json", "utf8")),
+  );
+  expect(sample.jobs.find((row) => row.job === "tests")).toMatchObject({
+    outcome: "failed",
+    reason: "coverage-below-target",
+    discovered: rootTests.length + 1,
+    executed: rootTests.length + 1,
+    skipped: 0,
+  });
+  expect(run("git", "add", "decision.ts").exitCode).toBe(0);
+  expect(
+    run(
+      "git",
+      "-c",
+      "user.name=CI",
+      "-c",
+      "user.email=ci@melian.example",
+      "commit",
+      "-qm",
+      "base",
+    ).exitCode,
+  ).toBe(0);
+  setBase();
+  expect(run("git", "config", "color.ui", "always").exitCode).toBe(0);
+  writeFileSync(file(".gitattributes"), "decision.ts -diff\n");
+  writeFileSync(
+    file("decision.ts"),
+    "export function value(flag:boolean) {\n  if(flag) return 1 + 0;\n  return 0;\n}\n",
+  );
+  writeFileSync(file("unloaded.ts"), "export const unloaded = true;");
+  writeFileSync(file("tools/loop/worker.ts"), "export const worker = true;");
+  const good = check();
+  expect(good.report("tests")).toMatchObject({
+    outcome: "passed",
+    coverage: { changedLines: { hit: 1, total: 1, unmeasuredFiles: 2 } },
+  });
+});
+
+test("coverage cannot be substituted or omitted on a successful root suite", () => {
+  const { check, head } = project();
+  const valid = check().report("tests");
+  const measured = {
+    ...valid,
+    candidate: { ...valid.candidate, coverageBase: head },
+  };
+  expect(evidence.safeParse(measured).success).toBe(false);
+  for (const [hit, allowed] of [
+    [89, false],
+    [90, true],
+    [101, false],
+  ] as const) {
+    const coverage = {
+      ...valid.coverage,
+      changedLines: { hit, total: 100, unmeasuredFiles: 1 },
+    };
+    expect(evidence.safeParse({ ...measured, coverage }).success).toBe(allowed);
+  }
+  expect(evidence.safeParse({ ...valid, coverage: undefined }).success).toBe(
+    false,
+  );
+});
+
+test.each(["invalid", "0".repeat(40)])(
+  "check:fast validates and records Git metrics independently of coverage base %s",
+  (base) => {
+    const { file, run } = project([], { MELIAN_COVERAGE_BASE: base });
+    for (const path of ["tools/ci/fast.ts", "tools/ci/docs.ts"])
+      copyFileSync(path, file(path));
+    writeFileSync(file("README.md"), "# Fixture\n");
+    writeFileSync(
+      file("tools/ci/commands.ts"),
+      `
+      export const execution = {};
+      export const commands = [["docs", "./tools/ci/docs.ts"]];
+      export const fullCommands = commands;
+      export function commandDirectory() { return "."; }
+    `,
+    );
+    const result = run(process.execPath, "--no-install", "run", "check:fast");
+    expect(result.exitCode).toBe(0);
+    const artifact = result.stdout.toString().match(/^Metrics: (.+)$/m)?.[1];
+    if (!artifact) throw Error("missing fast metrics");
+    const sample = measurement.parse(
+      JSON.parse(readFileSync(artifact, "utf8")),
+    );
+    expect(sample.candidate).not.toBeNull();
+    expect(sample.mode).toBe("fast");
+    expect(sample.jobs).toMatchObject([{ job: "docs", outcome: "passed" }]);
+  },
+);
+
+test("full plans bind a selected merge base without relying on a local develop branch", () => {
+  const previous = process.env["MELIAN_COVERAGE_BASE"];
+  const root = process.cwd();
+  const { file, head } = project();
+  try {
+    process.chdir(file("."));
+    delete process.env["MELIAN_COVERAGE_BASE"];
+    expect(fullPlan().candidate.coverageBase).toBeNull();
+    process.env["MELIAN_COVERAGE_BASE"] = head;
+    expect(fullPlan().candidate.coverageBase).toBe(head);
+    process.env["MELIAN_COVERAGE_BASE"] = "invalid";
+    expect(() => fullPlan()).toThrow();
+  } finally {
+    process.chdir(root);
+    if (previous === undefined) delete process.env["MELIAN_COVERAGE_BASE"];
+    else process.env["MELIAN_COVERAGE_BASE"] = previous;
+  }
+});
+
+test("check:full blocks a missing or miscalibrated coverage probe", () => {
+  const { file, check } = project();
+  writeFileSync(
+    file("tools/ci/coverage-probe.ts"),
+    "export const probe = () => 1;",
+  );
+  expect(check().report("tests")).toMatchObject({
+    outcome: "infrastructure_failure",
+    reason: "invalid-report",
+  });
+});
+
+test("LCOV refuses impossible function totals and corrupt hit counters", () => {
+  const { file, run } = project();
+  const valid =
+    "TN:\nSF:tools/ci/coverage-probe.ts\nFNF:1\nFNH:1\nDA:1,15\nDA:2,20\nDA:3,0\nLF:3\nLH:2\nend_of_record\n";
+  const measure = (lcov: string) => {
+    writeFileSync(file("lcov.info"), lcov);
+    return run(
+      process.execPath,
+      "--no-install",
+      "--eval",
+      'import {measureCoverage} from "./tools/ci/coverage"; measureCoverage(["."],null);',
+    ).exitCode;
+  };
+  expect(measure(valid)).toBe(0);
+  for (const damaged of [
+    valid +
+      valid.replace("coverage-probe.ts", "other.ts").replace("FNH:1", "FNH:2"),
+    valid.replace("FNH:1", "FNH:0"),
+    valid.replace("FNF:1", "FNF:9007199254740992"),
+    valid.replace("DA:1,15", "DA:1,9007199254740992"),
+    valid.replace("LH:2", "LH:3"),
+  ])
+    expect(measure(damaged)).not.toBe(0);
+});
+
+test("hosted integration rejects replaying a full receipt for another ancestor of the same head", () => {
+  const { file, commit, validate, run } = integrationProject();
+  const pkg = readFileSync(file("package.json"), "utf8").replace(
+    '"check:full":',
+    '"check:full": "cat tmp/replay", "original-check:full":',
+  );
+  writeFileSync(file("package.json"), pkg);
+  const oldBase = commit();
+  writeFileSync(file("README.md"), "# Updated target\n");
+  const base = commit();
+  writeFileSync(file("README.md"), "# Candidate\n");
+  const head = commit();
+  const captured = run(
+    "/usr/bin/env",
+    "GITHUB_ACTIONS=true",
+    "MELIAN_EXECUTION=native",
+    "MELIAN_COVERAGE_BASE=" + oldBase,
+    process.execPath,
+    "--no-install",
+    "--no-env-file",
+    "tools/ci/full.ts",
+  );
+  expect(captured.exitCode).toBe(0);
+  writeFileSync(file("tmp/replay"), captured.stdout);
+  const stale = validate(head, base);
+  expect(stale.exitCode).toBe(2);
+  expect(stale.stdout.toString()).toBe("");
+  expect(stale.stderr.toString()).toContain(
+    "Integration evidence uses a different base",
+  );
+  expect(existsSync(file("tmp/melian-evidence.json"))).toBe(false);
+  expect(validate(head, oldBase).exitCode).toBe(0);
+}, 15000);
