@@ -110,19 +110,23 @@ test("synthetic", () => { expect(probe(true)).toBe(1); expect(Bun.file(process.e
     'import {test,expect} from "bun:test";test("ci-forced-false-negative",()=>expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeGreaterThan(0));',
   );
   expect(run("git", "init", "-q").exitCode).toBe(0);
-  expect(run("git", "add", ".").exitCode).toBe(0);
-  expect(
-    run(
-      "git",
-      "-c",
-      "user.name=CI",
-      "-c",
-      "user.email=ci@melian.example",
-      "commit",
-      "-qm",
-      "fixture",
-    ).exitCode,
-  ).toBe(0);
+  function commit() {
+    expect(run("git", "add", ".").success).toBe(true);
+    expect(
+      run(
+        "git",
+        "-c",
+        "user.name=CI",
+        "-c",
+        "user.email=ci@melian.example",
+        "commit",
+        "-qm",
+        "fixture",
+      ).success,
+    ).toBe(true);
+    return run("git", "rev-parse", "HEAD").stdout.toString().trim();
+  }
+  const head = commit();
 
   function execute() {
     const result = run(
@@ -149,7 +153,8 @@ test("synthetic", () => { expect(probe(true)).toBe(1); expect(Bun.file(process.e
     run,
     check,
     execute,
-    head: run("git", "rev-parse", "HEAD").stdout.toString().trim(),
+    head,
+    commit,
   };
 }
 
@@ -1019,6 +1024,101 @@ test("check:full blocks a passing job that leaves an unplanned report", () => {
   });
 });
 
+function integrationProject() {
+  const home = mkdtempSync(join(tmpdir(), "melian-integration-"));
+  fixtures.push(home);
+  const { file, run, commit } = project([], { HOME: home });
+  copyFileSync("tools/ci/hosted.ts", file("tools/ci/hosted.ts"));
+  writeFileSync(
+    file("tools/ci/commands.ts"),
+    `
+    export const execution = {};
+    export const fullCommands = [["tests", "test"], ["hooks-tests", "test", "./tools/ci/hooks.integration.ts"]];
+    export function commandDirectory() {return ".";}
+  `,
+  );
+  const validate = (candidate: string, parent: string) =>
+    run(
+      process.execPath,
+      "--no-install",
+      "--no-env-file",
+      "tools/ci/hosted.ts",
+      "check:full",
+      candidate,
+      parent,
+      file("tmp"),
+    );
+  return { file, commit, validate, run };
+}
+
+test("hosted integration runs every registered suite for a docs-only candidate", () => {
+  const { file, commit, validate } = integrationProject();
+  mkdirSync(file("docs"));
+  writeFileSync(file("docs/migrations.md"), "# Previous instructions\n");
+  const base = commit();
+  rmSync(file("docs/migrations.md"));
+  writeFileSync(file("docs/e2e.md"), "# PRIVATE-SENTINEL\n");
+  const head = commit();
+  const result = validate(head, base);
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString().trim()).toBe("verified");
+  const report = readFileSync(file("tmp/melian-evidence.json"), "utf8");
+  expect(report).not.toContain("PRIVATE-SENTINEL");
+  expect(JSON.parse(report)).toMatchObject({
+    head,
+    base,
+    mergeBase: base,
+    reason: "full",
+    changedFiles: 2,
+    accepted: true,
+    tests: rootTests.length + 1,
+  });
+  expect(
+    JSON.parse(readFileSync(file("tmp/melian-metrics.json"), "utf8")),
+  ).toMatchObject({ mode: "full", gate: "passed" });
+}, 15000);
+
+test("integration cannot skip new product outputs, migrations or E2E without registered checks", () => {
+  for (const path of [
+    "src/.private/index.ts",
+    "src/demo/index.tsx",
+    "db/migrations/001.sql",
+    "tests/e2e/demo.spec.ts",
+    "docs/e2e/demo.spec.ts",
+    "package.json",
+  ]) {
+    const { file, commit, validate } = integrationProject();
+    const base = commit();
+    if (path === "package.json") {
+      const pkg = readFileSync(file(path), "utf8").replace(
+        '"scripts": {',
+        '"scripts": {"build:demo": "echo PRIVATE-SENTINEL",',
+      );
+      writeFileSync(file(path), pkg);
+    } else {
+      mkdirSync(dirname(file(path)), { recursive: true });
+      writeFileSync(file(path), "PRIVATE-SENTINEL");
+    }
+    const result = validate(commit(), base);
+    expect(result.exitCode).toBe(2);
+    expect(result.stdout.toString()).toBe("");
+    expect(result.stderr.toString()).not.toContain("PRIVATE-SENTINEL");
+    expect(existsSync(file("tmp/melian-evidence.json"))).toBe(false);
+  }
+}, 15000);
+
+test("removing a migration cannot turn a required integration check into an absence", () => {
+  const { file, commit, validate } = integrationProject();
+  mkdirSync(file("migrations"));
+  writeFileSync(file("migrations/001.sql"), "-- fixture");
+  const base = commit();
+  rmSync(file("migrations/001.sql"));
+  const rejected = validate(commit(), base);
+  expect(rejected.exitCode).toBe(2);
+  expect(rejected.stdout.toString()).toBe("");
+  expect(existsSync(file("tmp/melian-evidence.json"))).toBe(false);
+});
+
 test("check:full cannot substitute a passing test for the safety case", () => {
   const { file, check } = project();
   for (const replacement of [
@@ -1214,3 +1314,37 @@ test("LCOV refuses impossible function totals and corrupt hit counters", () => {
   ])
     expect(measure(damaged)).not.toBe(0);
 });
+
+test("hosted integration rejects replaying a full receipt for another ancestor of the same head", () => {
+  const { file, commit, validate, run } = integrationProject();
+  const pkg = readFileSync(file("package.json"), "utf8").replace(
+    '"check:full":',
+    '"check:full": "cat tmp/replay", "original-check:full":',
+  );
+  writeFileSync(file("package.json"), pkg);
+  const oldBase = commit();
+  writeFileSync(file("README.md"), "# Updated target\n");
+  const base = commit();
+  writeFileSync(file("README.md"), "# Candidate\n");
+  const head = commit();
+  const captured = run(
+    "/usr/bin/env",
+    "GITHUB_ACTIONS=true",
+    "MELIAN_EXECUTION=native",
+    "MELIAN_COVERAGE_BASE=" + oldBase,
+    process.execPath,
+    "--no-install",
+    "--no-env-file",
+    "tools/ci/full.ts",
+  );
+  expect(captured.exitCode).toBe(0);
+  writeFileSync(file("tmp/replay"), captured.stdout);
+  const stale = validate(head, base);
+  expect(stale.exitCode).toBe(2);
+  expect(stale.stdout.toString()).toBe("");
+  expect(stale.stderr.toString()).toContain(
+    "Integration evidence uses a different base",
+  );
+  expect(existsSync(file("tmp/melian-evidence.json"))).toBe(false);
+  expect(validate(head, oldBase).exitCode).toBe(0);
+}, 15000);

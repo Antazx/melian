@@ -1,24 +1,58 @@
 import { lstatSync, realpathSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { z } from "zod";
-import { affectedManifest } from "./impact";
-import { evidenceFor, git } from "./manifest";
+import { evidenceFor, git, manifest } from "./manifest";
 import { gateDecisions, measurement } from "./metrics";
 
 import { readEvidence as read } from "./gate";
 
 const revision = z.string().regex(/^[a-f0-9]{40}$/);
 
-function run() {
-  const [command, head, base, output] = z
-    .tuple([z.literal("check:affected"), revision, revision, z.string().min(1)])
-    .parse(process.argv.slice(2));
+// Both products are still marked never-introduced. Require real jobs and
+// immutable build output evidence before accepting the first product change.
+function needsRegistration(commit: string): boolean {
+  const paths = git("ls-tree", "-r", "--name-only", "-z", commit).split("\0");
   if (
-    git("rev-parse", "HEAD").trim() !== head ||
-    git("status", "--porcelain") ||
-    !git("merge-base", head, base).trim()
+    paths.some(
+      (path) =>
+        /^src\/.*\.[cm]?tsx?$/s.test(path) ||
+        (!/^docs\/.+\.md$/s.test(path) &&
+          /(?:^|[/.])(?:e2e|migrations|playwright\.config)(?:[./]|$)/.test(
+            path,
+          )),
+    )
   )
+    return true;
+  if (!paths.includes("package.json")) return false;
+  const { scripts } = z
+    .object({ scripts: z.record(z.string(), z.string()).optional() })
+    .parse(JSON.parse(git("show", commit + ":package.json")));
+  return Object.keys(scripts ?? {}).some((name) =>
+    /(?:^|:)(?:build|e2e|migrate|migrations)(?:$|:)/.test(name),
+  );
+}
+
+async function run() {
+  const [command, head, base, output] = z
+    .tuple([
+      z.enum(["check:affected", "check:full"]),
+      revision,
+      revision,
+      z.string().min(1),
+    ])
+    .parse(process.argv.slice(2));
+  if (git("rev-parse", "HEAD").trim() !== head || git("status", "--porcelain"))
     throw Error();
+  const full = command === "check:full";
+  const mergeBase = git("merge-base", "--all", head, base).trim();
+  if (full && mergeBase !== base) throw Error();
+  if (full && [base, head].some(needsRegistration)) {
+    console.error(
+      "Integration requires registered checks and immutable product evidence",
+    );
+    throw Error();
+  }
+  const coverageBase = full ? base : undefined;
   const root = realpathSync(output);
   const start = performance.now();
   const result = Bun.spawnSync(
@@ -28,8 +62,7 @@ function run() {
       "--no-env-file",
       "run",
       command,
-      "--base",
-      base,
+      ...(full ? [] : ["--base", base]),
     ],
     {
       timeout: 1_800_000,
@@ -39,6 +72,7 @@ function run() {
         PATH: "/usr/bin:/bin",
         GITHUB_ACTIONS: "true",
         MELIAN_EXECUTION: "native",
+        MELIAN_COVERAGE_BASE: coverageBase,
       },
     },
   );
@@ -51,12 +85,20 @@ function run() {
     dirname(realpathSync(dir)) !== root
   )
     throw Error();
-  const plan = affectedManifest.parse(read(join(dir, "manifest.json")));
+  const raw = read(join(dir, "manifest.json"));
+  const plan = full
+    ? manifest.parse(raw)
+    : (await import("./impact")).affectedManifest.parse(raw);
+  if (full && plan.candidate.coverageBase !== base) {
+    console.error("Integration evidence uses a different base");
+    throw Error();
+  }
   if (
     plan.candidate.head !== head ||
-    plan.impact.base !== base ||
-    plan.impact.baseHead !== base ||
-    !plan.impact.mergeBase
+    ("impact" in plan &&
+      (plan.impact.base !== base ||
+        plan.impact.baseHead !== base ||
+        plan.impact.mergeBase !== mergeBase))
   )
     throw Error();
   const gate = Bun.spawnSync(
@@ -68,12 +110,15 @@ function run() {
       dir,
       dir + ".receipt.json",
     ],
-    { timeout: 15000 },
+    {
+      timeout: 15000,
+      env: { PATH: "/usr/bin:/bin", MELIAN_COVERAGE_BASE: coverageBase },
+    },
   );
   const metrics = measurement.parse(read(dir + ".metrics.json"));
   if (
     metrics.run !== plan.run ||
-    metrics.mode !== "affected" ||
+    metrics.mode !== (full ? "full" : "affected") ||
     metrics.candidate !==
       Bun.SHA256.hash(JSON.stringify(plan.candidate), "hex") ||
     metrics.cohort.location !== "hosted" ||
@@ -131,10 +176,15 @@ function run() {
   const report = {
     head,
     base,
-    mergeBase: plan.impact.mergeBase,
+    mergeBase,
     run: plan.run,
-    reason: plan.impact.reason,
-    changedFiles: plan.impact.files.length,
+    reason: "impact" in plan ? plan.impact.reason : "full",
+    changedFiles:
+      "impact" in plan
+        ? plan.impact.files.length
+        : git("diff", "--name-only", "--no-renames", "-z", base, head, "--")
+            .split("\0")
+            .filter(Boolean).length,
     durationMs: Math.round(performance.now() - start),
     tests,
     jobs,
@@ -182,7 +232,7 @@ function run() {
   if (!accepted) process.exitCode = 1;
 }
 try {
-  run();
+  await run();
 } catch {
   console.error("Hosted validation failed to verify the candidate or evidence");
   process.exitCode = 2;

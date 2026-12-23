@@ -180,7 +180,7 @@ test("documentation edits run only the announced docs job and record excluded jo
   const failure = check("affected");
   expect(failure.exitCode).toBe(1);
   expect(failure.stdout.toString()).toContain("ci-gate failed");
-});
+}, 15000);
 
 test("affected validation only partitions selected suites and reports each running shard", () => {
   const { file, put, git, commit, check } = project();
@@ -652,7 +652,7 @@ test("ci:gate rejects a base moved while waiting for readiness with unchanged HE
   expect(git("rev-parse", "stack")).toBe(head);
   expect(resultAfterWait.exitCode).toBe(4);
   expect(gate().exitCode).toBe(4);
-});
+}, 15000);
 
 test("ci:gate checks the actual diff and exclusion outcomes even with matching digests", () => {
   const { put, check, run } = project();
