@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "name": "melian",
+  "devDependencies": {
+    "@oven/bun-darwin-aarch64": "1.3.14",
+    "@types/bun": "1.3.14",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "bun": "1.3.14"
+  }
+}
