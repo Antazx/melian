@@ -20,6 +20,7 @@ import { manifest, evidence } from "./manifest";
 
 const rootTests = [
   "tools/bootstrap.test.ts",
+  "tools/ci/doctor.test.ts",
   "tools/ci/fast.test.ts",
   "tools/ci/full.test.ts",
   "tools/ci/gate.test.ts",
@@ -59,6 +60,9 @@ function project(
   for (const path of [
     "package.json",
     "tools/ci/full.ts",
+    "tools/ci/doctor.ts",
+    "tools/ci/doctor-history.ts",
+    "tools/ci/doctor.json",
     "tools/ci/static-cache.ts",
     "tools/ci/gate.ts",
     "tools/ci/report.ts",
@@ -594,6 +598,7 @@ test("check:full blocks a passing job that leaves an unplanned report", () => {
   const clean = check();
   expect(clean.exitCode).toBe(0);
   expect(clean.stdout.toString()).toContain("ci-gate passed");
+  expect(clean.stdout.toString()).toContain("ci:doctor ");
   writeFileSync(
     file("tools/ci/gate.test.ts"),
     `

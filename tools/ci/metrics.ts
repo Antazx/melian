@@ -83,6 +83,9 @@ export const measurement = z
     }),
     mode: z.enum(["fast", "full", "affected"]),
     gate: z.enum(gateDecisions).optional(),
+    modelDownloads: count.optional(),
+    selectorMiss: z.boolean().optional(),
+    deterministicBuildMs: count.optional(),
     durationMs: count,
     jobs: z
       .array(jobMeasurement)
@@ -210,4 +213,25 @@ export function recordMetrics(
   } catch {
     console.warn("Local metrics history unavailable");
   }
+}
+// A paired selection can estimate avoidable job time, never elapsed time saved.
+export function avoidable(current: Measurement, history: Measurement[]) {
+  if (current.mode !== "full" || current.gate === "invalid_evidence")
+    return null;
+  const paired = history.filter(
+    (row) =>
+      row.candidate === current.candidate &&
+      row.mode === "affected" &&
+      row.gate !== "invalid_evidence",
+  );
+  if (!paired.length) return null;
+  return current.jobs
+    .filter((job) =>
+      paired.every((row) =>
+        row.jobs.some(
+          (other) => other.job === job.job && other.outcome === "not_affected",
+        ),
+      ),
+    )
+    .reduce((sum, job) => sum + job.durationMs, 0);
 }

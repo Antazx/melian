@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "thresholds": {
+    "window": 20,
+    "breaches": 5,
+    "suiteP95Ms": 60000,
+    "repeatMs": 30000,
+    "waitingMs": 30000,
+    "typesMs": 15000
+  },
+  "reviews": {}
+}
