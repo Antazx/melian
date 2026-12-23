@@ -265,7 +265,8 @@ axes. Each gets a separate scratch HOME and a unique request ID. The
 implementer cannot submit a review. Independence here means fresh processes
 and contexts, with no assurance about distinct human or provider accounts.
 
-Declare risk in the trusted policy even when the change looks small. Diff
+Declare risk in the trusted policy even when the change looks small.
+Permissions and critical CI changes always require protected review. Diff
 and path heuristics can raise the minimum and flag changed controls,
 weakened checks or exclusions. They cannot establish semantic safety.
 Review the full diff. A `protected` result requires separate operator
@@ -281,8 +282,10 @@ or check failure, follow `supervised-implementation` with the original
 `implement ... --supervised` command. The engine returns the finding codes
 and affected criterion numbers to `$loop-implement`. Confirm a new tree
 and repeat review. Each reviewer must explicitly report resolution of
-every open finding on the assigned axes. A transport outage after review
-preserves rejections and discards approval. All obligations
+every open finding on the assigned axes. Each finding has a distinct local
+ID, even if its category and criterion repeat. A transport outage after review
+preserves rejections and discards approval. Review time and assignments
+remain visible after a timeout or transport failure. All obligations
 and reviewer assignments run again. Base drift requires operator inspection
 and a fresh authorized scope. Preserve the existing worktree.
 

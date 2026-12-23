@@ -210,6 +210,12 @@ export function pilot(
 set -eu
 echo "$*" >> "$HOME/git-calls"
 case " $* " in
+*" ls-tree "*)
+ if test -f "$HOME/slow-final"; then
+   for request in "$HOME"/.codex/worktrees/*/review-*/request; do
+     if test -f "$request"; then sleep 3; fi
+   done
+ fi;;
 *" fetch "*)
  test ! -f "$HOME/fail-fetch" || exit 1
  exec /usr/bin/git -c "url.file://$HOME/remote.insteadOf=https://github.com/Antazx/melian.git" "$@";;

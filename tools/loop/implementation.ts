@@ -4,6 +4,7 @@ import { runIsolated } from "./isolation";
 import {
   reviewPolicy,
   reviewEvidence,
+  reviewTrace,
   assess,
   feedback,
   verifyContents,
@@ -223,6 +224,7 @@ const checkpoint = z
     tree: sha.optional(),
     evidence: ready.optional(),
     review: reviewEvidence.optional(),
+    reviewTrace: reviewTrace.optional(),
     feedback: feedback.optional(),
     skills: z.array(z.enum(skills)),
     elapsedMs: z.int().nonnegative(),
@@ -437,15 +439,11 @@ function reviewDecision(
     findings = [...(pendingFindings ?? [])];
     for (const report of review.reports) {
       for (const finding of report.findings) {
-        if (
-          !findings.some(
-            (f) =>
-              f.axis === report.axis &&
-              f.code === finding.code &&
-              f.criterion === finding.criterion,
-          )
-        )
-          findings.push({ ...finding, axis: report.axis });
+        findings.push({
+          ...finding,
+          axis: report.axis,
+          id: crypto.randomUUID(),
+        });
       }
     }
   }
@@ -547,13 +545,23 @@ export async function execute(
     )
       throw Error();
     permit(candidate);
-    let elapsedMs = previous.elapsedMs;
     const start = performance.now();
-    const remaining = () =>
-      policy.seconds * 1000 -
-      previous.elapsedMs -
-      Math.ceil(performance.now() - start);
-    const current = { ...previous, review: undefined };
+    let trackerMs = 0;
+    const elapsed = () =>
+      previous.elapsedMs + Math.ceil(performance.now() - start - trackerMs);
+    const remaining = () => policy.seconds * 1000 - elapsed();
+    const current: Checkpoint = {
+      ...previous,
+      review: undefined,
+      reviewTrace: undefined,
+    };
+    const budget = () =>
+      save(db, {
+        ...current,
+        reason: "budget",
+        next: "operator-review",
+        elapsedMs: elapsed(),
+      });
     save(db, { ...current, reason: "running", next: "operator-review" });
     try {
       verify(candidate);
@@ -577,17 +585,19 @@ export async function execute(
         approvedControls,
         z.string().parse(instructions["ponytail"]),
       );
-      elapsedMs += Math.ceil(performance.now() - start);
-      if (elapsedMs >= policy.seconds * 1000)
-        return save(db, {
-          ...current,
-          reason: "budget",
-          next: "operator-review",
-          elapsedMs,
-        });
+      current.reviewTrace = {
+        selection: review.selection,
+        assignments: review.assignments,
+      };
+      if (remaining() <= 0) return budget();
       const decision = reviewDecision(review, previous.feedback);
+      const trackerStart = performance.now();
       try {
-        checkScope();
+        try {
+          checkScope();
+        } finally {
+          trackerMs = performance.now() - trackerStart;
+        }
       } catch (error) {
         if (!(error instanceof TrackerUnavailable)) throw error;
         // Never lose a rejection or carry an approval across an offline restart.
@@ -596,7 +606,7 @@ export async function execute(
             ...current,
             ...decision,
             review,
-            elapsedMs,
+            elapsedMs: elapsed(),
             reason: "connectivity",
             prior: "review-blocked",
           });
@@ -606,14 +616,16 @@ export async function execute(
           reason: "connectivity",
           prior: "implemented",
           next: "independent-review",
-          elapsedMs,
+          elapsedMs: elapsed(),
         });
       }
       verify(candidate);
       verifyContents(path, candidate);
+      if (remaining() <= 0) return budget();
       return save(db, {
         ...current,
-        elapsedMs,
+        elapsedMs: elapsed(),
+        reviewTrace: undefined,
         review,
         ...decision,
       });
@@ -622,7 +634,7 @@ export async function execute(
         ...current,
         reason: "blocked",
         next: "operator-review",
-        elapsedMs: previous.elapsedMs + Math.ceil(performance.now() - start),
+        elapsedMs: elapsed(),
       });
       throw error;
     }

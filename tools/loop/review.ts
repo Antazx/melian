@@ -54,7 +54,7 @@ const code = z.enum([
   "standards",
 ]);
 const finding = z.strictObject({ code, criterion: z.int().positive() });
-export const feedback = z.array(finding.extend({ axis }));
+export const feedback = z.array(finding.extend({ axis, id: z.uuid() }));
 const report = z
   .strictObject({
     axis,
@@ -85,9 +85,20 @@ export const reviewEvidence = z.strictObject({
   reports: z.array(report.safeExtend({ reviewer: z.uuid() })),
   githubApprovals: z.literal("unverified"),
   controls: z.array(
-    z.enum(["check-change", "protected-path", "exclusion", "weakening"]),
+    z.enum([
+      "check-change",
+      "protected-path",
+      "exclusion",
+      "weakening",
+      "permissions",
+      "critical-ci",
+    ]),
   ),
   result: z.enum(["passed", "checks", "rejected", "incomplete", "protected"]),
+});
+export const reviewTrace = reviewEvidence.pick({
+  selection: true,
+  assignments: true,
 });
 type Evidence = z.infer<typeof reviewEvidence>;
 type Context = {
@@ -174,6 +185,8 @@ function protectedChanges(
     .split("\0")
     .filter(Boolean);
   const controls: Evidence["controls"] = [];
+  if (policy.risk === "permissions" || policy.risk === "critical-ci")
+    controls.push(policy.risk);
   if (
     policy.checks.some((c) => paths.includes(c.path)) ||
     paths.some((file) =>

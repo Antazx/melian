@@ -18,11 +18,12 @@ function candidate(
   edit = "echo good > value.ts",
   gap = false,
   withCompiler = false,
+  seconds = 60,
 ) {
   const p = pilot(
     {
       files: ["value.ts", "verify.sh", ".prettierignore", "bunfig.toml"],
-      seconds: 60,
+      seconds,
       attempts: 4,
       decisions: [],
       review: {
@@ -134,7 +135,7 @@ test("security scope dispatches two distinct $code-review processes pinned to th
 test("a blocking finding requires a follow-up commit and fresh checks and reports", () => {
   const p = candidate();
   p.reviewer(
-    'report.reports[1]={axis:"specification",verdict:"reject",findings:[{code:"missing-test",criterion:1}]}',
+    'report.reports[1]={axis:"specification",verdict:"reject",findings:[{code:"missing-test",criterion:1},{code:"missing-test",criterion:1}]}',
   );
   const blocked = p.review();
   expect(blocked.code).toBe(1);
@@ -152,7 +153,7 @@ echo 'test -f value.ts || exit 1' >> verify.sh`);
   const corrected = p.commit();
   expect(p.git(p.tree, "rev-parse", "HEAD^")).toBe(p.head);
   expect(p.run("status").out).not.toContain('"review":');
-  p.reviewer("report.resolved=[]");
+  p.reviewer("report.resolved=report.resolved.slice(0,1)");
   const unresolved = p.review();
   expect(unresolved.code).toBe(1);
   expect(JSON.parse(unresolved.out)).toMatchObject({
@@ -334,6 +335,7 @@ test("a transport failure after review discards approvals and permits a fresh re
     reason: "connectivity",
   });
   expect(p.run("status").out).not.toContain('"review":');
+  expect(p.run("status").out).toContain('"assignments":');
   expect(p.review().code).toBe(0);
   expect(p.requests()).toHaveLength(2);
 }, 20000);
@@ -371,4 +373,27 @@ test("an outage cannot erase a rejection received before the final scope check",
   expect(p.review().code).toBe(1);
   expect(p.requests()).toHaveLength(1);
   expect(p.run("status").out).toContain("missing-test");
+}, 20000);
+
+test("an explicit permissions risk requires protected review even on a neutral path", () => {
+  const p = candidate({ risk: "permissions" });
+  const result = p.review();
+  expect(result.code).toBe(1);
+  expect(JSON.parse(result.out)).toMatchObject({
+    review: { result: "protected", controls: ["permissions"] },
+  });
+  expect(p.requests()).toHaveLength(2);
+  expect(p.review("--approve-controls", p.sha, p.head).code).toBe(0);
+}, 20000);
+
+test("late local verification consumes the review budget and preserves assignments without approvals", () => {
+  const p = candidate({}, passing, undefined, false, false, 3);
+  p.signal("slow-final");
+  const result = p.review();
+  expect(result.code).toBe(1);
+  expect(JSON.parse(result.out)).toMatchObject({
+    reason: "budget",
+    reviewTrace: { selection: "ordinary" },
+  });
+  expect(result.out).not.toContain('"review":');
 }, 20000);
