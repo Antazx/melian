@@ -177,6 +177,7 @@ test("unknown scope, missing or shallow history and global inputs always require
       "docs",
       "architecture",
       "tests",
+      "hooks-tests",
       "loop-format",
       "loop-types",
       "loop-tests",
@@ -245,6 +246,7 @@ test("functional changes follow cyclic imports, fixture and contract owners and 
     "docs",
     "architecture",
     "tests",
+    "hooks-tests",
   ]);
   expect(plan.obligations.find((item) => item.job === "tests")).toMatchObject({
     job: "tests",

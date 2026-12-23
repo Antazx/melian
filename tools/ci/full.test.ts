@@ -14,6 +14,17 @@ import { join, resolve } from "node:path";
 import { parseJUnit } from "./junit";
 import { manifest, evidence } from "./manifest";
 
+const rootTests = [
+  "tools/bootstrap.test.ts",
+  "tools/ci/fast.test.ts",
+  "tools/ci/full.test.ts",
+  "tools/ci/hooks.test.ts",
+  "tools/ci/impact.test.ts",
+  "tools/ci/offline.test.ts",
+  "tools/ci/supply-chain.test.ts",
+];
+const hookTests = ["tools/ci/hooks.integration.ts"];
+
 const fixtures: string[] = [];
 afterEach(() => {
   for (const cwd of fixtures.splice(0)) rmSync(cwd, { recursive: true });
@@ -51,22 +62,17 @@ function project() {
       file("node_modules/" + dependency),
     );
   writeFileSync(file(".gitignore"), "node_modules/\ntmp/\n");
+  for (const name of [...rootTests, ...hookTests])
+    writeFileSync(
+      file(name),
+      'import {test} from "bun:test";test("fixture",()=>{});',
+    );
   writeFileSync(
     file("tools/ci/full.test.ts"),
     `import { expect, test } from "bun:test";
 test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeGreaterThan(0));`,
   );
-  for (const name of [
-    "tools/ci/fast.test.ts",
-    "tools/bootstrap.test.ts",
-    "tools/ci/impact.test.ts",
-    "tools/ci/offline.test.ts",
-    "tools/ci/supply-chain.test.ts",
-  ])
-    writeFileSync(
-      file(name),
-      'import {test} from "bun:test";test("fixture",()=>{});',
-    );
+
   expect(run("git", "init", "-q").exitCode).toBe(0);
   expect(run("git", "add", ".").exitCode).toBe(0);
   expect(
@@ -109,15 +115,17 @@ test("check:full declares the candidate, tests and absent products before execut
     job: "tests",
     suite: "root",
     shard: 1,
-    files: [
-      "tools/bootstrap.test.ts",
-      "tools/ci/fast.test.ts",
-      "tools/ci/full.test.ts",
-      "tools/ci/impact.test.ts",
-      "tools/ci/offline.test.ts",
-      "tools/ci/supply-chain.test.ts",
-    ],
+    files: rootTests,
     artifact: "tests.json",
+    required: true,
+    reason: "full",
+  });
+  expect(plan.obligations).toContainEqual({
+    job: "hooks-tests",
+    suite: "hooks",
+    shard: 1,
+    files: hookTests,
+    artifact: "hooks-tests.json",
     required: true,
     reason: "full",
   });
@@ -142,7 +150,11 @@ test("check:full declares the candidate, tests and absent products before execut
   }
   expect(report("tests")).toMatchObject({
     outcome: "passed",
-    counts: { passed: 6, failed: 0, skipped: 0 },
+    counts: { passed: rootTests.length, failed: 0, skipped: 0 },
+  });
+  expect(report("hooks-tests")).toMatchObject({
+    outcome: "passed",
+    counts: { passed: hookTests.length, failed: 0, skipped: 0 },
   });
   expect(report("local-filter")).toMatchObject({
     outcome: "intentionally_skipped",
@@ -173,7 +185,7 @@ test("a failing test changes the candidate and cannot leak its output into evide
     outcome: "failed",
     reason: "nonzero-exit",
     counts: {
-      passed: 6,
+      passed: rootTests.length,
       failed: 1,
       skipped: 0,
       additional: { passed: 0, failed: 1, skipped: 0 },
@@ -195,6 +207,17 @@ test("removing a required test file blocks the suite even when other tests still
   });
 });
 
+test("missing hook integration blocks the full run independently of root tests", () => {
+  const { check, file } = project();
+  rmSync(file("tools/ci/hooks.integration.ts"));
+  const { report } = check();
+  expect(report("tests").outcome).toBe("passed");
+  expect(report("hooks-tests")).toMatchObject({
+    outcome: "failed",
+    reason: "required-capability-missing",
+  });
+});
+
 test("versioned evidence rejects malformed fields and distinguishes each outcome", () => {
   const { plan, report } = project().check();
   const valid = report("tests");
@@ -208,7 +231,7 @@ test("versioned evidence rejects malformed fields and distinguishes each outcome
     { version: 2 },
     { counts: { ...valid.counts, failed: 1 } },
     { counts: { ...valid.counts, passed: 0 } },
-    { counts: { ...valid.counts, passed: (valid.counts?.passed ?? 0) + 1 } },
+    { counts: { ...valid.counts, passed: rootTests.length + 1 } },
     { counts: { ...valid.counts, byFile: [] } },
     { counts: null },
     { suite: "loop" },
@@ -267,7 +290,7 @@ test("each required file must actually run a test", () => {
     expect(root).toMatchObject({
       outcome: "failed",
       reason: "empty-suite",
-      counts: { passed: 5, failed: 0, skipped },
+      counts: { passed: rootTests.length - 1, failed: 0, skipped },
     });
     expect(root.counts?.byFile).toContainEqual({
       file: "tools/ci/fast.test.ts",
