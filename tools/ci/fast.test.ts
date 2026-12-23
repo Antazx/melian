@@ -71,6 +71,7 @@ test("check:fast reports type, lint, dependency and architecture failures in a d
       "tools/ci/commands.ts",
       "tools/ci/docs.ts",
       "tools/loop/boundaries.ts",
+      "tools/loop/imports.ts",
     ])
       copyFileSync(file, join(project, file));
     symlinkSync(resolve("node_modules"), join(project, "node_modules"));

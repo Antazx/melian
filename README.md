@@ -103,11 +103,13 @@ git config --local core.hooksPath .githooks
   copy of the index and leaves partial edits, untracked files and the
   actual index alone. No automatic fixes or stashing.
 - Pre-push requires a clean checkout of the revision being pushed.
-  Until affected checks exist it runs all available local checks.
   [Offline validation](#offline-validation-on-macos-arm64) runs
   `check:fast` under network isolation. The hook then inspects the
   [dependency and action inventory](tools/ci/supply-chain.ts) of that
-  exact commit and runs [`check:full`](#full-local-validation).
+  exact commit and runs [`check:affected`](docs/impact.md). Fetch the
+  target before pushing. For a stacked PR use
+  `MELIAN_PUSH_BASE=origin/parent git push` with its real target.
+  Uncertain scope runs all jobs once through the affected runner.
   The inventory checks action pins locally. External advisory evidence
   remains unavailable.
 - Failures and missing tools block the operation. Hooks report the

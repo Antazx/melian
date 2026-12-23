@@ -23,13 +23,23 @@ type Repository = {
 };
 
 export function repository(
-  options: { offline?: string; workflow?: string; full?: string } = {},
+  options: {
+    offline?: string;
+    workflow?: string;
+    affected?: string;
+    pushBase?: string;
+  } = {},
 ): Repository {
   const cwd = mkdtempSync(join(tmpdir(), "melian-hooks-"));
   function git(...args: string[]) {
     const result = Bun.spawnSync(["/usr/bin/git", ...args], {
       cwd,
-      env: { HOME: cwd, PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1" },
+      env: {
+        HOME: cwd,
+        MELIAN_PUSH_BASE: options.pushBase,
+        PATH: "/usr/bin:/bin",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
     });
     return {
       status: result.exitCode,
@@ -79,10 +89,10 @@ export function repository(
       write("tools/ci/verify-offline.sh", options.offline);
       must("add", "tools/ci/verify-offline.sh");
     }
-    if (options.full) {
+    if (options.affected) {
       write(
         "package.json",
-        JSON.stringify({ scripts: { "check:full": options.full } }),
+        JSON.stringify({ scripts: { "check:affected": options.affected } }),
       );
       must("add", "package.json");
     }
@@ -91,7 +101,39 @@ export function repository(
       write(".github/workflows/check.yml", options.workflow);
       must("add", ".github/workflows/check.yml");
     }
+    if (options.pushBase) {
+      cpSync(
+        "node_modules/typescript",
+        join(cwd, "tools/loop/node_modules/typescript"),
+        { recursive: true },
+      );
+      for (const name of [
+        "tools/loop/imports.ts",
+        "package.json",
+        "tools/ci/docs.ts",
+        "tools/ci/impact.ts",
+        "tools/ci/impact-graph.ts",
+        "tools/ci/full.ts",
+        "tools/ci/gate.ts",
+        "tools/ci/static-cache.ts",
+        "tools/ci/junit.ts",
+        "tools/ci/manifest.ts",
+        "tools/ci/commands.ts",
+      ])
+        copyFileSync(name, join(cwd, name));
+      must("add", "package.json", "tools/ci", "tools/loop/imports.ts");
+      write(
+        ".git/info/exclude",
+        "node_modules\n.melian-tools\nLibrary/Caches/\n",
+      );
+    }
     must("commit", "-qm", "base");
+    if (options.pushBase) {
+      must("update-ref", "refs/remotes/origin/stack", "HEAD");
+      write("README.md", "# Layer\n");
+      must("add", "README.md");
+      must("commit", "-qm", "documentation");
+    }
     must("config", "--local", "core.hooksPath", ".githooks");
     return { cwd, git, must, write, clean };
   } catch (error) {

@@ -22,6 +22,7 @@ const rootTests = [
   "tools/ci/full.test.ts",
   "tools/ci/gate.test.ts",
   "tools/ci/hooks.test.ts",
+  "tools/ci/impact.test.ts",
   "tools/ci/offline.test.ts",
   "tools/ci/supply-chain.test.ts",
 ];
@@ -272,7 +273,7 @@ test("versioned evidence rejects malformed fields and distinguishes each outcome
       reason: "outside-scope",
       counts: null,
     }).success,
-  ).toBe(true);
+  ).toBe(false);
   for (const [outcome, reason] of [
     ["passed", "completed"],
     ["failed", "nonzero-exit"],
