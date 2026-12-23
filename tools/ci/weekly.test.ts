@@ -13,6 +13,8 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { combine, readHolds } from "./weekly-history";
+
 const previewSchema = z.object({
   impact: z.object({ reason: z.string() }),
   obligations: z.array(z.object({ job: z.string(), required: z.boolean() })),
@@ -245,6 +247,17 @@ test("a docs-only selection misses a broken required check and stays suspended a
   }
 }, 30000);
 
+test("independent misses accumulate without releasing prior scopes", () => {
+  const prior = combine("none", "loop");
+  expect(combine(prior)).toBe("loop");
+  const mixed = combine(prior, "documentation");
+  expect(mixed).toBe("documentation-loop");
+  expect(combine(mixed, "loop")).toBe(mixed);
+  expect(combine(mixed, "functional")).toBe("all");
+  expect(combine("all", "loop")).toBe("all");
+  expect(() => combine("unknown")).toThrow();
+});
+
 test("hosted selection requires recent, consecutive schedule evidence and retains a failed scope", () => {
   const root = mkdtempSync(join(tmpdir(), "melian-weekly-history-"));
   try {
@@ -264,19 +277,7 @@ test("hosted selection requires recent, consecutive schedule evidence and retain
       expired: false,
       workflow_run: { id: 123 },
     };
-    const configured = join(root, "weekly-history.ts");
-    symlinkSync(resolve("node_modules"), join(root, "node_modules"));
-    const policy = readFileSync("tools/ci/weekly-history.ts", "utf8");
-    function resolveThrough(number: number) {
-      writeFileSync(
-        configured,
-        policy.replace(
-          /const resolvedThrough: number = [0-9]+;/,
-          "const resolvedThrough: number = " + number + ";",
-        ),
-      );
-    }
-    resolveThrough(0);
+    let reviewedThrough = 0;
     const history = (
       number: number,
       previous: unknown = run,
@@ -287,18 +288,19 @@ test("hosted selection requires recent, consecutive schedule evidence and retain
         join(root, "artifacts.json"),
         JSON.stringify({ total_count: 1, artifacts: [source] }),
       );
-      const child = Bun.spawnSync([
-        process.execPath,
-        "--no-install",
-        "--no-env-file",
-        configured,
-        root,
-        String(number),
-      ]);
-      expect(child.exitCode).toBe(0);
-      return child.stdout.toString().trim();
+      return readHolds(root, number, reviewedThrough);
     };
     expect(history(1, null, null)).toBe("none");
+    const child = Bun.spawnSync([
+      process.execPath,
+      "--no-install",
+      "--no-env-file",
+      "tools/ci/weekly-history.ts",
+      root,
+      "0",
+    ]);
+    expect(child.exitCode).toBe(0);
+    expect(child.stdout.toString().trim()).toBe("all");
     expect(history(8)).toBe("documentation");
     expect(history(0)).toBe("documentation");
     for (const number of [0, 8]) {
@@ -334,7 +336,7 @@ test("hosted selection requires recent, consecutive schedule evidence and retain
       { ...artifact, name: "weekly-123-1-../outside" },
     ])
       expect(history(8, run, bad)).toBe("all");
-    resolveThrough(6);
+    reviewedThrough = 6;
     expect(history(7, { ...run, run_number: 6 }, artifact)).toBe("none");
     const clear = { ...artifact, name: "weekly-123-1-none" };
     for (const consumer of [0, 8]) {

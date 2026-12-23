@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { rejects } from "node:assert/strict";
 import {
   copyFileSync,
   cpSync,
@@ -6,22 +7,25 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { affectedManifest } from "./impact";
+import { affectedManifest, affectedPlan } from "./impact";
+import { runValidation } from "./validation";
 import { measurement } from "./metrics";
 import { evidence, evidenceFor, obligations as requiredJobs } from "./manifest";
+import { checkedShardCoverage } from "./shards-fixture";
 
 const fixtures: string[] = [];
 afterEach(() => {
   for (const dir of fixtures.splice(0)) rmSync(dir, { recursive: true });
 });
 
-function project(baseRef = "") {
+function project(baseRef = "", fullCoverageBase?: string) {
   const cwd = mkdtempSync(join(tmpdir(), "melian-impact-"));
   fixtures.push(cwd);
   const file = (name: string) => join(cwd, name);
@@ -34,6 +38,7 @@ function project(baseRef = "") {
       cwd,
       env: {
         GITHUB_BASE_REF: baseRef,
+        MELIAN_COVERAGE_BASE: fullCoverageBase,
         HOME: file("tmp"),
         PATH: "/usr/bin:/bin",
         TMPDIR: file("tmp"),
@@ -121,6 +126,19 @@ test("documentation edits run only the announced docs job and record excluded jo
   const { dir } = evidencePaths(result.stdout.toString());
   const raw = (job: string) => readFileSync(join(dir, job + ".json"), "utf8");
   expect(JSON.parse(raw("manifest"))).toMatchObject({ impact, obligations });
+  const excluded = obligations.find((item) => item.job === "tests");
+  expect(excluded).toMatchObject({
+    safety: ["ci-forced-false-negative"],
+    required: false,
+    reason: "outside-scope",
+  });
+  const skipped = evidenceFor(obligations).parse(JSON.parse(raw("tests")));
+  expect(skipped.safety).toBeUndefined();
+  expect(skipped.coverage).toBeUndefined();
+  expect(
+    evidenceFor(obligations).safeParse({ ...skipped, safety: excluded?.safety })
+      .success,
+  ).toBe(false);
   for (const [job, outcome] of [
     ["docs", "passed"],
     ["tests", "not_affected"],
@@ -215,7 +233,9 @@ test("the selected parent excludes earlier layers and follows a moving base", ()
     mergeBase: base,
     reason: "global-input",
   });
-  expect(preview("--base", "stack").impact).toMatchObject({
+  const stacked = preview("--base", "stack");
+  expect(stacked.candidate.coverageBase).toBe(first);
+  expect(stacked.impact).toMatchObject({
     mergeBase: first,
     files: ["docs/second.md", "docs/third.md"],
     reason: "documentation",
@@ -273,6 +293,7 @@ test("unknown scope, missing or shallow history and global inputs always require
   put("docs/a.md", "# A\n");
   full("incomplete-history", "--base", "missing");
   expect(preview("--base", "missing").impact.files).toEqual(["docs/a.md"]);
+  expect(preview("--base", "missing").candidate.coverageBase).toBeNull();
   put("mystery.xyz", "synthetic");
   full("ambiguous");
   put("tools/ci/config.json", "{}");
@@ -542,6 +563,12 @@ test("the manifest refuses contradictory history, files, components or obligatio
         impact: { ...plan.impact, ...patch },
       }).success,
     ).toBe(false);
+  expect(
+    affectedManifest.safeParse({
+      ...plan,
+      candidate: { ...plan.candidate, coverageBase: null },
+    }).success,
+  ).toBe(false);
   expect(affectedManifest.safeParse({ ...plan, obligations: [] }).success).toBe(
     false,
   );
@@ -702,21 +729,183 @@ test("affected checks and their gate replay reject the full runner's local cache
 });
 
 test("holds cover every affected component even when another change takes precedence", () => {
-  const { put, preview } = project();
-  put(".git/melian-audit-documentation", "");
-  put("tools/loop/mission.ts", "export const work = 1;\n");
-  expect(preview().impact.reason).toBe("loop");
-  put("README.md", "# Edited\n");
-  expect(preview().impact.reason).toBe("audit-hold");
-  expect(
-    preview().obligations.find((row) => row.job === "lint")?.required,
-  ).toBe(true);
-  put("src/alpha/index.ts", "export const x = 1;\n");
-  expect(preview().impact.reason).toBe("audit-hold");
+  const first = project();
   const other = project();
-  other.put(".git/melian-audit-loop", "");
-  other.put("src/alpha/index.ts", "export const x = 1;\n");
-  expect(other.preview().impact.reason).toBe("functional");
-  other.put("tools/loop/mission.ts", "export const work = 1;\n");
-  expect(other.preview().impact.reason).toBe("audit-hold");
+  const root = process.cwd();
+  try {
+    process.chdir(first.file("."));
+    first.put(".git/melian-audit-documentation", "");
+    first.put("tools/loop/mission.ts", "export const work = 1;\n");
+    expect(affectedPlan(first.base).impact.reason).toBe("loop");
+    first.put("README.md", "# Edited\n");
+    const plan = affectedPlan(first.base);
+    expect(plan.impact.reason).toBe("audit-hold");
+    expect(plan.obligations.find((row) => row.job === "lint")?.required).toBe(
+      true,
+    );
+    first.put("src/alpha/index.ts", "export const x = 1;\n");
+    expect(affectedPlan(first.base).impact.reason).toBe("audit-hold");
+    process.chdir(other.file("."));
+    other.put(".git/melian-audit-loop", "");
+    other.put("src/alpha/index.ts", "export const x = 1;\n");
+    expect(affectedPlan(other.base).impact.reason).toBe("functional");
+    other.put("tools/loop/mission.ts", "export const work = 1;\n");
+    expect(affectedPlan(other.base).impact.reason).toBe("audit-hold");
+  } finally {
+    process.chdir(root);
+  }
 }, 15000);
+
+test("shared validation reconciles affected reports and rejects a substituted evidence directory", async () => {
+  const { file, base, put } = project();
+  const root = process.cwd();
+  try {
+    process.chdir(file("."));
+    const request = {
+      command: "check:affected",
+      base,
+      root: realpathSync(file("tmp")),
+      hosted: true,
+    } as const;
+    put("README.md", "# Edited\n");
+    const result = await runValidation(request);
+    expect(result.decision).toBe("passed");
+    expect(result.plan.candidate.coverageBase).toBe(base);
+    expect(result.jobs.find(({ item }) => item.job === "docs")).toMatchObject({
+      sample: { outcome: "passed" },
+      row: { outcome: "passed" },
+    });
+    put("README.md", "# Edited\n[broken](missing.md)\n");
+    expect((await runValidation(request)).decision).toBe("failed");
+    put(
+      "package.json",
+      JSON.stringify({
+        scripts: { "check:affected": "echo Evidence: . && true" },
+      }),
+    );
+    await rejects(runValidation(request));
+  } finally {
+    process.chdir(root);
+  }
+}, 15000);
+
+test("affected coverage and gate replay use only the selected stack layer", () => {
+  const { file, put, git, commit, check, run } = project(
+    "",
+    "invalid-full-override",
+  );
+  put(
+    "tools/ci/commands.ts",
+    'export const execution = { tests: {shards: 2} }; export const fullCommands = [["tests", "test"]]; export function commandDirectory() {return ".";}',
+  );
+  for (const item of requiredJobs)
+    if (item.suite === "root")
+      for (const file of item.files)
+        put(file, 'import {test} from "bun:test";test("fixture",()=>{});');
+  put(
+    "tools/ci/gate.test.ts",
+    'import {test,expect} from "bun:test"; import {probe} from "./coverage-probe";test("ci-forced-false-negative",()=>expect(probe(true)).toBe(1));',
+  );
+  put(
+    "src/rules/value.ts",
+    "export function value(flag:boolean) {\n if (flag) return 1;\n return 0;\n}\n",
+  );
+  put(
+    "tests/rules/value.test.ts",
+    'import {test,expect} from "bun:test";import {value} from "../../src/rules/value";test("value",()=>expect(value(true)).toBe(1));',
+  );
+  const parent = commit();
+  git("branch", "stack", parent);
+  put(
+    "src/rules/value.ts",
+    "export function value(flag:boolean) {\n if (flag) return 1 + 0; // PRIVATE-SENTINEL\n return 0;\n}\n",
+  );
+  const head = commit();
+  const result = check("affected", "--base", "stack");
+  expect(result.exitCode).toBe(0);
+  const { dir, receipt } = evidencePaths(result.stdout.toString());
+  const plan: unknown = JSON.parse(
+    readFileSync(join(dir, "manifest.json"), "utf8"),
+  );
+  expect(plan).toMatchObject({
+    candidate: { coverageBase: parent },
+    impact: { mergeBase: parent },
+  });
+  const coverage = checkedShardCoverage((artifact) =>
+    readFileSync(join(dir, artifact), "utf8"),
+  );
+  expect(coverage?.changedLines).toEqual({
+    hit: 1,
+    total: 1,
+    unmeasuredFiles: 0,
+  });
+  expect(
+    run(process.execPath, "--no-install", "run", "ci:gate", dir, receipt)
+      .exitCode,
+  ).toBe(0);
+
+  const hosted = run(
+    process.execPath,
+    "--no-install",
+    "--no-env-file",
+    "tools/ci/hosted.ts",
+    "check:affected",
+    head,
+    parent,
+    file("tmp"),
+  );
+  expect(hosted.exitCode).toBe(0);
+  const report = readFileSync(file("tmp/melian-evidence.json"), "utf8");
+  const summary = readFileSync(file("tmp/melian-summary.md"), "utf8");
+  expect(JSON.parse(report)).toMatchObject({
+    accepted: true,
+    coverage: {
+      changedLines: { hit: 1, total: 1, unmeasuredFiles: 0 },
+      changedBranches: "unavailable",
+      criticalLines: "never-introduced",
+    },
+    safety: ["ci-forced-false-negative"],
+  });
+  expect(summary).toContain("Changed lines 1/1 · unmeasured files 0");
+  expect(summary).toContain(
+    "changed branches unavailable · critical lines never-introduced",
+  );
+  expect(summary).toContain("Safety cases passed · ci-forced-false-negative");
+  expect(report + summary).not.toContain("PRIVATE-SENTINEL");
+  expect(report + summary).not.toContain("src/rules/value.ts");
+  expect(report + summary).not.toContain("tools/ci/gate.test.ts");
+
+  put(
+    "tools/ci/commands.ts",
+    'export const execution = { tests: {shards: 2} }; export const fullCommands = [["tests", "test"], ["lint", "missing-tool.ts"]]; export function commandDirectory() {return ".";}',
+  );
+  const unavailable = file("tmp/unavailable");
+  mkdirSync(unavailable);
+  const failed = run(
+    process.execPath,
+    "--no-install",
+    "--no-env-file",
+    "tools/ci/hosted.ts",
+    "check:affected",
+    commit(),
+    parent,
+    unavailable,
+  );
+  expect(failed.exitCode).toBe(1);
+  const read = (name: string) => readFileSync(join(unavailable, name), "utf8");
+  const denied: unknown = JSON.parse(read("melian-evidence.json"));
+  expect(denied).toMatchObject({ accepted: false });
+  expect(denied).not.toHaveProperty("safety");
+  expect(denied).not.toHaveProperty("coverage");
+  expect(read("melian-summary.md")).not.toMatch(/Changed lines|Safety cases/);
+  const metrics = measurement.parse(JSON.parse(read("melian-metrics.json")));
+  expect(metrics.gate).toBe("infrastructure_failure");
+  expect(metrics.jobs.find(({ job }) => job === "lint")?.outcome).toBe(
+    "infrastructure_failure",
+  );
+  expect(
+    metrics.jobs
+      .filter(({ job }) => job === "tests")
+      .map(({ outcome }) => outcome),
+  ).toEqual(["passed", "passed"]);
+}, 25000);

@@ -45,16 +45,20 @@ export function combine(prior: string, miss?: string): Holds {
 }
 
 // Zero denotes a PR. Only the next scheduled audit can acknowledge a repair.
-function history(root: string, number: number): Holds {
-  if (number === 1 || number === resolvedThrough + 1) return "none";
+export function readHolds(
+  root: string,
+  number: number,
+  reviewedThrough: number,
+): Holds {
+  if (number === 1 || number === reviewedThrough + 1) return "none";
   try {
     const read = (file: string): unknown =>
       JSON.parse(readFileSync(join(root, file), "utf8"));
     const run = previousRun.parse(read("run.json"));
     // A failed recovery cannot attest that the previous fixes worked.
     if (
-      resolvedThrough > 0 &&
-      run.run_number === resolvedThrough + 1 &&
+      reviewedThrough > 0 &&
+      run.run_number === reviewedThrough + 1 &&
       run.conclusion !== "success"
     )
       return "all";
@@ -83,5 +87,5 @@ if (import.meta.main) {
   const [folder, number] = z
     .tuple([z.string().min(1), z.coerce.number().int().nonnegative()])
     .parse(process.argv.slice(2));
-  console.log(history(folder, number));
+  console.log(readHolds(folder, number, resolvedThrough));
 }

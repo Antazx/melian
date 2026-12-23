@@ -90,7 +90,10 @@ A missing history is insufficient evidence for trends. It never clears
   resource accounting. These figures do not measure simultaneous whole-tree
   memory or total machine utilization. Missing observations remain null.
 - Discovered tests include skipped cases. Executed tests exclude skips
-  and cache hits. If no suite was selected or any selected suite lacks
+  and cache hits. A root suite that fails the changed-line threshold retains
+  its executed count and reports `coverage-below-target`. Only full and
+  affected validation collect [coverage evidence](ci-gate.md#coverage-and-mandatory-safety-evidence).
+  If no suite was selected or any selected suite lacks
   a valid report, totals are unknown (`null` in JSON and `—` in the
   terminal and HTML). Available counts remain visible per job. Runs with
   only cached or excluded jobs retain that status. Flakes and hits are

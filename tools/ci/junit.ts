@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import type { z } from "zod";
-import { counts, type Verdict } from "./manifest";
+import { counts, safetyCases, type Verdict } from "./manifest";
 
 // Ask the system XML parser for numeric results only. Never return names,
 // diagnostics, paths or failure details from the untrusted report.
@@ -43,7 +43,15 @@ export function parseJUnit(
     xml.includes("\0")
   )
     throw Error();
-  const fields = [`boolean(${valid})`, ...measures("//testcase")];
+  let checks = valid;
+  for (const { id, file } of safetyCases) {
+    if (!files.includes(file)) continue;
+    if (!/^[a-z-]+$/.test(id)) throw Error();
+    const matches = `//testcase[@file='${relative(cwd, file)}' and @name='${id}']`;
+    checks += ` and (/testsuites/@failures>0 or
+      (count(${matches})=1 and ${matches}[not(*) and @assertions>0]))`;
+  }
+  const fields = [`boolean(${checks})`, ...measures("//testcase")];
   const known: string[] = [];
   for (const file of files) {
     const local = relative(cwd, file);
