@@ -1,11 +1,12 @@
-# Supervised mission start (#24)
+# Supervised mission start and claim (#24, #25)
 
 Use a trusted runner checkout separate from the target clone. Run commands
 from this directory with a trusted PATH, HOME, Git configuration and gh
 session. Never load shell settings or dependencies from the target.
 The only supported scope is Antazx/melian #3 under #2, targeting develop.
-This CLI only reads GitHub and records eligibility. It cannot claim, edit,
-publish, merge or close. A later supervised claim must recheck the snapshot.
+Start and status are read-only on GitHub. Only an explicitly approved claim
+can add the verified operator as assignee. No command starts implementation,
+publishes a branch, merges or closes an issue.
 
 ## Provision and test
 
@@ -60,8 +61,73 @@ bodies, parent context, target path and policy (including runner source).
 These identify revisions without retaining tracker text. They cannot reconstruct
 deleted content. Status reads locally even when GitHub is offline. A nonzero
 exit means stop and inspect the policy, eligibility, connectivity and existing
-state. Preserve existing or damaged state. Recovery and claims are deferred.
+state. Preserve existing or damaged state. Use the recovery steps below for a pending claim.
 
 The pilot expects no native prerequisites. Any listed dependency, even
 a closed issue, blocks startup until integration evidence can be verified
 under [ADR 0005](../../docs/adr/0005-verify-ticket-completion.md).
+
+## Claim and prepare a worktree
+
+Use a trusted standalone clone and trusted Git configuration, hooks and
+credential helpers. Review the ID, account, repository, requirements and
+develop SHA printed by start. Only approve the real pilot when authorized.
+Replace the placeholder with that exact mission UUID.
+
+```sh
+./loop claim MISSION_UUID /absolute/path/to/clone --approve-assignment
+./loop status
+```
+
+The approval covers one additive GitHub assignment request for #3. GitHub
+cannot reserve an unassigned issue atomically. The runner checks ownership
+before and after the request and again before handoff. An unexpected owner,
+multiple assignees or changed scope stops preparation. The project SQLite
+writer lock excludes concurrent claim processes on this machine. A lock
+file can remain after exit. The operating system releases the lock.
+
+The runner fetches develop from origin and requires GitHub, FETCH_HEAD and
+origin/develop to match the frozen SHA. It creates branch
+`codex/mission-UUID` at that commit in
+`~/.codex/worktrees/mission-UUID/melian`. The original checkout stays in
+place. The prepared result names the path and branch. Status shows the last
+local checkpoint and grants no permission to edit.
+
+### Interrupted operations
+
+Inspect status first. To reconcile a recorded intent, omit the approval.
+
+```sh
+./loop claim MISSION_UUID /absolute/path/to/clone
+```
+
+- `claiming` requires the approved account as sole assignee. An unknown
+  response never results in an automatic second POST.
+- `denied` and `contested` require operator review. The runner records a
+  rejection if GitHub reports a refusal or the assignment response conflicts
+  with the approved issue and sole owner. It will not repeat the write.
+- `claimed` requires a fresh successful fetch before creating a worktree.
+- `creating` reconciles the Git registration, branch, checkout and index.
+  Creation can proceed if both the path and branch are absent.
+- `verifying` rechecks a previously prepared checkout. A missing or
+  conflicting checkout stops the handoff. Preserve it for manual inspection.
+- `prepared` records a successful handoff. Repeating claim fetches develop again and revalidates it
+  without resetting the branch or discarding edits.
+
+A nonzero exit always stops work. Do not remove the database or retry
+a write to recover. Inspect conflicting evidence with the maintainer.
+Older read-only snapshots remain inspectable. Their policy fingerprints
+do not authorize the updated runner.
+
+The CLI tests use local Git remotes and a simulated tracker. They interrupt
+the runner after each external effect and exercise concurrent claims,
+fetch failure and preservation of local changes. No live assignment is tested.
+
+### Delivery review (#25)
+
+The pilot still has one consumer, one tracker and one supervised mission.
+Process recovery has been exercised locally with simulated assignments.
+No need for scheduled recovery, parallel implementations or a separate
+distribution was established. Revisit these decisions at the next delivery
+or when an [extraction trigger](../../docs/adr/0009-keep-development-tools-extractable.md)
+appears.

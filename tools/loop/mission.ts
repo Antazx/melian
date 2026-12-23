@@ -1,3 +1,4 @@
+import { runCommand, fetchBase, destination, prepareTree } from "./worktree";
 import { Database } from "bun:sqlite";
 import { readFileSync, realpathSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
@@ -42,16 +43,6 @@ function hash(data: unknown) {
     .digest("hex");
 }
 
-function runCommand(command: string[]) {
-  const result = Bun.spawnSync(command, {
-    stdin: "ignore",
-    stderr: "ignore",
-    timeout: 15000,
-  });
-  if (result.exitCode !== 0) throw Error();
-  return result.stdout.toString().trim();
-}
-
 // GitHub returns full resources. Project only the fields in our contract,
 // including negative signals such as pull_request, before strict validation.
 function githubFields<T extends z.ZodRawShape>(shape: T) {
@@ -83,6 +74,16 @@ function verifyTarget(input: string) {
   const target = realpathSync(input);
   if (
     !lstatSync(join(target, ".git")).isDirectory() ||
+    [
+      "GIT_DIR",
+      "GIT_WORK_TREE",
+      "GIT_COMMON_DIR",
+      "GIT_INDEX_FILE",
+      "GIT_OBJECT_DIRECTORY",
+      "GIT_NAMESPACE",
+    ].some((key) => process.env[key] !== undefined) ||
+    runCommand(["git", "-C", target, "rev-parse", "--show-toplevel"]) !==
+      target ||
     directory === target ||
     directory.startsWith(target + "/") ||
     import.meta.dir.startsWith(target + "/")
@@ -105,7 +106,7 @@ function verifyTarget(input: string) {
   return target;
 }
 
-function verifyIssue(repo: string, requirements: string) {
+function verifyIssue(repo: string, requirements: string, owner?: string) {
   const path = repo + "/issues/" + project.issue;
   const content = {
     repository_url: z.literal("https://api.github.com/" + repo),
@@ -117,7 +118,9 @@ function verifyIssue(repo: string, requirements: string) {
     number: z.literal(project.issue),
     pull_request: z.never().optional(),
     state: z.literal("open"),
-    assignees: z.array(z.unknown()).length(0),
+    assignees: owner
+      ? z.tuple([githubFields({ login: z.literal(owner) })])
+      : z.array(z.never()),
     labels: z.array(githubFields({ name: z.string() })),
   }).parse(api(path));
   if (hash([issue.title, issue.body]) !== requirements) throw Error();
@@ -142,7 +145,11 @@ function verifyIssue(repo: string, requirements: string) {
   return { comments: hash(comments), parentContext: hash(parent) };
 }
 
-function snapshot(input: string) {
+function snapshot(
+  input: string,
+  owner?: string,
+  id: string = crypto.randomUUID(),
+) {
   const target = verifyTarget(input);
   const { account, requirements } = z
     .strictObject({ account: login, requirements: digest })
@@ -154,10 +161,10 @@ function snapshot(input: string) {
     name: z.literal(project.base),
     commit: githubFields({ sha: z.string() }),
   }).parse(api(repo + "/branches/" + project.base));
-  const context = verifyIssue(repo, requirements);
+  const context = verifyIssue(repo, requirements, owner);
   return mission.parse({
     ...project,
-    id: crypto.randomUUID(),
+    id,
     account,
     revision: branch.commit.sha,
     requirements,
@@ -168,12 +175,194 @@ function snapshot(input: string) {
       account,
       requirements,
       readFileSync(import.meta.path, "utf8"),
+      readFileSync(join(import.meta.dir, "worktree.ts"), "utf8"),
     ]),
     state: "waiting",
     reason: "eligible",
     next: "supervised-claim",
     permissions: "read-only",
   });
+}
+
+const phaseSchema = z.enum([
+  "eligible",
+  "claiming",
+  "denied",
+  "contested",
+  "claimed",
+  "creating",
+  "verifying",
+  "prepared",
+]);
+type Phase = z.infer<typeof phaseSchema>;
+type Mission = z.infer<typeof mission>;
+
+function load(db: Database) {
+  const row = z
+    .strictObject({ record: z.string() })
+    .parse(db.query("SELECT record FROM mission WHERE id=1").get());
+  const record = mission.parse(JSON.parse(row.record));
+  // Older read-only missions remain inspectable but cannot acquire new authority.
+  if (
+    !db
+      .query(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='checkpoint'",
+      )
+      .get()
+  )
+    return { record, phase: "eligible" as const };
+  const { phase } = z
+    .strictObject({ phase: phaseSchema })
+    .parse(
+      db
+        .query("SELECT phase FROM checkpoint ORDER BY rowid DESC LIMIT 1")
+        .get(),
+    );
+  return { record, phase };
+}
+
+function status(record: Mission, phase: Phase) {
+  if (phase === "eligible") return record;
+  const next = {
+    claiming: "reconcile-assignment",
+    denied: "operator-review",
+    contested: "operator-review",
+    claimed: "verify-base",
+    creating: "reconcile-worktree",
+    verifying: "reconcile-worktree",
+    prepared: "supervised-implementation",
+  };
+  return {
+    ...record,
+    ...destination(record.id),
+    reason: phase,
+    next: next[phase],
+  };
+}
+
+function assign(
+  record: Mission,
+): "accepted" | "denied" | "contested" | "unknown" {
+  const path = "repos/" + record.repository + "/issues/" + record.issue;
+  const result = Bun.spawnSync(
+    [
+      "gh",
+      "api",
+      "--hostname",
+      "github.com",
+      "--method",
+      "POST",
+      path + "/assignees",
+      "-f",
+      "assignees[]=" + record.account,
+    ],
+    { stdin: "ignore", stderr: "ignore", timeout: 15000 },
+  );
+  let reply: unknown;
+  try {
+    reply = JSON.parse(result.stdout.toString());
+  } catch {
+    return "unknown";
+  }
+  if (result.exitCode !== 0) {
+    const denied = githubFields({
+      status: z.enum(["401", "403", "422"]),
+    }).safeParse(reply);
+    return denied.success ? "denied" : "unknown";
+  }
+  const assignment = githubFields({
+    repository_url: z.literal(
+      "https://api.github.com/repos/" + record.repository,
+    ),
+    number: z.literal(record.issue),
+    assignees: z.tuple([githubFields({ login: z.literal(record.account) })]),
+  });
+  return assignment.safeParse(reply).success ? "accepted" : "contested";
+}
+
+function claim(id: string, target: string, approved: boolean) {
+  // A separate SQLite writer lock survives checkpoint commits and is released on process death.
+  const lockFile = join(directory, "claim.lock.sqlite");
+  const lockInfo = lstatSync(lockFile, { throwIfNoEntry: false });
+  if (lockInfo && !lockInfo.isFile()) throw Error();
+  using lock = new Database(lockFile, {
+    create: true,
+  });
+  lock.run("BEGIN IMMEDIATE");
+  try {
+    using db = new Database(file, { readwrite: true });
+    return reconcileClaim(db, id, target, approved);
+  } finally {
+    lock.run("ROLLBACK");
+  }
+}
+
+function reconcileClaim(
+  db: Database,
+  id: string,
+  target: string,
+  approved: boolean,
+) {
+  const { record, phase } = load(db);
+  function save(
+    step: Phase,
+    decision: "intent" | "confirmed" | "rejected" | "unknown",
+  ) {
+    db.run("INSERT INTO checkpoint(phase, decision) VALUES (?,?)", [
+      step,
+      decision,
+    ]);
+  }
+  if (phase === "denied" || phase === "contested") throw Error();
+  if (
+    id !== record.id ||
+    hash(target) !== record.target ||
+    (phase === "eligible" && !approved)
+  ) {
+    save(phase, "rejected");
+    throw Error();
+  }
+  function check(owned: boolean) {
+    const observed = snapshot(
+      target,
+      owned ? record.account : undefined,
+      record.id,
+    );
+    if (hash(observed) !== hash(record)) throw Error();
+  }
+  if (phase === "prepared") save("verifying", "intent");
+  if (phase === "eligible") {
+    try {
+      check(false);
+    } catch {
+      save("eligible", "rejected");
+      throw Error();
+    }
+    save("claiming", "intent");
+    const outcome = assign(record);
+    if (outcome === "unknown") {
+      save("claiming", "unknown");
+      throw Error();
+    }
+    if (outcome !== "accepted") {
+      save(outcome, "rejected");
+      throw Error();
+    }
+  }
+  check(true);
+  let stage = phase === "verifying" ? "prepared" : phase;
+  if (stage === "eligible" || stage === "claiming") {
+    save("claimed", "confirmed");
+    stage = "claimed";
+  }
+  fetchBase(target, record.base, record.revision);
+  check(true);
+  prepareTree(target, id, record.revision, stage, () =>
+    save("creating", "intent"),
+  );
+  check(true);
+  save("prepared", "confirmed");
+  return status(record, "prepared");
 }
 
 function main() {
@@ -187,10 +376,18 @@ function main() {
     throw Error();
   if (command === "status" && issueArgument === undefined) {
     using db = new Database(file, { readonly: true });
-    const row = z
-      .strictObject({ record: z.string() })
-      .parse(db.query("SELECT record FROM mission WHERE id=1").get());
-    return mission.parse(JSON.parse(row.record));
+    const { record, phase } = load(db);
+    return status(record, phase);
+  }
+  if (
+    command === "claim" &&
+    existing &&
+    issueArgument &&
+    target &&
+    (rest.length === 0 ||
+      (rest.length === 1 && rest[0] === "--approve-assignment"))
+  ) {
+    return claim(issueArgument, realpathSync(target), rest.length === 1);
   }
   if (
     command !== "start" ||
@@ -206,7 +403,14 @@ function main() {
     db.run(
       "CREATE TABLE mission(id INTEGER PRIMARY KEY, record TEXT NOT NULL)",
     );
+
     db.run("INSERT INTO mission VALUES(1, ?)", [JSON.stringify(record)]);
+    db.run(
+      "CREATE TABLE checkpoint(phase TEXT NOT NULL, decision TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+    );
+    db.run(
+      "INSERT INTO checkpoint(phase,decision) VALUES ('eligible','confirmed')",
+    );
   })();
   return record;
 }
