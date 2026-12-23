@@ -1,0 +1,283 @@
+import { test, expect } from "bun:test";
+import { readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { z } from "zod";
+import { pilot } from "./fixture";
+
+const check = { path: "verify.sh", criteria: [1] };
+const passing = `test "$(cat value.ts)" = good || exit 1
+printf '{"base":"%s","candidate":"%s","criteria":[1],"result":"passed"}' "$1" "$2"
+`;
+
+function candidate(
+  options: Record<string, unknown> = {},
+  script = passing,
+  edit = "echo good > value.ts",
+  gap = false,
+) {
+  const p = pilot(
+    {
+      files: ["value.ts", "verify.sh"],
+      seconds: 60,
+      attempts: 4,
+      decisions: [],
+      review: {
+        checks: [check, { path: "hosted.sh", criteria: [1], bootstrap: true }],
+        ...options,
+      },
+    },
+    undefined,
+    "Bootstrap",
+    script,
+  );
+  expect(p.claim().code).toBe(0);
+  function codex(body: string) {
+    writeFileSync(
+      join(p.home, "codex"),
+      '#!/bin/sh\nset -eu\ncat > "$HOME/request"\n' + body,
+      { mode: 0o700 },
+    );
+  }
+  function implementer(changes: string) {
+    codex(`${changes}
+echo '{"kind":"ready","checks":{"regression":"red-green","negative":"passed","types":"passed","suite":"passed","diff":"reviewed"},"acceptance":["${gap ? "unverified" : "passed"}"],"gaps":${gap ? '["missing-tool"]' : "[]"}}'`);
+  }
+  implementer(edit);
+  const implement = () => p.run("implement", p.id, p.target, "--supervised");
+  function commit() {
+    const proposed = implement();
+    expect(proposed.code).toBe(0);
+    const { tree } = z
+      .object({ tree: z.string() })
+      .parse(JSON.parse(proposed.out));
+    expect(p.run("commit", p.id, p.target, tree).code).toBe(0);
+    return p.git(p.tree, "rev-parse", "HEAD");
+  }
+  const head = commit();
+  const review = (...args: string[]) =>
+    p.run("review", p.id, p.target, "--supervised", ...args);
+  function reviewer(change = "") {
+    codex(`test ! -f "$HOME/results"
+grep -q 'read-only' "$HOME/request"
+tail -1 "$HOME/request" | BUN_JSC_useJIT=0 "${process.execPath}" --no-install -e '
+const {reviewer,base,candidate,axes}=await Bun.stdin.json();
+const report={reviewer,base,candidate,reports:axes.map(axis=>({axis,verdict:"pass",findings:[]}))};
+${change}
+console.log(JSON.stringify(report))'`);
+  }
+  reviewer();
+  function requests() {
+    return readdirSync(dirname(p.tree))
+      .filter((name) => name.startsWith("review-"))
+      .map((name) =>
+        readFileSync(join(dirname(p.tree), name, "request"), "utf8"),
+      );
+  }
+  return { ...p, head, review, reviewer, requests, commit, codex, implementer };
+}
+
+test("one fresh reviewer covers both axes after independent checks, without granting GitHub approval", () => {
+  const p = candidate();
+  const result = p.review();
+  expect(result.code).toBe(0);
+  expect(JSON.parse(result.out)).toMatchObject({
+    reason: "reviewed",
+    candidate: p.head,
+    revision: p.sha,
+    review: {
+      checks: [
+        { ...check, result: "passed" },
+        { path: "hosted.sh", criteria: [1], result: "unavailable" },
+      ],
+      githubApprovals: "unverified",
+      reports: [{ axis: "standards" }, { axis: "specification" }],
+    },
+  });
+  expect(p.requests()).toHaveLength(1);
+  expect(p.requests()[0]).toContain("Check types");
+  expect(p.requests()[0]).toContain("+good");
+  expect(p.posts()).toBe(1);
+}, 20000);
+
+test("security scope dispatches two distinct $code-review processes pinned to the originating issue and base", () => {
+  const p = candidate({ risk: "security" });
+  const result = p.review();
+  expect(result.code).toBe(0);
+  const requests = p.requests();
+  expect(requests).toHaveLength(2);
+  for (const request of requests) {
+    expect(request).toContain("$code-review");
+    expect(request).toContain('"ticket":3');
+    expect(request).toContain(p.sha);
+    expect(request).toContain(p.head);
+  }
+  const { review } = z
+    .object({
+      review: z.object({
+        reports: z.array(z.object({ reviewer: z.uuid(), axis: z.string() })),
+      }),
+    })
+    .parse(JSON.parse(result.out));
+  expect(new Set(review.reports.map((r) => r.reviewer)).size).toBe(2);
+  expect(review.reports.map((r) => r.axis)).toEqual([
+    "standards",
+    "specification",
+  ]);
+}, 20000);
+
+test("a blocking finding requires a follow-up commit and fresh checks and reports", () => {
+  const p = candidate();
+  p.reviewer(
+    'report.reports[1]={axis:"specification",verdict:"reject",findings:["missing-test"]}',
+  );
+  const blocked = p.review();
+  expect(blocked.code).toBe(1);
+  expect(JSON.parse(blocked.out)).toMatchObject({
+    reason: "review-blocked",
+    next: "supervised-implementation",
+    review: { result: "rejected" },
+  });
+  p.reviewer();
+  expect(p.review().code).toBe(1);
+  expect(p.requests()).toHaveLength(1);
+  p.implementer(`grep -q 'returnedFinding.*missing-test' "$HOME/request"
+grep -q 'loop-implement' "$HOME/request"
+echo 'test -f value.ts || exit 1' >> verify.sh`);
+  const corrected = p.commit();
+  expect(p.git(p.tree, "rev-parse", "HEAD^")).toBe(p.head);
+  expect(p.run("status").out).not.toContain('"review":');
+  p.reviewer();
+  const renewed = p.review();
+  expect(renewed.code).toBe(1);
+  expect(JSON.parse(renewed.out)).toMatchObject({
+    candidate: corrected,
+    review: {
+      result: "protected",
+      checks: [{ result: "passed" }, { result: "unavailable" }],
+    },
+  });
+  expect(p.requests()).toHaveLength(3);
+  expect(p.review("--approve-controls", p.sha, p.head).code).toBe(1);
+  expect(p.review("--approve-controls", p.sha, corrected).code).toBe(0);
+}, 30000);
+
+for (const [name, result, script] of [
+  ["silent success", "empty", "exit 0"],
+  ["nonzero exit", "failed", passing + "exit 1"],
+  ["stale SHA", "invalid", passing.replace("$2", "$1")],
+  ["raw output", "invalid", "echo PRIVATE"],
+  ["wrong criterion", "invalid", passing.replace("[1]", "[2]")],
+] as const) {
+  test(
+    "validation blocks " + name + " before review",
+    () => {
+      const p = candidate({}, script);
+      const blocked = p.review();
+      expect(blocked.code).toBe(1);
+      expect(JSON.parse(blocked.out)).toMatchObject({
+        review: {
+          result: "checks",
+          checks: [{ result }, { result: "unavailable" }],
+        },
+      });
+      expect(blocked.out + p.run("audit").out).not.toContain("PRIVATE");
+      expect(p.requests()).toHaveLength(0);
+    },
+    20000,
+  );
+}
+
+test("a removed bootstrap check remains mandatory", () => {
+  const p = candidate(
+    { checks: [{ ...check, bootstrap: true }] },
+    passing,
+    "echo good > value.ts\nunlink verify.sh",
+  );
+  const blocked = p.review();
+  expect(blocked.code).toBe(1);
+  expect(JSON.parse(blocked.out)).toMatchObject({
+    review: { checks: [{ result: "missing" }] },
+  });
+}, 20000);
+
+test("a required missing check blocks even with another passing check", () => {
+  const p = candidate({
+    checks: [check, { path: "missing.sh", criteria: [1] }],
+  });
+  const blocked = p.review();
+  expect(blocked.code).toBe(1);
+  expect(JSON.parse(blocked.out)).toMatchObject({
+    review: { checks: [{ result: "passed" }, { result: "missing" }] },
+  });
+}, 20000);
+
+test("a stricter minimum cannot be met with missing, self-approved or stale reports", () => {
+  const p = candidate({ minimumReviewers: 3 });
+  for (const injection of [
+    'report.reviewer="implementer"',
+    "report.base=candidate",
+    "report.candidate=base",
+    "report.reports=[]",
+    'if(axes[0]==="standards")process.exit(1)',
+  ]) {
+    p.reviewer(injection);
+    const blocked = p.review();
+    expect(blocked.code).toBe(1);
+    expect(JSON.parse(blocked.out)).toMatchObject({
+      review: { result: "incomplete" },
+    });
+  }
+  expect(p.requests()).toHaveLength(15);
+  p.reviewer();
+  expect(p.review().code).toBe(0);
+}, 30000);
+
+test("a changed GitHub base invalidates a reviewed candidate", () => {
+  const p = candidate();
+  expect(p.review().code).toBe(0);
+  writeFileSync(
+    join(p.home, "branch"),
+    JSON.stringify({ name: "develop", commit: { sha: p.head } }),
+  );
+  expect(p.review().code).toBe(1);
+  expect(p.run("status").out).not.toContain('"review":');
+  expect(p.requests()).toHaveLength(1);
+}, 20000);
+
+test("an unrecorded commit cannot inherit the prior review", () => {
+  const p = candidate();
+  expect(p.review().code).toBe(0);
+  p.git(p.tree, "commit", "--allow-empty", "-m", "manual");
+  expect(p.review().code).toBe(1);
+  expect(p.run("status").out).not.toContain('"review":');
+  expect(p.requests()).toHaveLength(1);
+}, 20000);
+
+test("new exclusions require protected review even in ordinary scope", () => {
+  const p = candidate(
+    {},
+    passing.replace("= good", "!= bad"),
+    "echo 'test.skip(); // exclude' > value.ts",
+  );
+  const result = p.review();
+  expect(result.code).toBe(1);
+  expect(JSON.parse(result.out)).toMatchObject({
+    review: { result: "protected", controls: ["exclusion"] },
+  });
+  expect(p.requests()).toHaveLength(2);
+}, 20000);
+
+test("an unverified criterion cannot turn green from the reviewer's verdict", () => {
+  const p = candidate({}, passing, undefined, true);
+  expect(p.review().code).toBe(1);
+  expect(p.requests()).toHaveLength(0);
+}, 20000);
+test("an incident signalled during independent review suspends further work", () => {
+  const p = candidate();
+  p.codex(`echo '{"kind":"incident","reason":"secret-exposure"}'`);
+  expect(p.review().code).toBe(1);
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    state: "suspended",
+    incident: "secret-exposure",
+  });
+}, 20000);

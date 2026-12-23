@@ -147,6 +147,7 @@ export function pilot(
   implementation?: unknown,
   permissions?: string[],
   title = "Bootstrap",
+  validation?: string,
 ) {
   const { run, home, target, start, env, ticket, branch, owned } = fixture(
     { title },
@@ -165,6 +166,10 @@ export function pilot(
   const remote = join(home, "remote");
   git(home, "init", "-b", "develop", remote);
   writeFileSync(join(remote, "base"), "integrated");
+  if (validation !== undefined) {
+    writeFileSync(join(remote, "verify.sh"), validation);
+    git(remote, "add", "verify.sh");
+  }
   git(remote, "add", "base");
   git(
     remote,

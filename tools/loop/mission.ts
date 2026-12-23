@@ -6,6 +6,7 @@ import {
   progress,
   TrackerUnavailable,
 } from "./implementation";
+import { reviewInstructions } from "./review";
 import { Database } from "bun:sqlite";
 import { readFileSync, realpathSync, lstatSync } from "node:fs";
 import {
@@ -197,10 +198,12 @@ function grants() {
       implementation,
       permissions,
       instructions,
+      reviewInstructions,
       ...["git", "gh"].map((name) =>
         readFileSync(join(import.meta.dir, "worker-bin", name), "utf8"),
       ),
       readFileSync(join(import.meta.dir, "implementation.ts"), "utf8"),
+      readFileSync(join(import.meta.dir, "review.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "authority.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "isolation.ts"), "utf8"),
       readFileSync(import.meta.path, "utf8"),
@@ -355,7 +358,9 @@ function assign(
   return assignment.safeParse(reply).success ? "accepted" : "contested";
 }
 
-function withLock<T>(action: (db: Database) => T): T {
+async function withLock<T>(
+  action: (db: Database) => T | Promise<T>,
+): Promise<T> {
   // A separate SQLite writer lock survives checkpoint commits and is released on process death.
   const lockFile = join(directory, "claim.lock.sqlite");
   const lockInfo = lstatSync(lockFile, { throwIfNoEntry: false });
@@ -366,7 +371,7 @@ function withLock<T>(action: (db: Database) => T): T {
   lock.run("BEGIN IMMEDIATE");
   try {
     using db = new Database(file, { readwrite: true });
-    return action(db);
+    return await action(db);
   } finally {
     lock.run("ROLLBACK");
   }
@@ -447,7 +452,7 @@ function reconcileClaim(
   return status(record, "prepared");
 }
 
-function runOperation(db: Database, args: string[]) {
+async function runOperation(db: Database, args: string[]) {
   const [command, issueArgument, target, ...rest] = args;
 
   const { record, phase } = load(db);
@@ -500,7 +505,7 @@ function runOperation(db: Database, args: string[]) {
     }
     if (
       phase !== "prepared" ||
-      (command !== "implement" && command !== "commit")
+      (command !== "implement" && command !== "commit" && command !== "review")
     )
       throw Error();
     function check() {
@@ -514,12 +519,13 @@ function runOperation(db: Database, args: string[]) {
         specification: observed.issue.body,
       };
     }
-    const result = execute(db, root, record, action, rest, check, permit);
+    const result = await execute(db, root, record, action, rest, check, permit);
     guard();
     const outcome = result.reason;
     if (outcome === "running" || outcome === "committing") throw Error();
     const completed = [
       "implemented",
+      "reviewed",
       "proposed",
       "diagnosed",
       "handoff",
@@ -531,7 +537,9 @@ function runOperation(db: Database, args: string[]) {
       action,
       authorized || completed ? "validated" : "invalid",
       outcome,
-      result.tree ?? result.candidate,
+      action === "review"
+        ? result.candidate
+        : (result.tree ?? result.candidate),
     );
     return { ...status(record, phase), ...result };
   } catch (error) {
@@ -660,7 +668,7 @@ function main() {
   return record;
 }
 try {
-  console.log(JSON.stringify(main()));
+  console.log(JSON.stringify(await main()));
 } catch {
   console.error("mission unavailable or ineligible");
   process.exitCode = 1;

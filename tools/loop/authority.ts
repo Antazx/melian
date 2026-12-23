@@ -126,7 +126,13 @@ export function reactivate(
   })();
 }
 
-export const operation = z.enum(["claim", "implement", "diagnose", "commit"]);
+export const operation = z.enum([
+  "claim",
+  "implement",
+  "diagnose",
+  "commit",
+  "review",
+]);
 const sha = z.string().regex(/^[0-9a-f]{40}$/);
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const entry = z.strictObject({
@@ -162,6 +168,8 @@ const entry = z.strictObject({
     "prepared",
     "proposed",
     "implemented",
+    "reviewed",
+    "review-blocked",
     "diagnosed",
     "handoff",
     "stopped",
