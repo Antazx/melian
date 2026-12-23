@@ -1,12 +1,12 @@
-# Supervised mission, recovery and emergency controls (#24–29)
+# Supervised mission, recovery and emergency controls (#24–30)
 
 Use a trusted runner checkout separate from the target clone. Run commands
 from this directory with a trusted PATH, HOME, Git configuration and gh
 session. Never load shell settings or dependencies from the target.
 The only supported scope is Antazx/melian #3 under #2, targeting develop.
 Start and status are read-only on GitHub. Only an explicitly approved claim
-can add the verified operator as assignee. Implementation requires a separate supervised invocation. No command
-publishes a branch, merges or closes an issue.
+can add the verified operator as assignee. Implementation and publication each require
+separate supervised invocations. The runner stops before merge and issue closure.
 
 ## Provision and test
 
@@ -303,6 +303,71 @@ is running. A rejection survives a CLI crash and requires correction. Never
 use `--reviewed-edits` for a review. For abrupt CLI loss, the budget includes
 downtime until reconciliation. Honor `retryAt` after transport failures.
 
+## Publish one reviewed revision (#30)
+
+Before start, explicitly include `publish` in the private policy. For example,
+use `"permissions":["claim","implement","diagnose","commit","review","publish"]`
+alongside the implementation and review grants. Omitting the list keeps
+publication disabled. Use a trusted Git configuration, hooks and gh session
+with access to the repository, rules and Actions. Check that the selected
+account has write access. Only the runner may use those credentials.
+
+Review the local result, base and candidate. Approve only that pair for
+a normal push, one draft against develop, its evidence summary and the
+transition to ready for review after the applicable checks.
+
+```sh
+./loop publish MISSION_UUID /absolute/path/to/clone --approve-publication BASE_SHA CANDIDATE_SHA
+./loop status
+```
+
+The runner checks the frozen scope, sole assignee, identity, permissions,
+protections and worktree before writes. The only destination is the mission
+branch. Unknown classic wildcard protections block publication. The runner
+records intent before each write. No command in this flow merges a PR.
+
+- After an interruption use `resume` as shown below. It reads the remote
+  branch and all PRs for the head, including closed ones. It checks the
+  owner, repository, branch, base, candidate, draft state, summary digest
+  and known PR IDs. It never writes to GitHub. Missing, conflicting or
+  ambiguous effects require investigation. Do not retry an uncertain write.
+- For a confirmed push, draft or pending check, repeat the approved command
+  to continue or refresh CI. Inspect `publication.stage`, `number` and
+  `ci`. The latter contains IDs and outcomes, excluding names, URLs and logs.
+  Status is historical. A nonzero exit means stop and inspect.
+- `missing`, `unverified` and `pending` block readiness. The pilot requires
+  a matching push or PR run for each active workflow and every applicable
+  check or status to succeed on the candidate. A required app must match.
+  A candidate with workflow files but no matching run cannot claim bootstrap.
+  Previously observed obligations cannot silently disappear. Missing
+  run or check IDs for the same SHA block readiness, even on a rerun.
+  A run that cannot be matched to the mission also blocks readiness. Inventories
+  over 100 items, unsupported rules requiring organization workflows and
+  unreadable evidence block progress. Workflows that skip drafts or filter
+  out this change may require maintainer intervention.
+- `unavailable` means no visible hosted CI during bootstrap. It permits
+  human review with the verified local evidence. It never counts as a
+  hosted pass. External systems without published checks or rules cannot
+  be discovered. `human-review` still requires all GitHub reviews, fresh
+  checks and separate human approval before integration.
+- `failed` routes back to supervised implementation. Confirm the follow-up
+  commit and repeat independent review. Publish with the new candidate SHA.
+  The runner verifies the previous remote revision and PR before advancing
+  the branch and updating that PR's local evidence summary. Changes to
+  the PR by another actor require inspection. After a late failure on a
+  ready PR, return it to draft manually before approving a corrected push.
+  This runner never changes a ready PR back to draft on your behalf.
+
+### Delivery review (#30)
+
+Run the provision commands above and the pinned Bun binary with
+`test publish.test.ts`. Git repositories and commits are real and disposable.
+GitHub and Codex are process substitutes. The tests interrupt push, draft
+creation and readiness, reject drift and exercise correction. No live pilot,
+hosted validation, token usage or cost is measured by them. Keep one serial
+runner for this single consumer. Revisit [ADR 0009](../../docs/adr/0009-keep-development-tools-extractable.md)
+on the next delivery and test supervised integration and closure separately.
+
 ## Manual control and recovery (#29)
 
 Run these from the approved runner with the mission ID from `status`.
@@ -388,7 +453,7 @@ migrate or grant execution to earlier snapshots.
 The private directory and policy must belong to the runner user and exclude
 group and other access. Optional `permissions` in policy.json narrows the
 existing supervised commands. For example, `["claim","implement"]` excludes
-diagnosis and commit. An empty list denies all five, including review. An implementation grant
+diagnosis and commit. An empty list denies all operations. Publication always requires an explicit entry. An implementation grant
 is still required for every operation after preparation. Set
 `MELIAN_LOOP_READ_ONLY=1` to veto mission work at runtime. Supplying any
 value denies these operations. The operator can always stop the runner.
@@ -424,7 +489,7 @@ outcomes before taking further action.
 Reports can signal an incident with a strict object such as
 `{"kind":"incident","reason":"secret-exposure"}`. Other codes are
 `tampering` and `unauthorized-effect`. Invalid worker reports suspend work.
-No command authorizes publication or accepts shell instructions as grants.
+No command accepts shell instructions as grants.
 
 ### Delivery review (#28)
 

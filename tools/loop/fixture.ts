@@ -113,6 +113,22 @@ case "$*" in
     if test -f "$marker"; then echo manual > "$(dirname "$marker")/../melian/value.ts"; fi
   done
   cat "$HOME/reply-0";;
+"api --hostname github.com graphql -f query=query { "*)
+  if test -f "$HOME/final-read-error" && test ! -f "$HOME/remove-obligation"; then exit 1; fi
+  echo '{"data":{"repository":{"nameWithOwner":"Antazx/melian","viewerPermission":"WRITE","defaultBranchRef":{"name":"main"},"branchProtectionRules":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}';;
+"api --hostname github.com graphql -f query=query BaseChecks "*)
+  if test -f "$HOME/new-rule" && test ! -f "$HOME/remove-obligation"; then
+    echo '{"data":{"repository":{"ref":{"branchProtectionRule":{"requiresStatusChecks":true,"requiredStatusChecks":[{"context":"gate","app":null}]}},"nameWithOwner":"Antazx/melian"}}}'
+  else
+    echo '{"data":{"repository":{"ref":{"branchProtectionRule":null},"nameWithOwner":"Antazx/melian"}}}'
+  fi;;
+"api --hostname github.com --method GET ${repo}/rules/branches/codex%2Fmission-"*)
+  if test -f "$HOME/protected"; then echo '[[{"type":"creation"}]]'; else echo '[[]]'; fi;;
+"api --hostname github.com graphql -f query=mutation "*)
+  exec "${process.execPath}" --no-install "${import.meta.dir}/hosted-fixture.ts" mutation "$@";;
+"api --hostname github.com --method "*" ${repo}/pulls"*|"api --hostname github.com --method GET ${repo}/actions/"*|"api --hostname github.com --method GET ${repo}/commits/"*|"api --hostname github.com --method GET ${repo}/rules/branches/develop"*)
+  shift 4
+  exec "${process.execPath}" --no-install "${import.meta.dir}/hosted-fixture.ts" "$@";;
 "pr "*|"issue "*) touch "$HOME/unauthorized"; exit 0;;
 "api --hostname github.com --method POST ${issue}/assignees -f assignees[]=operator")
   if test -f "$HOME/pause"; then
@@ -216,6 +232,12 @@ case " $* " in
      if test -f "$request"; then sleep 3; fi
    done
  fi;;
+*" push "*)
+ /usr/bin/git -c "url.file://$HOME/remote.insteadOf=https://github.com/Antazx/melian.git" "$@"
+ test ! -f "$HOME/interrupt-push" || kill -KILL "$PPID"
+ exit 0;;
+*" ls-remote "*)
+ exec /usr/bin/git -c "url.file://$HOME/remote.insteadOf=https://github.com/Antazx/melian.git" "$@";;
 *" fetch "*)
  test ! -f "$HOME/fail-fetch" || exit 1
  exec /usr/bin/git -c "url.file://$HOME/remote.insteadOf=https://github.com/Antazx/melian.git" "$@";;

@@ -215,6 +215,7 @@ export const operation = z.enum([
   "diagnose",
   "commit",
   "review",
+  "publish",
 ]);
 const sha = z.string().regex(/^[0-9a-f]{40}$/);
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
@@ -256,6 +257,7 @@ const entry = z.strictObject({
     "proposed",
     "implemented",
     "reviewed",
+    "published",
     "review-blocked",
     "diagnosed",
     "handoff",

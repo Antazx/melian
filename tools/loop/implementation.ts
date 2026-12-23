@@ -1,3 +1,5 @@
+import { TrackerUnavailable } from "./github";
+import { publication, reconcilePublication } from "./publication";
 import type { Database } from "bun:sqlite";
 import { runIsolated } from "./isolation";
 import {
@@ -62,7 +64,6 @@ export const implementationPolicy = z.strictObject({
   seconds: z.int().min(1).max(7200),
 });
 
-export class TrackerUnavailable extends Error {}
 type Scope = {
   policy: z.infer<typeof implementationPolicy>;
   title: string;
@@ -70,6 +71,7 @@ type Scope = {
 };
 type Assignment = {
   id: string;
+  account: string;
   repository: string;
   issue: number;
   parent: number;
@@ -130,6 +132,7 @@ const reason = z.enum([
   "committing",
   "implemented",
   "reviewed",
+  "publication",
   "reviewing",
   "review-blocked",
   "blocked",
@@ -139,6 +142,16 @@ const reason = z.enum([
   "diagnosed",
   ...wait.options,
 ]);
+function publicationNext(state: z.infer<typeof publication>) {
+  if (!state.ci || state.stage === "marking") return "reconcile-publication";
+  if (
+    state.stage === "ready" &&
+    ["passed", "unavailable"].includes(state.ci.result)
+  )
+    return "human-review";
+  return "check-ci";
+}
+
 // A damaged checkpoint must never turn a blocked operation into a retry.
 const transition = z.discriminatedUnion("reason", [
   z.object({
@@ -177,6 +190,21 @@ const transition = z.discriminatedUnion("reason", [
     tree: sha,
     evidence: ready,
   }),
+  z
+    .object({
+      reason: z.literal("publication"),
+      candidate: sha,
+      next: z.enum(["reconcile-publication", "check-ci", "human-review"]),
+      tree: sha,
+      evidence: ready,
+      review: reviewEvidence,
+      publication,
+    })
+    .refine(
+      (state) =>
+        state.candidate === state.publication.candidate &&
+        state.next === publicationNext(state.publication),
+    ),
   z.object({
     reason: z.literal("reviewed"),
     next: z.literal("reverify-before-publication"),
@@ -223,6 +251,9 @@ const checkpoint = z
       "independent-review",
       "verify-gaps",
       "reverify-before-publication",
+      "reconcile-publication",
+      "check-ci",
+      "human-review",
       "supervised-implementation",
       "local-diagnosis",
       "revisit-hypothesis",
@@ -261,6 +292,7 @@ const checkpoint = z
     tree: sha.optional(),
     evidence: ready.optional(),
     review: reviewEvidence.optional(),
+    publication: publication.optional(),
     reviewTrace: reviewTrace.optional(),
     feedback: feedback.optional(),
     skills: z.array(z.enum(skills)),
@@ -273,7 +305,7 @@ const checkpoint = z
       reason: value.prior ?? value.reason,
     }).success;
   });
-type Checkpoint = z.infer<typeof checkpoint>;
+export type Checkpoint = z.infer<typeof checkpoint>;
 export function progress(db: Database): Checkpoint | undefined {
   if (
     !db
@@ -307,6 +339,29 @@ function save(db: Database, current: Checkpoint): Checkpoint {
     fingerprint(record),
   ]);
   return current;
+}
+
+export function savePublication(
+  db: Database,
+  current: Checkpoint,
+  state: z.infer<typeof publication>,
+): Checkpoint {
+  if (state.ci?.result === "failed") {
+    return save(db, {
+      ...current,
+      reason: "review-blocked",
+      next: "supervised-implementation",
+      feedback: [],
+      publication: state,
+    });
+  }
+  const next = publicationNext(state);
+  return save(db, {
+    ...current,
+    reason: "publication",
+    next,
+    publication: state,
+  });
 }
 
 // A fresh process has no conversation to resume. Never forward the operator's token environment.
@@ -485,6 +540,7 @@ export function reconcileExecution(
     return true;
   }
   const reviewStep =
+    current?.reason === "publication" ||
     current?.reason === "reviewing" ||
     current?.reason === "reviewed" ||
     current?.reason === "review-blocked";
@@ -520,6 +576,13 @@ export function reconcileExecution(
       next: "operator-review",
     });
     return false;
+  }
+  if (current?.reason === "publication") {
+    if (!current.publication) throw Error();
+    const observed = reconcilePublication(target, record, current.publication);
+    if (observed.ci) observed.ci.result = "unverified";
+    savePublication(db, current, observed);
+    return true;
   }
   if (reviewStep && current.next !== "supervised-implementation") {
     const interrupted =
@@ -579,6 +642,13 @@ function authorize(
       throw Error();
     return text;
   }
+  if (
+    canResume &&
+    previous?.publication?.ci?.result === "failed" &&
+    args.length === 1 &&
+    !previous.feedback?.length
+  )
+    return "hosted-validation-failed";
   if (canResume && previous?.feedback && args.length === 1)
     return previous.feedback.length
       ? JSON.stringify(previous.feedback)
@@ -830,6 +900,7 @@ export async function execute(
     rejectIncident("tampering");
   const active: Checkpoint = {
     feedback: previous?.feedback,
+    publication: previous?.publication,
     reason: "running",
     next: "operator-review",
     candidate,
