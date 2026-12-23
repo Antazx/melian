@@ -68,6 +68,7 @@ test("check:fast reports type, lint, dependency and architecture failures in a d
       "eslint.config.mjs",
       "knip.json",
       "tools/ci/fast.ts",
+      "tools/ci/commands.ts",
       "tools/ci/docs.ts",
       "tools/loop/boundaries.ts",
     ])
