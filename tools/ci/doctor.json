@@ -8,5 +8,10 @@
     "waitingMs": 30000,
     "typesMs": 15000
   },
-  "reviews": {}
+  "reviews": {
+    "mergeQueue": {
+      "opened": "2026-12-23",
+      "decision": "open"
+    }
+  }
 }
