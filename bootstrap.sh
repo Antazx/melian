@@ -24,10 +24,16 @@ install_archive() {
   destination=$scratch/$1
   url=$2
   digest=$3
+  archive=$scratch/package.tgz
   if [ -n "${MELIAN_ARCHIVES:-}" ]; then
-    archive=$MELIAN_ARCHIVES/$digest.tgz
+    cached=$MELIAN_ARCHIVES/$digest.tgz
+    if [ ! -f "$cached" ] || [ -L "$cached" ]; then
+      echo 'Expected a regular cached archive' >&2
+      exit 13
+    fi
+    # Verify and extract the same private copy even if the cache changes.
+    cat <"$cached" >"$archive"
   else
-    archive=$scratch/package.tgz
     /usr/bin/curl -q --proto '=https' --fail --silent --show-error --output "$archive" "$url"
   fi
   if [ "$(/usr/bin/shasum -a 512 "$archive" | cut -d ' ' -f 1)" != "$digest" ]; then
