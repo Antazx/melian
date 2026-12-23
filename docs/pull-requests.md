@@ -113,8 +113,10 @@ The validation job selects the local plan, reruns the [gate](ci-gate.md)
 against the original receipt and reports the job manifest, selection
 reasons, outcomes, timings, tests and cache hits. The summary and evidence
 JSON include the combined coverage counts, measurement gaps and fixed IDs
-of passed safety cases when the gate has verified that evidence. Documentation-only
-changes omit both fields because the test suite did not run. Provisioning and early
+of passed safety cases when the gate has verified that evidence. A
+documentation-only stack omits both fields when its plan skips the test
+suite. Integration runs the tests even for documentation-only changes.
+Provisioning and early
 validation errors can leave no report. They block the PR. Only a completed
 adapter write enables the summary. Upload requires the summary step to
 verify both regular files. Failed jobs can still produce diagnostic evidence.
