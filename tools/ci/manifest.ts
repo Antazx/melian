@@ -104,9 +104,12 @@ const targets = {
   changedBranches: 85,
   criticalLines: 95,
 } as const;
-export function partition<T extends ExpectedJob>(jobs: T[]): T[] {
+export function partition<T extends ExpectedJob>(
+  jobs: T[],
+  policy = execution,
+): T[] {
   return jobs.flatMap((item) => {
-    const parts = z.literal([1, 2, 4]).parse(execution[item.job]?.shards ?? 1);
+    const parts = z.literal([1, 2, 4]).parse(policy[item.job]?.shards ?? 1);
     if (!item.required || parts === 1) return [item];
     if (item.job !== "tests" || parts > item.files.length) throw Error();
     return Array.from({ length: parts }, (_, index) => {

@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { manifest } from "./manifest";
+import { gateManifest, manifest, partition } from "./manifest";
 
 const checkout = mkdtempSync(join(tmpdir(), "melian-gate-git-"));
 const options = {
@@ -487,4 +487,24 @@ test("a complete sharded suite requires exactly one coverage result and safety o
   const unsafe = fixture(plan);
   unsafe.patch("tests-2.json", { safety: undefined });
   expect(unsafe.run().exit).toBe(4);
+});
+
+test("four shards must keep the mandatory safety case on its owning file", () => {
+  const plan = manifest.parse(originalPlan);
+  plan.obligations = partition(plan.obligations, { tests: { shards: 4 } });
+  const shards = plan.obligations.filter(({ job }) => job === "tests");
+  expect(shards).toHaveLength(4);
+  const owner = shards.find(({ files }) =>
+    files.includes("tools/ci/gate.test.ts"),
+  );
+  const sibling = shards.find((job) => job !== owner);
+  if (!owner || !sibling) throw Error();
+  expect(owner.safety).toEqual(["ci-forced-false-negative"]);
+  expect(shards.flatMap(({ safety }) => safety)).toEqual(owner.safety);
+  expect(gateManifest.safeParse(plan).success).toBe(true);
+  const required = owner.safety;
+  owner.safety = [];
+  expect(gateManifest.safeParse(plan).success).toBe(false);
+  sibling.safety = required;
+  expect(gateManifest.safeParse(plan).success).toBe(false);
 });
