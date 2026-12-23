@@ -10,9 +10,13 @@ function fail(file: string, reason: string) {
   process.exitCode = 1;
 }
 
+const skill = new Bun.Glob(".agents/skills/melian-*/SKILL.md");
 const documents = [
   ...new Bun.Glob("**/*.md").scanSync("."),
-  ...new Bun.Glob(".agents/skills/melian-*/**/*.md").scanSync("."),
+  ...new Bun.Glob(".agents/skills/melian-*/**/*.md").scanSync({
+    cwd: ".",
+    dot: true,
+  }),
 ];
 for (const file of documents) {
   if (/(^|\/)(node_modules|coverage|dist)\//.test(file)) continue;
@@ -22,8 +26,12 @@ for (const file of documents) {
   const ids = new Set<string>();
   headings.set(resolve(file), ids);
   let previous = 0;
+  // Bun interprets the closing frontmatter delimiter as a Setext heading.
+  const body = skill.match(file)
+    ? markdown.replace(/^---\r?\n[\w-]+:.*?\r?\n---\r?\n/s, "")
+    : markdown;
   Bun.markdown.render(
-    markdown,
+    body,
     {
       heading(text, { level, id }) {
         if (!text.trim() || level > previous + 1 || (level === 1 && previous))

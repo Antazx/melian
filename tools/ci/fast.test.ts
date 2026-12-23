@@ -18,6 +18,8 @@ test("docs check heading structure, formatting and local anchors without touchin
   const project = mkdtempSync(join(tmpdir(), "melian-docs-"));
   const doc = join(project, "README.md");
   const example = join(project, ".agents/skills/vendor/SKILL.md");
+  const skill = join(project, ".agents/skills/melian-test/SKILL.md");
+  const metadata = "---\nname: melian-test\ndescription: Check docs\n---\n\n";
   const inspect = () =>
     Bun.spawnSync(
       [process.execPath, "--no-install", resolve("tools/ci/docs.ts")],
@@ -33,6 +35,17 @@ test("docs check heading structure, formatting and local anchors without touchin
     );
     expect(inspect().exitCode).toBe(0);
     expect(readFileSync(example, "utf8")).toBe("[sample](absent)");
+    mkdirSync(join(project, ".agents/skills/melian-test"));
+    for (const [body, error] of [
+      ["Body only\n", "missing title"],
+      ["# Test\n\n[Guide](absent)\n", "broken local link absent"],
+    ] as const) {
+      writeFileSync(skill, metadata + body);
+      const result = inspect();
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr.toString()).toContain(`SKILL.md: ${error}`);
+    }
+    writeFileSync(skill, metadata + "# Test\n");
     mkdirSync(join(project, "docs"));
     writeFileSync(
       join(project, "docs/guide.md"),
