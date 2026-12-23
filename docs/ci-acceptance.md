@@ -17,10 +17,12 @@ explicit rehearsal → synthetic bytes + reviewed digests → promote or recover
 
 ## Reproduce a contribution
 
-1. Check out the exact proposed head. Fetch the actual PR target and set
-   `base` to its full commit ID. For integration, require that base to be
-   an ancestor of the head. For a stack, let the selector find the merge
-   base. Check `git status --porcelain` before and after the rehearsal.
+1. Fetch the target. For a PR, check out its exact head and set `base` to
+   the target tip's full commit ID. For a stack, let the selector find the
+   merge base. For a merge group, check out `merge_group.head_sha` and use
+   `merge_group.base_sha` as `base`. That parent must include the target
+   tip and may contain earlier PRs. Integration requires the base to be
+   an ancestor of the head. Check `git status --porcelain` before and after.
 2. Follow [bootstrap](../README.md#local-bootstrap-macos-arm64) and
    [full setup](../README.md#full-local-validation) through installation
    of the loop dependencies and Gitleaks. Only provisioning needs downloads
@@ -37,8 +39,9 @@ actionlint .github/workflows/*.yml
 "$bun" --no-install run check:impact --base "$base"
 ```
 
-Choose one execution path. The [hosted adapter](pull-requests.md) runs
-these same commands. It also checks event identity and reconciles results.
+Choose one execution path below. The [PR adapter](pull-requests.md) runs
+`check:affected` or `check:full`, checks event identity and reconciles
+results. Network denial and actionlint above are separate local checks.
 Run the [independent integrity recipe](pull-requests.md#local-reproduction)
 from a trusted copy before relying on the result.
 
@@ -46,14 +49,16 @@ from a trusted copy before relying on the result.
 | --- | --- | --- |
 | Stack with a README-only change and no consumers or holds | `check:affected --base "$base"` | Only `docs` required. Zero test cases is valid here |
 | Isolated loop source | Same affected command | Loop checks, architecture and docs |
-| Functional inputs | Same affected command | Root safety tests, hooks and connected components |
-| CI, lockfile, shared contract, unknown impact, missing history or active global hold | Same affected command | Full selection |
+| Functional inputs and component contracts | Same affected command | Root safety tests, hooks and connected components |
+| CI, lockfile, shared event, unknown impact, missing history or active global hold | Same affected command | Full selection |
 | PR to develop or main, or an integration group | `check:full` | All registered work, even for documentation |
 | Scheduled comparison or suspected selector error | `ci:weekly --base "$base"` | Compare affected and full on one clean candidate. Investigate any hold |
 
-Pass each command to `"$bun" --no-install run`. For full validation set
-`MELIAN_COVERAGE_BASE="$base"` on the invocation. Keep the printed Evidence,
-Receipt and Metrics paths from one run. Assign them to the variables below.
+Pass the selected command to `"$bun" --no-install run`. For full validation
+run `export MELIAN_COVERAGE_BASE="$base"` in the same shell before both
+`check:full` and `ci:gate`. Affected runs use their own merge base.
+Assign the printed Evidence, Receipt and Metrics paths from one run to
+the variables below.
 Weekly audits already repeat both gates and emit their own [report](weekly.md).
 
 ```sh
