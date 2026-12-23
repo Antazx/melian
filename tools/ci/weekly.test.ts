@@ -20,6 +20,31 @@ const previewSchema = z.object({
   obligations: z.array(z.object({ job: z.string(), required: z.boolean() })),
 });
 
+const scheduled = {
+  id: 123,
+  run_number: 7,
+  run_attempt: 1,
+  event: "schedule",
+  head_branch: "main",
+  path: ".github/workflows/weekly.yml",
+  status: "completed",
+  conclusion: "failure",
+  created_at: new Date().toISOString(),
+};
+const artifact = {
+  name: "weekly-123-1-documentation",
+  expired: false,
+  workflow_run: { id: 123 },
+};
+
+function recordHistory(root: string, previous: unknown, source: unknown) {
+  writeFileSync(join(root, "run.json"), JSON.stringify(previous));
+  writeFileSync(
+    join(root, "artifacts.json"),
+    JSON.stringify({ total_count: 1, artifacts: [source] }),
+  );
+}
+
 test("a docs-only selection misses a broken required check and stays suspended across processes", () => {
   const root = mkdtempSync(join(tmpdir(), "melian-weekly-"));
   try {
@@ -102,7 +127,7 @@ test("a docs-only selection misses a broken required check and stays suspended a
     const base = git("rev-parse", "HEAD");
     writeFileSync(join(cwd, "README.md"), "# Working\n");
     git("commit", "-qam", "working");
-    const hostedAudit = (checked: string) =>
+    const hostedAudit = (checked: string, prior = "none") =>
       Bun.spawnSync(
         [
           process.execPath,
@@ -121,6 +146,7 @@ test("a docs-only selection misses a broken required check and stays suspended a
             PATH: "/usr/bin:/bin",
             GITHUB_ACTIONS: "true",
             MELIAN_INTEGRITY_SHA: checked,
+            MELIAN_PREVIOUS_HOLDS: prior,
           },
         },
       );
@@ -152,6 +178,30 @@ test("a docs-only selection misses a broken required check and stays suspended a
       },
       hold: "none",
     });
+    const recovery = readHolds(root, 7, 6);
+    for (const [checked, conclusion, expected] of [
+      [base, "failure", "all"],
+      [git("rev-parse", "HEAD"), "success", "none"],
+    ] as const) {
+      const result = hostedAudit(checked, recovery);
+      expect(result.exitCode).toBe(conclusion === "success" ? 0 : 1);
+      const { hold } = z
+        .object({ hold: z.string(), selectorMiss: z.literal(false) })
+        .parse(JSON.parse(result.stdout.toString()));
+      recordHistory(
+        root,
+        { ...scheduled, conclusion },
+        {
+          ...artifact,
+          name: "weekly-123-1-" + hold,
+        },
+      );
+      for (const reviewedThrough of [0, 6]) {
+        expect(readHolds(root, 0, reviewedThrough)).toBe(expected);
+        expect(readHolds(root, 8, reviewedThrough)).toBe(expected);
+      }
+      expect(hold).toBe(expected);
+    }
     writeFileSync(
       scanner,
       "#!/bin/sh\ntouch .melian-tools/executed\necho PRIVATE-SENTINEL >&2\nexit 1\n",
@@ -245,7 +295,7 @@ test("a docs-only selection misses a broken required check and stays suspended a
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 30000);
+}, 45000);
 
 test("independent misses accumulate without releasing prior scopes", () => {
   const prior = combine("none", "loop");
@@ -261,33 +311,14 @@ test("independent misses accumulate without releasing prior scopes", () => {
 test("hosted selection requires recent, consecutive schedule evidence and retains a failed scope", () => {
   const root = mkdtempSync(join(tmpdir(), "melian-weekly-history-"));
   try {
-    const run = {
-      id: 123,
-      run_number: 7,
-      run_attempt: 1,
-      event: "schedule",
-      head_branch: "main",
-      path: ".github/workflows/weekly.yml",
-      status: "completed",
-      conclusion: "failure",
-      created_at: new Date().toISOString(),
-    };
-    const artifact = {
-      name: "weekly-123-1-documentation",
-      expired: false,
-      workflow_run: { id: 123 },
-    };
+    const run = scheduled;
     let reviewedThrough = 0;
     const history = (
       number: number,
       previous: unknown = run,
       source: unknown = artifact,
     ) => {
-      writeFileSync(join(root, "run.json"), JSON.stringify(previous));
-      writeFileSync(
-        join(root, "artifacts.json"),
-        JSON.stringify({ total_count: 1, artifacts: [source] }),
-      );
+      recordHistory(root, previous, source);
       return readHolds(root, number, reviewedThrough);
     };
     expect(history(1, null, null)).toBe("none");
@@ -337,7 +368,7 @@ test("hosted selection requires recent, consecutive schedule evidence and retain
     ])
       expect(history(8, run, bad)).toBe("all");
     reviewedThrough = 6;
-    expect(history(7, { ...run, run_number: 6 }, artifact)).toBe("none");
+    expect(history(7, { ...run, run_number: 6 }, artifact)).toBe("recovery");
     const clear = { ...artifact, name: "weekly-123-1-none" };
     for (const consumer of [0, 8]) {
       expect(history(consumer, run, clear)).toBe("all");
@@ -437,6 +468,9 @@ test("weekly runs only on schedule with a credential-free checkout and retains f
   expect(raw).not.toContain("secrets.");
   expect(raw).toContain("ci:weekly --base");
   expect(raw).toContain("weekly-history.ts");
+  expect(raw).toContain('MELIAN_PREVIOUS_HOLDS="$prior"');
+  expect(raw).toContain(`hold=$(jq -er '.hold' "$report")`);
+  expect(raw).toContain('echo "hold=$hold" >> "$GITHUB_OUTPUT"');
   expect(raw).toContain("git rev-parse HEAD");
   expect(
     steps.find((step) => step.uses?.startsWith("actions/checkout@"))?.with,
@@ -445,7 +479,11 @@ test("weekly runs only on schedule with a credential-free checkout and retains f
     steps.find((step) => step.uses?.startsWith("actions/upload-artifact@")),
   ).toMatchObject({
     if: "always() && steps.audit.outputs.hold != ''",
-    with: { "retention-days": 30, "if-no-files-found": "error" },
+    with: {
+      name: "weekly-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.audit.outputs.hold }}",
+      "retention-days": 30,
+      "if-no-files-found": "error",
+    },
   });
   for (const step of [...steps, ...integrity]) {
     if (step.uses)

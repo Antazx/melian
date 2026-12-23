@@ -49,8 +49,9 @@ export function readHolds(
   root: string,
   number: number,
   reviewedThrough: number,
-): Holds {
-  if (number === 1 || number === reviewedThrough + 1) return "none";
+): Holds | "recovery" {
+  if (number === 1) return "none";
+  if (reviewedThrough > 0 && number === reviewedThrough + 1) return "recovery";
   try {
     const read = (file: string): unknown =>
       JSON.parse(readFileSync(join(root, file), "utf8"));

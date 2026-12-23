@@ -361,6 +361,10 @@ test("the approved PR scanner checks the event range and rejects even a zero exi
   expect(script).toContain(
     "git archive e67c8723afcde4cc8118f07ee9379ac22658f562",
   );
+  const recipe = readFileSync("docs/pull-requests.md", "utf8");
+  expect(recipe).toContain(
+    script.slice(script.indexOf('mkdir "$RUNNER_TEMP/approved"')).trimEnd(),
+  );
   const scan = script.slice(
     script.indexOf("errors=$("),
     script.indexOf("\nCHECK"),

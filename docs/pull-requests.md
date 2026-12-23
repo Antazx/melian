@@ -21,9 +21,10 @@ HEAD_SHA=$(git rev-parse HEAD)
 BASE_SHA="$base"
 git merge-base "$BASE_SHA" "$HEAD_SHA"
 RUNNER_TEMP=$(mktemp -d)
-mkdir "$RUNNER_TEMP/ci-home" "$RUNNER_TEMP/approved"
+mkdir "$RUNNER_TEMP/ci-home"
+mkdir "$RUNNER_TEMP/approved"
 git archive e67c8723afcde4cc8118f07ee9379ac22658f562 | tar -xf - -C "$RUNNER_TEMP/approved"
-env -i HOME="$RUNNER_TEMP/ci-home" PATH=/usr/bin:/bin HEAD_SHA="$HEAD_SHA" BASE_SHA="$BASE_SHA" \
+env -i HOME="$RUNNER_TEMP/ci-home" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin GIT_NO_REPLACE_OBJECTS=1 HEAD_SHA="$HEAD_SHA" BASE_SHA="$BASE_SHA" \
   APPROVED="$RUNNER_TEMP/approved" /bin/bash -eu <<'CHECK'
 objects=$(git rev-parse --absolute-git-dir)
 cd "$APPROVED"
@@ -32,12 +33,18 @@ cd "$APPROVED"
 cd "$objects"
 bun="$APPROVED/node_modules/@oven/bun-darwin-aarch64/bin/bun"
 "$bun" --no-install --no-env-file "$APPROVED/tools/ci/supply-chain.ts" inventory "$HEAD_SHA" >/dev/null
-"$APPROVED/.melian-tools/gitleaks" git --log-opts="$BASE_SHA..$HEAD_SHA" --ignore-gitleaks-allow --redact --no-banner . >/dev/null 2>&1
+errors=$("$APPROVED/.melian-tools/gitleaks" git --log-opts="$BASE_SHA..$HEAD_SHA" --ignore-gitleaks-allow --redact --no-banner --log-level=error --no-color . 2>&1 >/dev/null)
+test -z "$errors"
 CHECK
 ```
 
 In a disposable trusted checkout, provision the candidate's tools and run
-the same [affected command](impact.md) used by the validation job.
+the same [affected command](impact.md) used by the validation job. This
+local command and the adapter below use local holds only. They do not
+fetch [hosted audit history](weekly.md). To reproduce a hosted suspension
+in this disposable clone, create a `.git/melian-audit-<scope>` marker for
+each suspended scope before running either command. Use scope `all` when
+the hosted history was unavailable.
 
 ```sh
 /bin/sh ./bootstrap.sh
@@ -74,11 +81,14 @@ The validation job selects the local plan, reruns the [gate](ci-gate.md)
 against the original receipt and reports the job manifest, selection
 reasons, outcomes, timings, tests and cache hits. The summary and evidence
 JSON include the combined coverage counts, measurement gaps and fixed IDs
-of passed safety cases when the gate has verified that evidence. Documentation-only
-changes omit both fields because the test suite did not run. Provisioning and early
-validation errors can leave no report. They block the PR. Only a completed
-adapter write enables the summary. Upload requires the summary step to
-verify both regular files. Failed jobs can still produce diagnostic evidence.
+of passed safety cases when the gate has verified that evidence. A plan
+that runs only the documentation check omits both fields. A documentation
+change under an applicable `audit-hold` runs the full suite and can include
+both fields, including when unavailable hosted history suspends every scope.
+Provisioning and early validation errors can leave no report. They block
+the PR. Only a completed adapter write enables the summary. Upload requires
+the summary step to verify both regular files. Failed jobs can still
+produce diagnostic evidence.
 
 Each runner has read-only contents access. The validation job also reads
 Actions metadata to apply [weekly audit holds](weekly.md). Only a separate

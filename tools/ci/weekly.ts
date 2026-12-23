@@ -217,7 +217,8 @@ async function audit() {
   }
   const scope = selected.impact.reason;
   const suspended = missed.size ? auditScopes(selected.impact.components) : [];
-  let hold = combine(process.env["MELIAN_PREVIOUS_HOLDS"] ?? "none");
+  const prior = process.env["MELIAN_PREVIOUS_HOLDS"] ?? "none";
+  let hold = combine(prior === "recovery" ? "none" : prior);
   for (const category of suspended) hold = combine(hold, category);
   for (const category of [
     "all",
@@ -235,6 +236,18 @@ async function audit() {
   } catch {
     diagnosis = "failed";
   }
+  const failed =
+    ![
+      affected.decision,
+      full.decision,
+      security.inventory,
+      security.secrets,
+    ].every((result) => result === "passed") ||
+    unstable.size > 0 ||
+    hold !== "none" ||
+    diagnosis === "failed";
+  // Older stacked branches cannot infer a recovery from their own policy.
+  if (failed && prior === "recovery") hold = "all";
   const report = {
     security,
     doctor: diagnosis,
@@ -259,18 +272,7 @@ async function audit() {
     });
   }
   console.log(JSON.stringify(report));
-  if (
-    ![
-      affected.decision,
-      full.decision,
-      security.inventory,
-      security.secrets,
-    ].every((result) => result === "passed") ||
-    unstable.size ||
-    hold !== "none" ||
-    diagnosis === "failed"
-  )
-    process.exitCode = 1;
+  if (failed) process.exitCode = 1;
 }
 try {
   await audit();
