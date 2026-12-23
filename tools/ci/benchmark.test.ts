@@ -1,4 +1,5 @@
 import {
+  existsSync,
   readFileSync,
   mkdtempSync,
   rmSync,
@@ -57,16 +58,49 @@ function runFixture(workerTail = "", timeout = 10_000) {
     );
     symlinkSync(resolve("tools/ci/manifest.ts"), join(root, "manifest.ts"));
     symlinkSync(resolve("node_modules"), join(root, "node_modules"));
+    // Keep tool symlinks and worker evidence outside the candidate tree.
+    const cwd = mkdtempSync(join(root, "candidate-"));
+    const run = (...args: string[]) =>
+      Bun.spawnSync(args, {
+        cwd,
+        env: {
+          HOME: root,
+          TMPDIR: root,
+          PATH: "/usr/bin:/bin",
+          GIT_CONFIG_NOSYSTEM: "1",
+        },
+      });
+    writeFileSync(join(cwd, "input"), "synthetic");
+    expect(run("git", "init", "-q").exitCode).toBe(0);
+    expect(run("git", "add", "input").exitCode).toBe(0);
+    expect(
+      run(
+        "git",
+        "-c",
+        "user.name=CI",
+        "-c",
+        "user.email=ci@melian.example",
+        "commit",
+        "-qm",
+        "fixture",
+      ).exitCode,
+    ).toBe(0);
+    const marker = join(root, "worker-ready");
+    const ready = workerTail
+      ? `writeFileSync(${JSON.stringify(marker)}, "ready");`
+      : "";
     writeFileSync(
       join(root, "benchmark-worker.ts"),
-      source("benchmark-worker.ts") + "\n" + workerTail,
+      [source("benchmark-worker.ts"), ready, workerTail].join("\n"),
     );
-    return Bun.spawnSync([
+    const result = run(
       process.execPath,
       "--no-install",
       "--no-env-file",
       command,
-    ]);
+    );
+    if (workerTail) expect(existsSync(marker)).toBe(true);
+    return result;
   } finally {
     rmSync(root, { recursive: true });
   }
