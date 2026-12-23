@@ -909,3 +909,16 @@ test("affected coverage and gate replay use only the selected stack layer", () =
       .map(({ outcome }) => outcome),
   ).toEqual(["passed", "passed"]);
 }, 25000);
+
+test("the PR integrity recipe selects its hosted regression while other guides stay focused", () => {
+  const { put, preview, commit } = project();
+  put("docs/other.md", "# Contributor guide\n");
+  expect(preview().impact.reason).toBe("documentation");
+  const base = commit();
+  put("docs/pull-requests.md", "# PR integrity recipe\n");
+  const plan = preview("--base", base);
+  expect(plan.impact.reason).toBe("global-input");
+  const suite = plan.obligations.find((item) => item.job === "tests");
+  expect(suite?.required).toBe(true);
+  expect(suite?.files).toContain("tools/ci/hosted.test.ts");
+});

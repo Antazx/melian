@@ -70,7 +70,7 @@ because the required Markdown check is a command rather than a test suite.
 | README, glossary, docs or loop guides without code consumers | Markdown formatting, headings and local links through `docs` |
 | Isolated TypeScript under `tools/loop` | Loop formatting, types and tests, plus architecture and docs |
 | Functional source, tests, fixtures or contracts | Root checks including the entire root suite for transversal safety, hook integration and loop jobs if connected |
-| CI, selector, architecture checker or its import parser, build and runtime inputs, shared events or images, migrations, package manifests or lockfiles | All jobs |
+| CI, the PR integrity recipe in `docs/pull-requests.md`, selector, architecture checker or its import parser, build and runtime inputs, shared events or images, migrations, package manifests or lockfiles | All jobs |
 | Unknown or empty scope, deleted code, unresolved imports, shallow history, missing or multiple merge bases | All jobs |
 
 Missing history is reported as `incomplete-history`. An invalid candidate
