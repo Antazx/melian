@@ -39,6 +39,7 @@ const rootTests = [
   "tools/ci/release.test.ts",
   "tools/ci/report.test.ts",
   "tools/ci/supply-chain.test.ts",
+  "tools/ci/weekly.test.ts",
 ];
 const hookTests = ["tools/ci/hooks.integration.ts"];
 
@@ -1030,7 +1031,10 @@ function integrationProject() {
   const home = mkdtempSync(join(tmpdir(), "melian-integration-"));
   fixtures.push(home);
   const { file, run, commit } = project([], { HOME: home });
-  copyFileSync("tools/ci/hosted.ts", file("tools/ci/hosted.ts"));
+  for (const name of ["hosted", "validation"]) {
+    const path = "tools/ci/" + name + ".ts";
+    copyFileSync(path, file(path));
+  }
   writeFileSync(
     file("tools/ci/commands.ts"),
     `
@@ -1324,6 +1328,13 @@ test("hosted integration rejects replaying a full receipt for another ancestor o
     '"check:full": "cat tmp/replay", "original-check:full":',
   );
   writeFileSync(file("package.json"), pkg);
+  const gate = file("tools/ci/gate.ts");
+  const checkedBase = file("tmp/checked-base");
+  writeFileSync(
+    gate,
+    readFileSync(gate, "utf8") +
+      '\nif (import.meta.main) await Bun.write("tmp/checked-base", process.env.MELIAN_COVERAGE_BASE ?? "missing");\n',
+  );
   const oldBase = commit();
   writeFileSync(file("README.md"), "# Updated target\n");
   const base = commit();
@@ -1341,7 +1352,9 @@ test("hosted integration rejects replaying a full receipt for another ancestor o
   );
   expect(captured.exitCode).toBe(0);
   writeFileSync(file("tmp/replay"), captured.stdout);
+  writeFileSync(checkedBase, "not replayed");
   const stale = validate(head, base);
+  expect(readFileSync(checkedBase, "utf8")).toBe("not replayed");
   expect(stale.exitCode).toBe(2);
   expect(stale.stdout.toString()).toBe("");
   expect(stale.stderr.toString()).toContain(
@@ -1349,4 +1362,5 @@ test("hosted integration rejects replaying a full receipt for another ancestor o
   );
   expect(existsSync(file("tmp/melian-evidence.json"))).toBe(false);
   expect(validate(head, oldBase).exitCode).toBe(0);
+  expect(readFileSync(checkedBase, "utf8")).toBe(oldBase);
 }, 15000);

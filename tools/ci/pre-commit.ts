@@ -1,9 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { verifiedScanner } from "./gitleaks";
 import {
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -39,15 +38,7 @@ function check() {
   let stage = "Gitleaks integrity";
   const scratch = mkdtempSync(join(tmpdir(), "melian-index-"));
   try {
-    const scanner = resolve(".melian-tools/gitleaks");
-    const digest = createHash("sha256")
-      .update(readFileSync(scanner))
-      .digest("hex");
-    if (
-      digest !==
-      "ba52fb1bfabbcde42f032afad3d6e0b19dff8ed105229a16e7caa338bbc0e84f"
-    )
-      throw Error();
+    const scanner = verifiedScanner();
 
     stage = "Git index";
     const index = join(scratch, "index");

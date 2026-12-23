@@ -1,10 +1,8 @@
-import { lstatSync, realpathSync, writeFileSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
-import { evidenceFor, git, manifest } from "./manifest";
-import { gateDecisions, measurement } from "./metrics";
-
-import { readEvidence as read } from "./gate";
+import { git, type evidence } from "./manifest";
+import { runValidation } from "./validation";
 
 const revision = z.string().regex(/^[a-f0-9]{40}$/);
 
@@ -52,108 +50,37 @@ async function run() {
     );
     throw Error();
   }
-  const coverageBase = full ? base : undefined;
   const root = realpathSync(output);
   const start = performance.now();
-  const result = Bun.spawnSync(
-    [
-      process.execPath,
-      "--no-install",
-      "--no-env-file",
-      "run",
-      command,
-      ...(full ? [] : ["--base", base]),
-    ],
-    {
-      timeout: 1_800_000,
-      env: {
-        TMPDIR: root,
-        HOME: process.env["HOME"],
-        PATH: "/usr/bin:/bin",
-        GITHUB_ACTIONS: "true",
-        MELIAN_EXECUTION: "native",
-        MELIAN_COVERAGE_BASE: coverageBase,
-      },
+  const {
+    plan,
+    metrics,
+    jobs: verified,
+    decision,
+  } = await runValidation({
+    command,
+    base,
+    root,
+    hosted: true,
+    verifyPlan(plan) {
+      if (full && plan.candidate.coverageBase !== base) {
+        console.error("Integration evidence uses a different base");
+        throw Error();
+      }
+      if (
+        plan.candidate.head !== head ||
+        ("impact" in plan &&
+          (plan.impact.base !== base ||
+            plan.impact.baseHead !== base ||
+            plan.impact.mergeBase !== mergeBase))
+      )
+        throw Error();
     },
-  );
-  const paths = [...result.stdout.toString().matchAll(/^Evidence: (.+)$/gm)];
-  const dir = paths[0]?.[1];
-  if (
-    paths.length !== 1 ||
-    !dir ||
-    !lstatSync(dir).isDirectory() ||
-    dirname(realpathSync(dir)) !== root
-  )
-    throw Error();
-  const raw = read(join(dir, "manifest.json"));
-  const plan = full
-    ? manifest.parse(raw)
-    : (await import("./impact")).affectedManifest.parse(raw);
-  if (full && plan.candidate.coverageBase !== base) {
-    console.error("Integration evidence uses a different base");
-    throw Error();
-  }
-  if (
-    plan.candidate.head !== head ||
-    ("impact" in plan &&
-      (plan.impact.base !== base ||
-        plan.impact.baseHead !== base ||
-        plan.impact.mergeBase !== mergeBase))
-  )
-    throw Error();
-  const gate = Bun.spawnSync(
-    [
-      process.execPath,
-      "--no-install",
-      "--no-env-file",
-      "tools/ci/gate.ts",
-      dir,
-      dir + ".receipt.json",
-    ],
-    {
-      timeout: 15000,
-      env: { PATH: "/usr/bin:/bin", MELIAN_COVERAGE_BASE: coverageBase },
-    },
-  );
-  const metrics = measurement.parse(read(dir + ".metrics.json"));
-  if (
-    metrics.run !== plan.run ||
-    metrics.mode !== (full ? "full" : "affected") ||
-    metrics.candidate !==
-      Bun.SHA256.hash(JSON.stringify(plan.candidate), "hex") ||
-    metrics.cohort.location !== "hosted" ||
-    metrics.gate === undefined ||
-    metrics.gate !== gateDecisions[gate.exitCode] ||
-    metrics.jobs.length !== plan.obligations.length
-  )
-    throw Error();
-  const schema = evidenceFor(plan.obligations);
-  const checks: Pick<z.infer<typeof schema>, "coverage" | "safety"> = {};
-  const jobs = plan.obligations.map((item) => {
-    const row = schema.parse(read(join(dir, item.artifact)));
-    const shard =
-      item.job === "tests" && metrics.testShards ? item.shard : undefined;
-    const sample = metrics.jobs.find(
-      (job) => job.job === item.job && job.shard === shard,
-    );
-    if (
-      !sample ||
-      row.job !== item.job ||
-      row.shard !== item.shard ||
-      sample.queueMs !== row.queueMs ||
-      sample.executed !==
-        (row.counts ? row.counts.passed + row.counts.failed : null) ||
-      sample.skipped !== (row.counts?.skipped ?? null) ||
-      sample.outcome !== row.outcome ||
-      sample.durationMs !== row.durationMs ||
-      sample.reason !== row.reason
-    )
-      throw Error();
-    // A readiness failure can stop the gate before it checks the reports.
-    if (
-      metrics.gate !== "invalid_evidence" &&
-      metrics.gate !== "infrastructure_failure"
-    ) {
+  });
+  const checks: Pick<z.infer<typeof evidence>, "coverage" | "safety"> = {};
+  const jobs = verified.map(({ item, row, sample }) => {
+    // Infrastructure failures can stop the gate before it checks the reports.
+    if (decision !== "infrastructure_failure") {
       if (row.coverage) checks.coverage = row.coverage;
       if (row.safety) (checks.safety ??= []).push(...row.safety);
     }
@@ -171,8 +98,7 @@ async function run() {
   const tests = jobs.some((row) => row.tests === null)
     ? null
     : jobs.reduce((sum, item) => sum + (item.tests ?? 0), 0);
-  const accepted =
-    result.success && gate.success && !git("status", "--porcelain");
+  const accepted = decision === "passed" && !git("status", "--porcelain");
   const report = {
     head,
     base,

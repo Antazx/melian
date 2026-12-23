@@ -69,6 +69,7 @@ export function repository(
       "tsconfig.json",
       "eslint.config.mjs",
       "tools/ci/pre-commit.ts",
+      "tools/ci/gitleaks.ts",
       "tools/ci/supply-chain.ts",
       "package-lock.json",
     ])

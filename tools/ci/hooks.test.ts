@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { repository } from "./hooks-fixture";
+import { verifiedScanner } from "./gitleaks";
 
 test("offline setup rejects a damaged archive without installing it or printing its contents", () => {
   const cwd = mkdtempSync(join(tmpdir(), "melian-setup-"));
@@ -30,7 +31,10 @@ test("offline setup rejects a damaged archive without installing it or printing 
 
 test("missing and substituted scanners block commits before execution", () => {
   const { cwd, git, must, write, clean } = repository();
+  const root = process.cwd();
   try {
+    process.chdir(cwd);
+    expect(verifiedScanner).toThrow();
     write("notes", "safe");
     must("add", "notes");
     expect(git("commit", "-qm", "missing").output).toContain(
@@ -42,11 +46,13 @@ test("missing and substituted scanners block commits before execution", () => {
       "#!/bin/sh\necho sensitive-failure >&2\nexit 0\n",
       { mode: 0o755 },
     );
+    expect(verifiedScanner).toThrow();
     const result = git("commit", "-qm", "substituted");
     expect(result.status).not.toBe(0);
     expect(result.output).toContain("FAIL Gitleaks integrity");
     expect(result.output).not.toContain("sensitive-failure");
   } finally {
+    process.chdir(root);
     clean();
   }
 });

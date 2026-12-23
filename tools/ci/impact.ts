@@ -1,3 +1,5 @@
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import {
@@ -19,6 +21,7 @@ const scope = z.strictObject({
   files: z.array(z.string().min(1)),
   components: z.array(z.string().regex(/^(?:tools\/loop|[a-z][a-z0-9-]*)$/)),
   reason: z.enum([
+    "audit-hold",
     "documentation",
     "ambiguous",
     "incomplete-history",
@@ -38,6 +41,7 @@ function consistentScope(impact: z.infer<typeof scope>): boolean {
     return false;
   if (reason === "incomplete-history") return mergeBase === null;
   if (!baseHead || !mergeBase) return false;
+  if (reason === "audit-hold") return true;
   if (reason === "ambiguous") return true;
   if (direct.components.includes("global")) return reason === "global-input";
   if (direct.unknown || components.includes("global")) return false;
@@ -160,7 +164,33 @@ function changes(base: string): z.infer<typeof scope> {
       reason: "incomplete-history",
     };
   }
-  return { ...local, ...classify(local.files) };
+  const result = classify(local.files);
+  if (
+    (result.reason === "documentation" ||
+      result.reason === "loop" ||
+      result.reason === "functional") &&
+    ["all" as const, ...auditScopes(result.components)].some((name) =>
+      lstatSync(holdFile(name), { throwIfNoEntry: false }),
+    )
+  ) {
+    return { ...local, components: result.components, reason: "audit-hold" };
+  }
+  return { ...local, ...result };
+}
+
+export function auditScopes(
+  components: string[],
+): Set<ReturnType<typeof componentScope>> {
+  return new Set(components.map((name) => componentScope([name])));
+}
+
+export function holdFile(
+  scope: "all" | "documentation" | "loop" | "functional",
+): string {
+  return join(
+    git("rev-parse", "--git-common-dir").trim(),
+    "melian-audit-" + scope,
+  );
 }
 
 export function affectedPlan(
