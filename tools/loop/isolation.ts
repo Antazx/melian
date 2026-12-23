@@ -1,4 +1,4 @@
-import { guard, rejectIncident } from "./authority";
+import { guard, rejectIncident, workerLock } from "./authority";
 import { z } from "zod";
 import {
   accessSync,
@@ -158,6 +158,7 @@ async function supervise(): Promise<number> {
     accessSync(command, constants.X_OK);
   }
   const workerPath = guards + ":/usr/bin:/bin";
+  using lock = workerLock(job.kind === "review");
   const worker = isolatedWorker(path, job);
   const readOnly = job.kind !== "worker" || job.diagnose;
   guard();

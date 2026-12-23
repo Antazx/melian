@@ -1,4 +1,4 @@
-# Supervised mission and emergency controls (#24–28)
+# Supervised mission, recovery and emergency controls (#24–29)
 
 Use a trusted runner checkout separate from the target clone. Run commands
 from this directory with a trusted PATH, HOME, Git configuration and gh
@@ -294,6 +294,93 @@ historical. Recheck the exact base and candidate before publication.
 GitHub approvals and hosted checks remain unverified. Local review does
 not authorize remote operations or satisfy any GitHub review requirement.
 
+A paused or interrupted review requires manual resume. The CLI waits for
+exclusive access to the worker lock during reconciliation. Run resume
+again if the supervisors are still exiting. The runner verifies the exact
+candidate, retains unresolved findings and requires fresh reports. Never
+use `--reviewed-edits` for a review. For abrupt CLI loss, the budget includes
+downtime until reconciliation. Honor `retryAt` after transport failures.
+
+## Manual control and recovery (#29)
+
+Run these from the approved runner with the mission ID from `status`.
+
+```sh
+./loop status
+./loop pause MISSION_UUID
+./loop stop MISSION_UUID
+./loop resume MISSION_UUID /absolute/path/to/clone
+./loop audit
+```
+
+Pause and stop preserve the checkout and prevent further dispatch.
+`paused` and `stopped` retain the prior step. Stop takes precedence over
+pause. The independent supervisor interrupts an active worker. A request
+already submitted can still finish. For a security incident use
+`emergency-stop` and the separate resolution procedure below.
+
+Resume checks the frozen policy, clone, tracker identity, sole ownership,
+scope, base and applicable Git state. It can observe a completed assignment,
+checkout or commit. It never submits an assignment, creates a checkout,
+runs a worker or commits. Follow the returned `next` with a separate
+supervised command. A missing or ambiguous effect requires inspection.
+A changed proposal loses its evidence. Preserve both the index and the
+worktree for operator review. Never use a previous tree ID to authorize
+a different candidate.
+
+After abrupt CLI loss, inspect the branch, all pending edits and the worker
+environment. Only for `running` from the primary implementer, acknowledge
+the reviewed changes with the following command. The supervisor must have
+released the worker lock. The fresh context must verify the edits. The
+runner conservatively charges the time from interrupted dispatch through
+acknowledgement against the remaining budget, including downtime.
+
+```sh
+./loop resume MISSION_UUID /absolute/path/to/clone --reviewed-edits
+```
+
+For tracker transport failures and worker-reported transient waits, `retryAt` is the
+earliest dispatch time in Unix milliseconds. Consecutive waits use 30, 120,
+300, 900 and then 1800 seconds, extended by a longer `retryAfterSeconds`.
+There is no scheduled retry. Denials and ambiguous exits need inspection.
+
+### Local continuation during an outage
+
+After a verified handoff and a tracker transport failure, use a local
+worker and a private, independently reviewed JSON file containing only
+`title` and `body` from the approved issue. Its digest must match the frozen
+requirements. The runner does not cache tracker text. Keep this file
+outside Git, synced folders and worker access.
+
+```sh
+./loop implement MISSION_UUID /absolute/path/to/clone --supervised --offline /private/path/issue.json
+```
+
+This continues existing work without gh. It can stage a local proposal.
+The mission retains `connectivity` and the local outcome in `prior`.
+After the tracker delay expires, reconnect and resume to verify ownership and the exact candidate before
+continuing. Offline mode grants no assignment or commit permission.
+
+### Damaged state
+
+```sh
+./loop status
+./loop recover MISSION_UUID
+./loop status
+```
+
+The runner keeps the two latest consistent SQLite snapshots in private
+`recovery.sqlite`. A transition invalidates the previous snapshot in the
+same rollback-journal transaction. Recovery checks integrity, digest and
+mission identity. It preserves the damaged file under
+`mission.sqlite.damaged-UUID` and installs the checked copy by atomic rename.
+A current copy waits for manual resume with evidence hidden. An older
+copy is for inspection only (`unverified`). If the archive is unreadable,
+there are SQLite sidecars or the control store is damaged, preserve the
+directory and investigate. Never remove state or recreate an assignment.
+Keep older missions on their approved runner. This version does not
+migrate or grant execution to earlier snapshots.
+
 ## Authorization and incidents
 
 The private directory and policy must belong to the runner user and exclude
@@ -346,7 +433,19 @@ reports, disappeared checks, correction and protected review. No live pilot,
 provider cost, hosted CI or publishing action is measured by these tests.
 Keep the runner internal and supervised under [ADR 0009](../../docs/adr/0009-keep-development-tools-extractable.md).
 There is still one project and one implementation at a time. Reconsider
-extraction at the next delivery and test interrupted recovery next.
+extraction at the next delivery and test recovery around publication next.
+
+### Delivery review (#29)
+
+Use the provision commands above and run the pinned Bun binary with
+`test recovery.test.ts`. The tests use disposable local Git repositories,
+a synthetic tracker and a supervised worker substitute. They cover process
+loss, manual interventions, provider delays, offline handoff, interrupted
+assignment and commit, and damaged or stale state. No live mission,
+hosted CI, model usage or monetary cost was measured. Check recovery
+around publication and PR creation when those operations exist. One
+consumer still needs a serial runner. Revisit the [ADR 0009 triggers](../../docs/adr/0009-keep-development-tools-extractable.md)
+at the next delivery. Keep unattended recovery disabled.
 
 ### Delivery review (#27)
 

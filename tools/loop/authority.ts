@@ -60,17 +60,100 @@ export function suspended(): Suspension | undefined {
 }
 
 export function initializeControl(): void {
-  control().close();
+  using db = control();
+  db.run(
+    "CREATE TABLE IF NOT EXISTS tracker_wait(id INTEGER PRIMARY KEY, attempts INTEGER NOT NULL, retryAt INTEGER NOT NULL)",
+  );
   guard();
 }
 
-export function guard(): void {
+export function backoff(waits: number): number {
+  return [30, 120, 300, 900][waits] ?? 1800;
+}
+
+type TrackerWait = { attempts: number; retryAt: number };
+export function trackerWait(): TrackerWait | undefined {
+  if (!lstatSync(file, { throwIfNoEntry: false })) return;
+  using db = new Database(file, { readonly: true });
+  if (
+    !db.query("SELECT name FROM sqlite_master WHERE name='tracker_wait'").get()
+  )
+    return;
+  const row = db
+    .query("SELECT attempts,retryAt FROM tracker_wait WHERE id=1")
+    .get();
+  if (!row) return;
+  return z
+    .strictObject({ attempts: z.int().positive(), retryAt: z.int().positive() })
+    .parse(row);
+}
+
+export function recordTransportFailure(): void {
+  const count = trackerWait()?.attempts ?? 0;
+  using db = control();
+  db.run("INSERT OR REPLACE INTO tracker_wait VALUES (1,?,?)", [
+    count + 1,
+    Date.now() + 1000 * backoff(count),
+  ]);
+}
+
+export function clearTrackerWait(): void {
+  if (!trackerWait()) return;
+  using db = control();
+  db.run("DELETE FROM tracker_wait");
+}
+
+export function workerLock(shared = false): Database {
+  const path = join(directory, "worker.lock.sqlite");
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (info && (!info.isFile() || info.nlink !== 1)) throw Error();
+  const lock = new Database(path, { create: true });
+  // Review supervisors may coexist. Recovery and editing need exclusive access.
+  if (shared) {
+    lock.run("BEGIN");
+    lock.query("SELECT count(*) FROM sqlite_master").get();
+  } else lock.run("BEGIN EXCLUSIVE");
+  return lock;
+}
+
+export const missionFile = join(directory, "mission.sqlite");
+const hold = z.enum([
+  "paused",
+  "stopped",
+  "resumed",
+  "recovered",
+  "unverified",
+]);
+export function held(
+  db: Database,
+): Exclude<z.infer<typeof hold>, "resumed"> | undefined {
+  if (
+    !db
+      .query(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='operator_control'",
+      )
+      .get()
+  )
+    return;
+  const row = db
+    .query("SELECT decision FROM operator_control ORDER BY rowid DESC LIMIT 1")
+    .get();
+  if (!row) return;
+  const { decision } = z.strictObject({ decision: hold }).parse(row);
+  return decision === "resumed" ? undefined : decision;
+}
+
+export function guard(ignoreHold = false): void {
   if (
     !lstatSync(file, { throwIfNoEntry: false }) &&
     lstatSync(join(directory, "mission.sqlite"), { throwIfNoEntry: false })
   )
     rejectIncident("tampering");
   if (suspended()) throw new Denied("suspended");
+  if (!ignoreHold && lstatSync(missionFile, { throwIfNoEntry: false })) {
+    using db = new Database(missionFile, { readonly: true });
+    if (held(db)) throw new Denied("suspended");
+  }
 }
 
 // Independent of both the claim writer lock and the candidate checkout.
@@ -146,6 +229,10 @@ const entry = z.strictObject({
     "unknown",
     "emergency-stop",
     "reactivate",
+    "pause",
+    "stop",
+    "resume",
+    "recover",
   ]),
   policy: digest,
   revision: sha,
@@ -173,6 +260,10 @@ const entry = z.strictObject({
     "diagnosed",
     "handoff",
     "stopped",
+    "paused",
+    "resumed",
+    "recovered",
+    "unverified",
     "reactivated",
     "unconfirmed",
     "provider",
@@ -182,6 +273,7 @@ const entry = z.strictObject({
     "failed",
     "budget",
     "blocked",
+    "manual-changes",
   ]),
 });
 type Entry = z.infer<typeof entry>;

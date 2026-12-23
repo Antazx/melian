@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { pilot } from "./fixture";
+import { pilot, runAt } from "./fixture";
 
 const check = { path: "verify.sh", criteria: [1] };
 const isolationProbe = `if (echo overwrite > value.ts) 2>/dev/null; then exit 1; fi
@@ -336,7 +336,13 @@ test("a transport failure after review discards approvals and permits a fresh re
   });
   expect(p.run("status").out).not.toContain('"review":');
   expect(p.run("status").out).toContain('"assignments":');
-  expect(p.review().code).toBe(0);
+  const deadline = z
+    .object({ retryAt: z.number() })
+    .parse(JSON.parse(p.run("status").out)).retryAt;
+  expect(p.review().code).toBe(1);
+  expect(
+    runAt(p, deadline, "review", p.id, p.target, "--supervised").exitCode,
+  ).toBe(0);
   expect(p.requests()).toHaveLength(2);
 }, 20000);
 
@@ -397,3 +403,81 @@ test("late local verification consumes the review budget and preserves assignmen
   });
   expect(result.out).not.toContain('"review":');
 }, 20000);
+
+test("pause interrupts both independent reviewers and resume requires new reports", async () => {
+  const p = candidate({ risk: "security" });
+  p.codex("exec sleep 12");
+  const proc = Bun.spawn(["./loop", "review", p.id, p.target, "--supervised"], {
+    env: p.env,
+    stderr: "ignore",
+  });
+  try {
+    for (
+      let i = 0;
+      i < 200 &&
+      readdirSync(dirname(p.tree)).filter((name) => name.startsWith("review-"))
+        .length < 2;
+      i++
+    )
+      await Bun.sleep(20);
+    await Bun.sleep(150);
+    expect(p.requests()).toHaveLength(2);
+    expect(p.run("pause", p.id).code).toBe(0);
+    expect(
+      await Promise.race([proc.exited, Bun.sleep(2500).then(() => -1)]),
+    ).toBe(1);
+    expect(p.run("resume", p.id, p.target).code).toBe(0);
+    expect(JSON.parse(p.run("status").out)).toMatchObject({
+      next: "independent-review",
+    });
+    p.reviewer();
+    expect(p.review().code).toBe(0);
+    expect(p.requests()).toHaveLength(4);
+  } finally {
+    if (proc.exitCode === null) proc.kill();
+  }
+}, 25000);
+
+test("a lost review process resumes without implementation authority or stale approval", async () => {
+  const p = candidate();
+  expect(p.review().code).toBe(0);
+  p.codex("exec sleep 12");
+  const proc = Bun.spawn(["./loop", "review", p.id, p.target, "--supervised"], {
+    env: p.env,
+    stderr: "ignore",
+  });
+  try {
+    for (
+      let i = 0;
+      i < 200 &&
+      readdirSync(dirname(p.tree)).filter((name) => name.startsWith("review-"))
+        .length < 2;
+      i++
+    )
+      await Bun.sleep(20);
+    expect(p.run("status").out).not.toContain('"review":');
+    proc.kill("SIGKILL");
+    await proc.exited;
+    await Bun.sleep(200);
+    expect(p.run("resume", p.id, p.target, "--reviewed-edits").code).toBe(1);
+    expect(p.run("resume", p.id, p.target).code).toBe(0);
+    expect(JSON.parse(p.run("status").out)).toMatchObject({
+      next: "independent-review",
+    });
+    p.reviewer();
+    expect(p.review().code).toBe(0);
+  } finally {
+    if (proc.exitCode === null) proc.kill();
+  }
+}, 25000);
+test("a protected review can be paused and resumed but cannot reuse an approval", () => {
+  const p = candidate({ risk: "permissions" });
+  expect(p.review().code).toBe(1);
+  expect(p.run("stop", p.id).code).toBe(0);
+  expect(p.run("resume", p.id, p.target).code).toBe(0);
+  expect(p.review().code).toBe(1);
+  expect(p.review("--approve-controls", p.sha, p.head).code).toBe(0);
+  expect(p.run("pause", p.id).code).toBe(0);
+  expect(p.run("resume", p.id, p.target).code).toBe(0);
+  expect(p.run("status").out).not.toContain('"review":');
+}, 25000);

@@ -260,3 +260,24 @@ exec /usr/bin/git "$@"`,
     signal,
   };
 }
+
+// Move only the disposable CLI process's clock. Production has no clock override.
+export function runAt(
+  p: Pick<ReturnType<typeof pilot>, "home" | "env">,
+  now: number,
+  ...args: string[]
+) {
+  const clock = join(p.home, "clock.ts");
+  writeFileSync(clock, "Date.now=()=>" + now);
+  return Bun.spawnSync(
+    [
+      process.execPath,
+      "--no-install",
+      "--preload",
+      clock,
+      "mission.ts",
+      ...args,
+    ],
+    { env: p.env },
+  );
+}

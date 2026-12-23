@@ -178,7 +178,7 @@ test("one scoped skill invocation reaches a supervised local commit and independ
   expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(candidate);
 }, 20000);
 
-test("provider waits do not consume functional retries, the third equivalent failure needs independent diagnosis", () => {
+test("approval waits do not consume functional retries, the third equivalent failure needs independent diagnosis", () => {
   const p = prepared();
   p.reply({ kind: "failed", check: "types", caseId: "TS2322" });
   expect(p.invoke().code).toBe(1);
@@ -187,9 +187,9 @@ test("provider waits do not consume functional retries, the third equivalent fai
     attempts: 1,
     next: "local-diagnosis",
   });
-  p.reply({ kind: "wait", reason: "provider" });
+  p.reply({ kind: "wait", reason: "approval" });
   expect(p.invoke().code).toBe(1);
-  expect(p.status()).toMatchObject({ reason: "provider", attempts: 1 });
+  expect(p.status()).toMatchObject({ reason: "approval", attempts: 1 });
   p.reply({ kind: "failed", check: "types", caseId: "TS2322" });
   expect(p.invoke().code).toBe(1);
   expect(p.status()).toMatchObject({ attempts: 2, next: "revisit-hypothesis" });
