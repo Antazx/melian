@@ -37,9 +37,9 @@ labels and malformed data without copying input values into errors.
 Local runs also keep one aggregate file per run in
 `$HOME/.local/state/melian/ci`. An inaccessible history produces a warning.
 A history inside the checkout is disabled. Hosted runs with
-`GITHUB_ACTIONS=true` only write the temporary JSON file. The workflow
-in #13 should retain just the file at the printed `Metrics` path as a
-version 1 metrics artifact, including on failure. Download prior samples
+`GITHUB_ACTIONS=true` only write the temporary JSON file. The [PR workflow](pull-requests.md) retains the validated version 1
+sample as `melian-metrics.json` alongside the job summary, including
+after failed jobs when the gate can reconcile the evidence. Download prior samples
 as `<run UUID>.json` in one directory, keeping the raw evidence separate.
 A hosted run does not read or append local history by default.
 Pass a directory of downloaded metrics as the last argument to

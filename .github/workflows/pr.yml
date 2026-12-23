@@ -61,6 +61,7 @@ jobs:
           mkdir "$RUNNER_TEMP/ci-home"
       - name: Reuse the PR's verified npm downloads
         if: github.event.pull_request.head.repo.full_name == github.repository
+        id: npm-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/npm/_cacache
@@ -79,10 +80,20 @@ jobs:
           echo "checked=$HEAD_SHA" >> "$GITHUB_OUTPUT"
       - name: Summarize selected work
         if: always()
+        env:
+          NPM_HIT: ${{ steps.npm-cache.outputs.cache-hit }}
         run: |
           report="$RUNNER_TEMP/melian-summary.md"
           if test -f "$report" && ! test -L "$report"; then
             cat "$report" >> "$GITHUB_STEP_SUMMARY"
+            if test "$NPM_HIT" = true; then
+              echo 'npm download cache hit' >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo 'No npm download cache hit' >> "$GITHUB_STEP_SUMMARY"
+            fi
+            for file in "$RUNNER_TEMP/melian-evidence.json" "$RUNNER_TEMP/melian-metrics.json"; do
+              test -f "$file" && test -s "$file" && ! test -L "$file" || exit 1
+            done
           else
             echo 'Validation did not produce a verified report.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
@@ -93,7 +104,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: validation-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/melian-evidence.json
+          path: |
+            ${{ runner.temp }}/melian-evidence.json
+            ${{ runner.temp }}/melian-metrics.json
           if-no-files-found: error
           retention-days: 7
 

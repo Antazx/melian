@@ -58,7 +58,9 @@ skip that cache. The [local task cache](ci-cache.md) stays disabled.
 Keep credentials and sensitive data out of every Actions cache.
 
 The validation job uploads only aggregate JSON with seven-day retention
-and a unique run and attempt name. It excludes payloads, paths, command
+and a unique run and attempt name. It contains `melian-evidence.json` and
+[the metrics sample](ci-reports.md) in `melian-metrics.json`. It excludes
+payloads, paths, command
 output, raw XML and the private receipt. A separate Linux job named
 `ci-gate` runs even on dependency failure. It has no permissions, checkout
 or artifact execution. It requires both provider jobs to succeed, an exact

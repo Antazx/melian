@@ -54,6 +54,7 @@ test("a single unprivileged pull request trigger runs independent jobs and a fix
   expect(raw).not.toContain("secrets.");
   expect(raw).not.toContain("pull_request_target");
   expect(raw).toContain("if-no-files-found: error");
+  expect(raw).toContain("${{ runner.temp }}/melian-metrics.json");
   expect(raw).toContain("Sensitive CI inputs changed");
   expect(
     jobs.validate.steps.some(
@@ -150,7 +151,7 @@ test("the PR runner binds an actual docs-only stack to its base and exports safe
     writeFileSync(join(cwd, "README.md"), "# PRIVATE-SENTINEL\n");
     git("commit", "-qam", "head");
     const head = git("rev-parse", "HEAD");
-    const run = (sha: string, parent: string) =>
+    const run = (sha: string, parent: string, output = root) =>
       invoke(
         process.execPath,
         "--no-install",
@@ -159,15 +160,22 @@ test("the PR runner binds an actual docs-only stack to its base and exports safe
         "check:affected",
         sha,
         parent,
-        root,
+        output,
       );
     expect(run(base, head).exitCode).not.toBe(0);
     expect(run(head, "--help").exitCode).not.toBe(0);
     expect(run(head, base).exitCode).toBe(0);
     const report = readFileSync(join(root, "melian-evidence.json"), "utf8");
     const summary = readFileSync(join(root, "melian-summary.md"), "utf8");
-    expect(report + summary).not.toContain("PRIVATE-SENTINEL");
-    expect(report + summary).not.toContain(root);
+    const metrics = readFileSync(join(root, "melian-metrics.json"), "utf8");
+    expect(report + summary + metrics).not.toContain("PRIVATE-SENTINEL");
+    expect(report + summary + metrics).not.toContain(root);
+    expect(JSON.parse(metrics)).toMatchObject({
+      run: z.object({ run: z.uuid() }).parse(JSON.parse(report)).run,
+      gate: "passed",
+      mode: "affected",
+      cohort: { location: "hosted", execution: "native" },
+    });
     expect(JSON.parse(report)).toMatchObject({
       head,
       base,
@@ -176,6 +184,36 @@ test("the PR runner binds an actual docs-only stack to its base and exports safe
     });
     expect(summary).toContain("docs");
     expect(summary).toContain("not_affected");
+    const failed = join(root, "failure");
+    mkdirSync(failed);
+    writeFileSync(
+      join(cwd, "README.md"),
+      "# PRIVATE-SENTINEL\n\n[broken](absent.md)\n",
+    );
+    git("commit", "-qam", "broken link");
+    const broken = git("rev-parse", "HEAD");
+    expect(run(broken, head, failed).exitCode).toBe(1);
+    const failedMetrics = readFileSync(
+      join(failed, "melian-metrics.json"),
+      "utf8",
+    );
+    const failedSummary = readFileSync(
+      join(failed, "melian-summary.md"),
+      "utf8",
+    );
+    const failedReport = readFileSync(
+      join(failed, "melian-evidence.json"),
+      "utf8",
+    );
+    expect(JSON.parse(failedReport)).toMatchObject({
+      head: broken,
+      accepted: false,
+    });
+    expect(JSON.parse(failedMetrics)).toMatchObject({ gate: "failed" });
+    expect(failedSummary).toContain("| docs | documentation | failed |");
+    expect(failedReport + failedMetrics + failedSummary).not.toContain(
+      "PRIVATE-SENTINEL",
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
