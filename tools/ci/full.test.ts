@@ -1106,6 +1106,35 @@ test("coverage cannot be substituted or omitted on a successful root suite", () 
   );
 });
 
+test.each(["invalid", "0".repeat(40)])(
+  "check:fast validates and records Git metrics independently of coverage base %s",
+  (base) => {
+    const { file, run } = project([], { MELIAN_COVERAGE_BASE: base });
+    for (const path of ["tools/ci/fast.ts", "tools/ci/docs.ts"])
+      copyFileSync(path, file(path));
+    writeFileSync(file("README.md"), "# Fixture\n");
+    writeFileSync(
+      file("tools/ci/commands.ts"),
+      `
+      export const execution = {};
+      export const commands = [["docs", "./tools/ci/docs.ts"]];
+      export const fullCommands = commands;
+      export function commandDirectory() { return "."; }
+    `,
+    );
+    const result = run(process.execPath, "--no-install", "run", "check:fast");
+    expect(result.exitCode).toBe(0);
+    const artifact = result.stdout.toString().match(/^Metrics: (.+)$/m)?.[1];
+    if (!artifact) throw Error("missing fast metrics");
+    const sample = measurement.parse(
+      JSON.parse(readFileSync(artifact, "utf8")),
+    );
+    expect(sample.candidate).not.toBeNull();
+    expect(sample.mode).toBe("fast");
+    expect(sample.jobs).toMatchObject([{ job: "docs", outcome: "passed" }]);
+  },
+);
+
 test("full plans bind a selected merge base without relying on a local develop branch", () => {
   const previous = process.env["MELIAN_COVERAGE_BASE"];
   const root = process.cwd();

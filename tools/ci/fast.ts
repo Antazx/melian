@@ -16,7 +16,7 @@ const jobs = z.coerce
 const start = performance.now();
 const remaining = commands.values();
 const measurements: JobMeasurement[] = [];
-const candidate = existsSync(".git") ? currentCandidate() : null;
+const candidate = existsSync(".git") ? currentCandidate(null) : null;
 const directory = mkdtempSync(join(tmpdir(), "melian-fast-"));
 const ready = performance.now();
 
