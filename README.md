@@ -68,6 +68,51 @@ and 3.34 seconds with default concurrency. A clean installation from
 cached archives took 4.05 seconds separately. These measurements cover
 development tooling only. Linux is unverified.
 
+## Optional Git hooks
+
+Use a trusted macOS ARM64 clone after bootstrap. Provision the
+[standalone loop tools](tools/loop/README.md#provision-and-test) too.
+Install [Gitleaks 8.30.1](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)
+([MIT](https://github.com/gitleaks/gitleaks/blob/v8.30.1/LICENSE)) from
+the root. The installer verifies the release archive's SHA-256 before
+extracting the binary to the ignored `.melian-tools` directory. For an
+offline install, pass the path to `gitleaks_8.30.1_darwin_arm64.tar.gz`
+as the script's only argument.
+
+```sh
+/bin/sh ./tools/ci/setup-gitleaks.sh
+./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install test ./tools/ci/hooks.integration.ts
+git config --show-origin --get core.hooksPath
+```
+
+The last command exits 1 if unset. Check for existing hooks in the
+configured directory or `.git/hooks` before opting in. The following
+setting replaces the active hooks directory for this clone and its
+linked worktrees. It leaves global configuration alone. Each worktree
+needs the tracked hooks and local tools.
+
+```sh
+git config --local core.hooksPath .githooks
+```
+
+- Pre-commit verifies the scanner's SHA-256 and scans the complete
+  indexed contents of added, modified, renamed or type-changed files
+  with the built-in rules. Deleted files have no content to scan.
+  It runs Prettier and typed ESLint on staged files in the scope of
+  `check:fast`, plus Prettier for the loop. It uses a private temporary
+  copy of the index and leaves partial edits, untracked files and the
+  actual index alone. No automatic fixes or stashing.
+- Pre-push requires a clean checkout of the revision being pushed.
+  Until affected checks exist it runs all available checks offline,
+  including `check:fast`, the hook integration command above and the
+  loop's types, formatting, standalone architecture and tests.
+- Failures and missing tools block the operation. Hooks report the
+  failed stage only. Raw tool output and scanner reports are suppressed
+  to avoid exposing sensitive values. Inspect the staged changes locally.
+  Secret detection covers known patterns and does not guarantee that all
+  secrets are found. These optional hooks require trusted project code
+  and configuration and cannot enforce server policy.
+
 ## License
 
 Melian is licensed under the [Apache License 2.0](LICENSE).

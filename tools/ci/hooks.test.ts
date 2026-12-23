@@ -1,0 +1,98 @@
+import { expect, test } from "bun:test";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { repository } from "./hooks-fixture";
+
+test("offline setup rejects a damaged archive without installing it or printing its contents", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "melian-setup-"));
+  try {
+    copyFileSync("tools/ci/setup-gitleaks.sh", join(cwd, "setup.sh"));
+    writeFileSync(join(cwd, "bad.tar.gz"), "synthetic-sensitive-input");
+    const result = Bun.spawnSync(["/bin/sh", "setup.sh", "bad.tar.gz"], {
+      cwd,
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toBe(
+      "Gitleaks archive integrity mismatch\n",
+    );
+    expect(result.stdout.length).toBe(0);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("missing and substituted scanners block commits before execution", () => {
+  const { cwd, git, must, write, clean } = repository();
+  try {
+    write("notes", "safe");
+    must("add", "notes");
+    expect(git("commit", "-qm", "missing").output).toContain(
+      "FAIL Gitleaks integrity",
+    );
+    mkdirSync(join(cwd, ".melian-tools"));
+    writeFileSync(
+      join(cwd, ".melian-tools/gitleaks"),
+      "#!/bin/sh\necho sensitive-failure >&2\nexit 0\n",
+      { mode: 0o755 },
+    );
+    const result = git("commit", "-qm", "substituted");
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain("FAIL Gitleaks integrity");
+    expect(result.output).not.toContain("sensitive-failure");
+  } finally {
+    clean();
+  }
+});
+
+test("pushes fail closed for absent or failing commands, suppressing raw errors", () => {
+  for (const [command, stage] of [
+    [undefined, "check:fast"],
+    ["echo private-sentinel >&2 && exit 1", "check:fast"],
+    ["exit 0", "hook integration"],
+  ] as const) {
+    const { git, must, clean } = repository(command);
+    try {
+      must("init", "--bare", "-q", ".git/remote.git");
+      const result = git(
+        "push",
+        "-q",
+        ".git/remote.git",
+        "HEAD:refs/heads/main",
+      );
+      expect(result.status).not.toBe(0);
+      expect(result.output).toContain("FAIL " + stage);
+      expect(result.output).not.toContain("private-sentinel");
+      expect(
+        git(
+          "--git-dir=.git/remote.git",
+          "show-ref",
+          "--verify",
+          "--quiet",
+          "refs/heads/main",
+        ).status,
+      ).toBe(1);
+    } finally {
+      clean();
+    }
+  }
+}, 15000);
+
+test("a push cannot validate unrelated working edits against HEAD", () => {
+  const { git, must, write, clean } = repository();
+  try {
+    must("init", "--bare", "-q", ".git/remote.git");
+    write("other.txt", "unstaged");
+    const result = git("push", "-q", ".git/remote.git", "HEAD:refs/heads/main");
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain("clean working tree");
+  } finally {
+    clean();
+  }
+});
