@@ -69,6 +69,11 @@ and 3.34 seconds with default concurrency. A clean installation from
 cached archives took 4.05 seconds separately. These measurements cover
 development tooling only. Linux is unverified.
 
+## Pull request checks
+
+See [pull request validation](docs/pull-requests.md) for local reproduction,
+artifact contents, fork handling and recommended branch protections.
+
 ## Optional Git hooks
 
 Use a trusted macOS ARM64 clone after bootstrap. Provision the
@@ -151,8 +156,9 @@ A separate required `hooks-tests` job
 runs the integration tests with the real scanner. It fails if the scanner
 is missing or modified. No check installs tools. The loop checks formatting,
 types and tests. Its test job runs alone and caps Bun's worker pool at the
-same limit. Each root job has two minutes and each
-loop job ten minutes. To diagnose a failure, rerun `check:fast`,
+same limit. Root jobs have two minutes each. Loop formatting and type
+checks have ten minutes each. The loop test suite has twenty minutes
+to accommodate serial runs on constrained hosted workers. To diagnose a failure, rerun `check:fast`,
 [hook integration](#optional-git-hooks) or the corresponding loop command.
 
 Before starting any job, the command prints a private temporary directory

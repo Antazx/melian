@@ -13,6 +13,7 @@ const requiredFiles = {
     "tools/ci/full.test.ts",
     "tools/ci/gate.test.ts",
     "tools/ci/hooks.test.ts",
+    "tools/ci/hosted.test.ts",
     "tools/ci/impact.test.ts",
     "tools/ci/offline.test.ts",
     "tools/ci/report.test.ts",
