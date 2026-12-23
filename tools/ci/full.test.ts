@@ -912,3 +912,110 @@ test("check:full blocks a passing job that leaves an unplanned report", () => {
     summary: { status: "invalid_evidence" },
   });
 });
+
+function integrationProject() {
+  const home = mkdtempSync(join(tmpdir(), "melian-integration-"));
+  fixtures.push(home);
+  const { file, run } = project([], { HOME: home });
+  copyFileSync("tools/ci/hosted.ts", file("tools/ci/hosted.ts"));
+  writeFileSync(
+    file("tools/ci/commands.ts"),
+    `
+    export const execution = {};
+    export const fullCommands = [["tests", "test"], ["hooks-tests", "test", "./tools/ci/hooks.integration.ts"]];
+    export function commandDirectory() {return ".";}
+  `,
+  );
+  function commit() {
+    expect(run("git", "add", ".").success).toBe(true);
+    expect(
+      run(
+        "git",
+        "-c",
+        "user.name=CI",
+        "-c",
+        "user.email=ci@melian.example",
+        "commit",
+        "-qm",
+        "fixture",
+      ).success,
+    ).toBe(true);
+    return run("git", "rev-parse", "HEAD").stdout.toString().trim();
+  }
+  const validate = (candidate: string, parent: string) =>
+    run(
+      process.execPath,
+      "--no-install",
+      "--no-env-file",
+      "tools/ci/hosted.ts",
+      "check:full",
+      candidate,
+      parent,
+      file("tmp"),
+    );
+  return { file, commit, validate };
+}
+
+test("hosted integration runs every registered suite for a docs-only candidate", () => {
+  const { file, commit, validate } = integrationProject();
+  const base = commit();
+  writeFileSync(file("README.md"), "# PRIVATE-SENTINEL\n");
+  const head = commit();
+  const result = validate(head, base);
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString().trim()).toBe("verified");
+  const report = readFileSync(file("tmp/melian-evidence.json"), "utf8");
+  expect(report).not.toContain("PRIVATE-SENTINEL");
+  expect(JSON.parse(report)).toMatchObject({
+    head,
+    base,
+    mergeBase: base,
+    reason: "full",
+    changedFiles: 1,
+    accepted: true,
+    tests: rootTests.length + 1,
+  });
+  expect(
+    JSON.parse(readFileSync(file("tmp/melian-metrics.json"), "utf8")),
+  ).toMatchObject({ mode: "full", gate: "passed" });
+}, 15000);
+
+test("integration cannot skip new product outputs, migrations or E2E without registered checks", () => {
+  for (const path of [
+    "src/.private/index.ts",
+    "src/demo/index.tsx",
+    "db/migrations/001.sql",
+    "tests/e2e/demo.spec.ts",
+    "package.json",
+  ]) {
+    const { file, commit, validate } = integrationProject();
+    const base = commit();
+    if (path === "package.json") {
+      const pkg = readFileSync(file(path), "utf8").replace(
+        '"scripts": {',
+        '"scripts": {"build:demo": "echo PRIVATE-SENTINEL",',
+      );
+      writeFileSync(file(path), pkg);
+    } else {
+      mkdirSync(dirname(file(path)), { recursive: true });
+      writeFileSync(file(path), "PRIVATE-SENTINEL");
+    }
+    const result = validate(commit(), base);
+    expect(result.exitCode).toBe(2);
+    expect(result.stdout.toString()).toBe("");
+    expect(result.stderr.toString()).not.toContain("PRIVATE-SENTINEL");
+    expect(existsSync(file("tmp/melian-evidence.json"))).toBe(false);
+  }
+}, 15000);
+
+test("removing a migration cannot turn a required integration check into an absence", () => {
+  const { file, commit, validate } = integrationProject();
+  mkdirSync(file("migrations"));
+  writeFileSync(file("migrations/001.sql"), "-- fixture");
+  const base = commit();
+  rmSync(file("migrations/001.sql"));
+  const rejected = validate(commit(), base);
+  expect(rejected.exitCode).toBe(2);
+  expect(rejected.stdout.toString()).toBe("");
+  expect(existsSync(file("tmp/melian-evidence.json"))).toBe(false);
+});

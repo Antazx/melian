@@ -1,4 +1,4 @@
-# Pull request validation
+# Pull request and integration validation
 
 [The PR workflow](../.github/workflows/pr.yml) listens to pull requests
 against any base, including stacked branches. Opening, reopening, editing or pushing
@@ -6,6 +6,43 @@ to the PR starts a run. Edits include changes to the target branch. A title
 or description edit also rechecks the PR. A newer run cancels only runs for that PR. No
 additional push trigger runs the same plan. A conflict can prevent GitHub
 from starting the workflow. Treat a missing check as pending.
+
+## Which combination runs
+
+| Event | Candidate and base | Command |
+| --- | --- | --- |
+| PR against a stack parent | PR head and the actual target tip | `check:affected --base "$base"` |
+| PR against `develop` or `main` | PR head containing the current target tip | `check:full` |
+| [Merge group](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#merge_group) targeting `develop` or `main` | Group head and its queue parent | `check:full` |
+
+```text
+event -> checkout + verify base -> one validation plan -> upload -+
+      -> independent inventory + secret scan --------------------+-> ci-gate
+```
+
+For a PR the workflow checks the event head, even when GitHub supplies a
+temporary merge commit as `GITHUB_SHA`. The fetched target must match the
+event base. Update an outdated PR branch and rerun before merging.
+After retargeting a stack to an integration branch, require the new full run.
+
+For `merge_group.checks_requested` the candidate is `merge_group.head_sha`
+and must equal `GITHUB_SHA`. The parent `base_sha` may already contain
+earlier PRs. It must include the fetched tip of `base_ref`, and the candidate
+must include that parent. Each group has a separate concurrency key by SHA.
+A rebuilt group requires its own evidence. Groups skip the PR download cache.
+
+The full plan runs every registered check, including the root, hook and
+loop suites together. The Local filter and Static demo have no production
+builds yet. The integration adapter checks **both** commits for TypeScript
+under `src/`, E2E or migration paths, Playwright configuration and root
+build, migration or E2E scripts. These signals block integration while the
+capabilities remain unregistered, including on removal. When introducing
+a capability, register its cross-component, production build, E2E and
+migration checks as applicable in [the full plan](../tools/ci/manifest.ts).
+Require immutable artifact IDs, content digests and evidence bound to the
+exact source and inputs for every product before replacing this guard.
+The aggregate CI report cannot serve as product evidence. See
+[verified artifact promotion](adr/0003-promote-verified-artifacts.md).
 
 ## Local reproduction
 
@@ -37,7 +74,8 @@ CHECK
 ```
 
 In a disposable trusted checkout, provision the candidate's tools and run
-the same [affected command](impact.md) used by the validation job.
+the command selected above. For integration use the exact up-to-date PR
+head or group head and set `base` to its full event base SHA.
 
 ```sh
 /bin/sh ./bootstrap.sh
@@ -45,16 +83,20 @@ the same [affected command](impact.md) used by the validation job.
 (cd tools/loop && npm ci --ignore-scripts --no-audit --no-fund)
 bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
 head=$(git rev-parse HEAD)
-"$bun" --no-install run check:affected --base "$base"
-"$bun" --no-install test ./tools/ci/hosted.test.ts
+git merge-base --is-ancestor "$base" "$head"
+MELIAN_COVERAGE_BASE="$base" "$bun" --no-install run check:full
+"$bun" --no-install test ./tools/ci/hosted.test.ts ./tools/ci/full.test.ts
 ```
 
 Check each exit code. The tests parse the workflow and shell programs,
 execute the final gate with simulated provider results and run the actual
 adapter against synthetic commits. To reproduce the adapter, create a
 private temporary directory outside the checkout, then run
-`"$bun" --no-install --no-env-file tools/ci/hosted.ts check:affected "$head" "$base" "$directory"`.
-It supplies a hosted environment to the child for parity. Keep simulated
+`"$bun" --no-install --no-env-file tools/ci/hosted.ts check:full "$head" "$base" "$directory"`.
+For a stack, substitute `check:affected` in the adapter invocation and
+use [the affected command](impact.md) in place of the ancestry and full
+checks above.
+The adapter supplies a hosted environment to the child for parity. Keep simulated
 results out of performance history.
 
 ## Evidence and permissions
@@ -92,16 +134,30 @@ payloads, paths, command
 output, raw XML and the private receipt. A separate Linux job named
 `ci-gate` runs even on dependency failure. It has no permissions, checkout
 or artifact execution. It requires both provider jobs to succeed, an exact
-head match and an artifact ID and digest from the upload step. A missing,
-failed, cancelled or skipped job cannot satisfy it. Uploaded files remain
+match on both head and base and an artifact ID and digest from the upload
+step. A missing, failed, cancelled or skipped job cannot satisfy it. Uploaded files remain
 untrusted diagnostics. They cannot authorize a merge, deployment or release.
 
 ## Required repository settings
 
-Require the GitHub Actions `ci-gate` check, up-to-date integration evidence
-and independent review on protected branches. Restrict changes to workflows,
-checkout and bootstrap code, lockfiles, hooks, selectors, manifests and
-verification tools through protected ownership rules. Require review after
+Protect `develop` and `main` with required pull requests, independent
+review and the unique `ci-gate` check from GitHub Actions. Restrict direct
+pushes and bypasses. Use a [merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
+where supported, only after verifying the workflow runs on the target
+and GitHub requests the check for every new group. The PR precheck still
+requires an updated branch before enqueueing. The supervised loop does
+not enqueue or merge queued PRs.
+
+Without a queue, select **Require branches to be up to date before merging**.
+Serialize integrations and confirm the current target, base SHA, reviewed
+head and successful full run immediately before merging. Changes to the
+base alone may not trigger a PR workflow. Remote protection must close
+the race after checkout. A new combination needs a fresh run, even if a
+previous run passed. A changed final commit cannot inherit release evidence
+from a different revision.
+
+Restrict changes to workflows, checkout and bootstrap code, lockfiles, hooks,
+selectors, manifests and verification tools through protected ownership rules. Require review after
 new commits and approval of first-time fork runs. For enforcement independent
 of a PR's own workflow, require a trusted workflow through repository or
 organization rules where supported. A contributor can change the workflow

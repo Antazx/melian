@@ -28,8 +28,16 @@ const provider = {
 };
 const workflow = z.strictObject({
   name: z.string(),
-  env: z.strictObject({ HEAD_SHA: z.string(), BASE_SHA: z.string() }),
+  env: z.strictObject({
+    HEAD_SHA: z.string(),
+    BASE_SHA: z.string(),
+    BASE_REF: z.string(),
+  }),
   on: z.strictObject({
+    merge_group: z.strictObject({
+      types: z.tuple([z.literal("checks_requested")]),
+      branches: z.tuple([z.literal("develop"), z.literal("main")]),
+    }),
     pull_request: z.strictObject({
       types: z.tuple([
         z.literal("opened"),
@@ -41,7 +49,7 @@ const workflow = z.strictObject({
   }),
   permissions: z.strictObject({ contents: z.literal("read") }),
   concurrency: z.strictObject({
-    group: z.literal("pr-${{ github.event.pull_request.number }}"),
+    group: z.string(),
     "cancel-in-progress": z.literal(true),
   }),
   jobs: z.strictObject({
@@ -73,7 +81,7 @@ const workflow = z.strictObject({
 });
 const checkout = z.object({
   with: z.strictObject({
-    ref: z.literal("${{ github.event.pull_request.head.sha }}"),
+    ref: z.literal("${{ env.HEAD_SHA }}"),
     "fetch-depth": z.literal(0),
     "persist-credentials": z.literal(false),
   }),
@@ -83,7 +91,7 @@ function pipeline() {
     Bun.YAML.parse(readFileSync(".github/workflows/pr.yml", "utf8")),
   );
 }
-test("a single unprivileged pull request trigger runs independent jobs and a fixed gate", () => {
+test("unprivileged PR and queue validation runs independent jobs and a fixed gate", () => {
   const raw = readFileSync(".github/workflows/pr.yml", "utf8");
   const { jobs } = pipeline();
   expect(raw).not.toContain("secrets.");
@@ -130,9 +138,12 @@ test("a single unprivileged pull request trigger runs independent jobs and a fix
     for (const step of job.steps)
       if (step.uses) expect(step.uses).toMatch(/@[a-f0-9]{40}$/);
   }
-  expect(
-    jobs.validate.steps.some((step) => step.run?.includes("check:affected")),
-  ).toBe(true);
+  const runner = jobs.validate.steps.find((step) => step.id === "run");
+  expect(runner?.env?.["MODE"]).toBe("${{ steps.candidate.outputs.mode }}");
+  expect(runner?.run).toContain(
+    'tools/ci/hosted.ts "$MODE" "$HEAD_SHA" "$BASE_SHA"',
+  );
+  expect(runner?.run).toContain('echo "checked=$HEAD_SHA:$BASE_SHA"');
   expect(
     jobs.integrity.steps.some((step) =>
       step.run?.includes('"$APPROVED/tools/ci/supply-chain.ts" inventory'),
@@ -145,6 +156,18 @@ test("a single unprivileged pull request trigger runs independent jobs and a fix
     "github.event.pull_request.head.repo.full_name == github.repository",
   );
 });
+
+function bindings(values: Map<string, string>) {
+  return (text: string) =>
+    text.replace(/\$\{\{ ([\w. |_-]+) \}\}/g, (_, key: string) =>
+      z.string().parse(
+        key
+          .split(" || ")
+          .map((part) => values.get(part))
+          .find(Boolean),
+      ),
+    );
+}
 
 test("fork, same-repository and retargeted events bind the checked revisions and provider outputs", () => {
   const { jobs, env, concurrency } = pipeline();
@@ -164,27 +187,27 @@ test("fork, same-repository and retargeted events bind the checked revisions and
       },
     };
     const values = new Map([
+      ["github.event_name", "pull_request"],
       ["github.event.pull_request.head.sha", event.pull_request.head.sha],
       ["github.event.pull_request.base.sha", event.pull_request.base.sha],
+      ["github.event.pull_request.base.ref", "feature/parent"],
       ["github.event.pull_request.number", String(event.pull_request.number)],
       [
         "github.event.pull_request.head.repo.full_name",
         event.pull_request.head.repo.full_name,
       ],
       ["github.repository", local],
-      ["steps.run.outputs.checked", head],
+      ["steps.run.outputs.checked", head + ":" + base],
       ["steps.upload.outputs.artifact-id", "123"],
       ["steps.upload.outputs.artifact-digest", "a".repeat(64)],
       ["needs.integrity.result", "success"],
       ["needs.validate.result", "success"],
     ]);
-    const resolveBinding = (text: string) =>
-      text.replace(/\$\{\{ ([\w.-]+) \}\}/g, (_, key: string) =>
-        z.string().parse(values.get(key)),
-      );
+    const resolveBinding = bindings(values);
     expect(resolveBinding(env.HEAD_SHA)).toBe(head);
     expect(resolveBinding(env.BASE_SHA)).toBe(base);
-    expect(resolveBinding(concurrency.group)).toBe("pr-" + number);
+    expect(resolveBinding(env.BASE_REF)).toBe("feature/parent");
+    expect(resolveBinding(concurrency.group)).toBe("pull_request-" + number);
     const [left, right] = z
       .tuple([z.string(), z.string()])
       .parse(cache?.if?.split(" == "));
@@ -203,7 +226,7 @@ test("fork, same-repository and retargeted events bind the checked revisions and
     );
     expect(
       Bun.spawnSync(["/bin/bash", "-euc", gate.run], {
-        env: { ...bound, HEAD_SHA: head },
+        env: { ...bound, HEAD_SHA: head, BASE_SHA: base },
       }).exitCode,
     ).toBe(0);
   }
@@ -219,7 +242,8 @@ test("the actual final step rejects missing, failed, skipped or cancelled work a
     ARTIFACT: "123",
     DIGEST: "a".repeat(64),
     HEAD_SHA: "b".repeat(40),
-    CHECKED_SHA: "b".repeat(40),
+    BASE_SHA: "a".repeat(40),
+    CHECKED_SHA: "b".repeat(40) + ":" + "a".repeat(40),
   };
   expect(decide(valid)).toBe(0);
   for (const key of ["VALIDATION", "INTEGRITY"])
@@ -227,7 +251,8 @@ test("the actual final step rejects missing, failed, skipped or cancelled work a
       expect(decide({ ...valid, [key]: state })).not.toBe(0);
   for (const key of ["DIGEST", "ARTIFACT", "HEAD_SHA", "CHECKED_SHA"])
     expect(decide({ ...valid, [key]: "" })).not.toBe(0);
-  expect(decide({ ...valid, CHECKED_SHA: "c".repeat(40) })).not.toBe(0);
+  for (const key of ["HEAD_SHA", "BASE_SHA"])
+    expect(decide({ ...valid, [key]: "c".repeat(40) })).not.toBe(0);
 });
 
 test("the PR runner binds an actual docs-only stack to its base and exports safe aggregates", () => {
@@ -344,6 +369,105 @@ test("the PR runner binds an actual docs-only stack to its base and exports safe
     expect(failedReport + failedMetrics + failedSummary).not.toContain(
       "PRIVATE-SENTINEL",
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 15000);
+
+test("the workflow distinguishes a stack, strict fallback and a group queued behind another PR", () => {
+  const { jobs, env, concurrency } = pipeline();
+  const script = z
+    .string()
+    .parse(jobs.validate.steps.find((step) => step.id === "candidate")?.run);
+  const root = mkdtempSync(join(tmpdir(), "melian-queue-"));
+  try {
+    const cwd = join(root, "repo");
+    mkdirSync(cwd);
+    const environment = { HOME: root, PATH: "/usr/bin:/bin" };
+    function git(...args: string[]) {
+      const result = Bun.spawnSync(
+        [
+          "/usr/bin/git",
+          "-c",
+          "user.name=CI",
+          "-c",
+          "user.email=ci@melian.example",
+          ...args,
+        ],
+        { cwd, env: environment },
+      );
+      if (!result.success) throw Error("fixture");
+      return result.stdout.toString().trim();
+    }
+    function commit(name: string) {
+      git("commit", "--allow-empty", "-qm", name);
+      return git("rev-parse", "HEAD");
+    }
+    git("init", "-q");
+    const tip = commit("target");
+    const parent = commit("queued or stacked parent");
+    const head = commit("candidate");
+    const advanced = git(
+      "commit-tree",
+      "HEAD^{tree}",
+      "-p",
+      tip,
+      "-m",
+      "another PR landed",
+    );
+    git("update-ref", "refs/remotes/origin/develop", tip);
+    git("update-ref", "refs/remotes/origin/main", tip);
+    git("update-ref", "refs/remotes/origin/feature/parent", parent);
+    function select(
+      ref: string,
+      base: string,
+      event = "pull_request",
+      sha = head,
+    ) {
+      const temp = mkdtempSync(join(root, "trial-"));
+      const output = join(temp, "out");
+      const result = Bun.spawnSync(["/bin/bash", "-euc", script], {
+        cwd,
+        env: {
+          ...environment,
+          GITHUB_EVENT_NAME: event,
+          GITHUB_SHA: sha,
+          GITHUB_OUTPUT: output,
+          RUNNER_TEMP: temp,
+          BASE_REF: ref,
+          BASE_SHA: base,
+          HEAD_SHA: head,
+        },
+      });
+      return result.success ? readFileSync(output, "utf8").trim() : "rejected";
+    }
+    expect(select("feature/parent", parent)).toBe("mode=check:affected");
+    for (const target of ["develop", "main"]) {
+      expect(select(target, tip)).toBe("mode=check:full");
+      const ref = "refs/heads/" + target;
+      const bind = bindings(
+        new Map([
+          ["github.event_name", "merge_group"],
+          ["github.event.merge_group.base_ref", ref],
+          ["github.event.merge_group.base_sha", parent],
+          ["github.event.merge_group.head_sha", head],
+        ]),
+      );
+      expect(bind(concurrency.group)).toBe("merge_group-" + head);
+      expect(bind(env.HEAD_SHA)).toBe(head);
+      expect(bind(env.BASE_REF)).toBe(ref);
+      expect(bind(env.BASE_SHA)).toBe(parent);
+      expect(select(ref, parent, "merge_group")).toBe("mode=check:full");
+      expect(select(ref, parent, "merge_group", parent)).toBe("rejected");
+      expect(select(ref, advanced, "merge_group")).toBe("rejected");
+    }
+    git("update-ref", "refs/remotes/origin/develop", advanced);
+    expect(select("develop", tip)).toBe("rejected");
+    expect(select("develop", advanced)).toBe("rejected");
+    expect(select("refs/heads/develop", parent, "merge_group")).toBe(
+      "rejected",
+    );
+    expect(select("refs/heads/another", tip, "merge_group")).toBe("rejected");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
