@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import type { z } from "zod";
-import { counts } from "./manifest";
+import { counts, type Verdict } from "./manifest";
 
 // Ask the system XML parser for numeric results only. Never return names,
 // diagnostics, paths or failure details from the untrusted report.
@@ -52,7 +53,10 @@ export function parseJUnit(
     fields.push(...measures(`//testcase[${selected}]`));
   }
   // Aggregate discovered tests outside the declared list without exposing their paths.
-  fields.push(...measures(`//testcase[not(${known.join(" or ")})]`));
+  const additional = known.length
+    ? `//testcase[not(${known.join(" or ")})]`
+    : "//testcase";
+  fields.push(...measures(additional));
   const result = Bun.spawnSync(
     [
       "/usr/bin/xmllint",
@@ -87,4 +91,43 @@ export function parseJUnit(
     byFile: files.map((file) => ({ file, ...takeCounts() })),
     additional: takeCounts(),
   });
+}
+
+export function jobVerdict(
+  exitCode: number,
+  interrupted: boolean,
+  report: string | null,
+  files: string[],
+  cwd: string,
+): Verdict {
+  if (interrupted)
+    return {
+      outcome: "infrastructure_failure",
+      reason: "interrupted",
+      counts: null,
+    };
+  let totals = null;
+  if (report !== null) {
+    try {
+      totals = parseJUnit(
+        new TextDecoder("utf8", { fatal: true }).decode(readFileSync(report)),
+        files,
+        cwd,
+      );
+    } catch {
+      return {
+        outcome: "infrastructure_failure",
+        reason: "invalid-report",
+        counts: null,
+      };
+    }
+    if (
+      (!totals.passed && !totals.failed) ||
+      totals.byFile.some((row) => !row.passed && !row.failed)
+    )
+      return { outcome: "failed", reason: "empty-suite", counts: totals };
+  }
+  if (exitCode !== 0 || totals?.failed)
+    return { outcome: "failed", reason: "nonzero-exit", counts: totals };
+  return { outcome: "passed", reason: "completed", counts: totals };
 }

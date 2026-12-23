@@ -1,3 +1,4 @@
+import { gateDecisions, observed, recordMetrics, type Usage } from "./metrics";
 import {
   mkdtempSync,
   readFileSync,
@@ -11,26 +12,24 @@ import type { affectedPlan } from "./impact";
 import type { z } from "zod";
 import { fullCommands, commandDirectory } from "./commands";
 import { formatCache, cacheDirectory } from "./static-cache";
-import { parseJUnit } from "./junit";
+import { jobVerdict } from "./junit";
 import {
   currentCandidate,
   evidence,
   evidenceFor,
   fullPlan,
   products,
+  type Verdict,
 } from "./manifest";
 
 type Result = z.infer<typeof evidence>;
-type Verdict<T extends Result = Result> = T extends Result
-  ? Pick<T, "outcome" | "reason" | "counts">
-  : never;
-
 function execute(
   job: Result["job"],
   files: string[],
   file: string,
   report: string,
   home: string,
+  usage: Usage,
 ): Verdict {
   const command = fullCommands.find(([id]) => id === job);
   if (!command && !products.some((product) => product === job)) throw Error();
@@ -79,33 +78,15 @@ function execute(
         timeout: loop ? 600_000 : 120_000,
       },
     );
-    if (result.signalCode)
-      return {
-        outcome: "infrastructure_failure",
-        reason: "interrupted",
-        counts: null,
-      };
-    let totals = null;
-    if (tool === "test") {
-      try {
-        totals = parseJUnit(
-          new TextDecoder("utf8", { fatal: true }).decode(readFileSync(report)),
-          files,
-          cwd,
-        );
-      } catch {
-        return {
-          outcome: "infrastructure_failure",
-          reason: "invalid-report",
-          counts: null,
-        };
-      }
-      if (totals.byFile.some((row) => !row.passed && !row.failed))
-        return { outcome: "failed", reason: "empty-suite", counts: totals };
-    }
-    if (result.exitCode !== 0 || totals?.failed)
-      return { outcome: "failed", reason: "nonzero-exit", counts: totals };
-    return { outcome: "passed", reason: "completed", counts: totals };
+    usage.cpuUs = Number(result.resourceUsage.cpuTime.total);
+    usage.peakBytes = result.resourceUsage.maxRSS;
+    return jobVerdict(
+      result.exitCode,
+      Boolean(result.signalCode),
+      tool === "test" ? report : null,
+      files,
+      cwd,
+    );
   } catch {
     return {
       outcome: "infrastructure_failure",
@@ -122,12 +103,14 @@ type Selection = ReturnType<typeof fullPlan> | ReturnType<typeof affectedPlan>;
 function executePlan(expected: Selection, home: string) {
   const cache =
     "impact" in expected ? undefined : cacheDirectory(process.argv.slice(2));
+  const measurements = [];
   const dir = mkdtempSync(join(tmpdir(), "melian-full-"));
   const file = join(dir, "manifest.json");
   const content = JSON.stringify(expected, null, 2) + "\n";
   const plan = Bun.SHA256.hash(content, "hex");
   writeFileSync(file, content, { flag: "wx" });
   console.log("Evidence: " + dir);
+  const ready = performance.now();
   let pendingFormat: ReturnType<typeof formatCache>;
   const jobs = [];
   const jobEvidence = evidenceFor(expected.obligations);
@@ -141,6 +124,7 @@ function executePlan(expected: Selection, home: string) {
     files,
   } of expected.obligations) {
     const start = performance.now();
+    const usage: Usage = { cpuUs: null, peakBytes: null };
     const entry =
       job === "loop-format" && cache
         ? formatCache(cache, expected.candidate.files)
@@ -150,7 +134,8 @@ function executePlan(expected: Selection, home: string) {
       verdict = { outcome: "not_affected", reason, counts: null };
     else if (entry?.hit)
       verdict = { outcome: "cached", reason: "cache-hit", counts: null };
-    else verdict = execute(job, files, file, join(dir, job + ".xml"), home);
+    else
+      verdict = execute(job, files, file, join(dir, job + ".xml"), home, usage);
     if (entry && cache && verdict.outcome === "passed") {
       if (formatCache(cache, expected.candidate.files)?.key !== entry.key)
         throw Error();
@@ -165,6 +150,11 @@ function executePlan(expected: Selection, home: string) {
       shard,
       durationMs: Math.round(performance.now() - start),
       ...verdict,
+    });
+    measurements.push({
+      record,
+      queueMs: required ? Math.round(start - ready) : 0,
+      usage,
     });
     const bytes = JSON.stringify(record, null, 2) + "\n";
     writeFileSync(join(dir, artifact), bytes, { flag: "wx" });
@@ -220,19 +210,53 @@ function executePlan(expected: Selection, home: string) {
     formatCache(cache, expected.candidate.files)?.key === pendingFormat.key
   )
     pendingFormat.save();
+
+  return { dir, gate, measurements };
 }
-export function runPlan(expected: Selection): void {
+
+export function runPlan(
+  expected: Selection,
+  started: number,
+  verifyImpact?: () => void,
+): void {
   const home = mkdtempSync(join(tmpdir(), "melian-full-home-"));
+  let execution;
   try {
-    executePlan(expected, home);
+    execution = executePlan(expected, home);
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+  const { dir, gate, measurements } = execution;
+  const mode = "impact" in expected ? "affected" : "full";
+  if (mode === "affected") {
+    if (!verifyImpact) throw Error();
+    verifyImpact();
+  }
+  // Metrics are diagnostic. Validate and write them only after the gate has run.
+  try {
+    const decision = gate.signalCode
+      ? "infrastructure_failure"
+      : gateDecisions[gate.exitCode];
+    recordMetrics(
+      dir,
+      expected.run,
+      expected.candidate,
+      { mode, gate: decision ?? "infrastructure_failure" },
+      Math.round(performance.now() - started),
+      measurements.map(({ record, queueMs, usage }) =>
+        observed(record, queueMs, usage),
+      ),
+    );
+  } catch {
+    console.error(`check:${mode} infrastructure_failure: metrics unavailable`);
+    if (!process.exitCode) process.exitCode = 2;
   }
 }
 
 if (import.meta.main)
   try {
-    runPlan(fullPlan());
+    const started = performance.now();
+    runPlan(fullPlan(), started);
   } catch {
     console.error(
       "check:full infrastructure_failure: invalid invocation, candidate, plan or evidence",
