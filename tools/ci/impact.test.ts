@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import {
   copyFileSync,
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -12,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { affectedManifest } from "./impact";
+import { measurement } from "./metrics";
 import { evidence, evidenceFor, obligations as requiredJobs } from "./manifest";
 
 const fixtures: string[] = [];
@@ -102,7 +104,7 @@ function evidencePaths(output: string) {
 }
 
 test("documentation edits run only the announced docs job and record excluded jobs", () => {
-  const { base, put, check, preview } = project();
+  const { base, put, check, preview, run } = project();
   put("docs/usage.md", "# Usage\n");
   const { impact, obligations } = preview();
   expect(impact).toMatchObject({
@@ -141,6 +143,37 @@ test("documentation edits run only the announced docs job and record excluded jo
     expect(evidenceFor(obligations).parse(JSON.parse(raw(job))).outcome).toBe(
       outcome,
     );
+  const metrics = result.stdout.toString().match(/^Metrics: (.+)$/m)?.[1];
+  if (!metrics) throw Error("missing affected metrics");
+  const sample = measurement.parse(JSON.parse(readFileSync(metrics, "utf8")));
+  expect(sample).toMatchObject({ mode: "affected", gate: "passed" });
+  for (const job of sample.jobs) {
+    if (job.job === "docs") expect(job.outcome).toBe("passed");
+    else
+      expect(job).toMatchObject({ queueMs: 0, cpuUs: null, peakBytes: null });
+  }
+  expect(sample.jobs.find((job) => job.job === "tests")).toMatchObject({
+    outcome: "not_affected",
+    reason: "outside-scope",
+  });
+  const report = run(
+    process.execPath,
+    "--no-install",
+    "run",
+    "ci:report",
+    metrics,
+    "json",
+  );
+  expect(report.exitCode).toBe(0);
+  expect(report.stdout.toString()).not.toContain("docs/usage.md");
+  expect(JSON.parse(report.stdout.toString())).toMatchObject({
+    summary: {
+      status: "passed",
+      target: "affected",
+      targetMs: 30000,
+      executed: null,
+    },
+  });
   put("docs/usage.md", "# Usage\n[broken](missing.md)\n");
   const failure = check("affected");
   expect(failure.exitCode).toBe(1);
@@ -510,6 +543,31 @@ test("the manifest refuses contradictory history, files, components or obligatio
   );
   plan.obligations.splice(plan.obligations.indexOf(excluded), 1, ...shards);
   expect(affectedManifest.safeParse(plan).success).toBe(false);
+});
+
+test("a base moved after the gate prevents publishing stale affected metrics", () => {
+  const { put, git, commit, check, file } = project();
+  // Move the branch after the real gate checks the original base.
+  put(
+    "tools/ci/gate.ts",
+    readFileSync(file("tools/ci/gate.ts"), "utf8") +
+      `
+    if (!process.exitCode) {
+      const moved = Bun.spawnSync(["/usr/bin/git", "update-ref", "refs/heads/stack", "HEAD"]);
+      if (!moved.success) throw Error();
+    }
+  `,
+  );
+  git("branch", "stack", commit());
+  put("docs/layer.md", "# Layer\n");
+  const head = commit();
+  const result = check("affected", "--base", "stack");
+  const output = result.stdout.toString();
+  expect(output).toContain("ci-gate passed");
+  expect(git("rev-parse", "stack")).toBe(head);
+  expect(result.exitCode).toBe(2);
+  expect(output).not.toContain("Metrics:");
+  expect(existsSync(evidencePaths(output).dir + ".metrics.json")).toBe(false);
 });
 
 test("ci:gate rejects a base moved while waiting for readiness with unchanged HEAD and working files", () => {

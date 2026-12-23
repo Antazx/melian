@@ -15,6 +15,7 @@ const requiredFiles = {
     "tools/ci/hooks.test.ts",
     "tools/ci/impact.test.ts",
     "tools/ci/offline.test.ts",
+    "tools/ci/report.test.ts",
     "tools/ci/supply-chain.test.ts",
   ],
   hooks: ["tools/ci/hooks.integration.ts"],
@@ -32,7 +33,7 @@ const requiredFiles = {
     "tools/loop/review.test.ts",
   ],
 };
-const testSuite = {
+export const testSuite = {
   tests: "root",
   "hooks-tests": "hooks",
   "loop-tests": "loop",
@@ -45,8 +46,12 @@ const candidate = z.strictObject({
   coverageBase: revision.nullable(),
   files: digest,
 });
+export const jobName = z.enum([
+  ...fullCommands.map(([job]) => job),
+  ...products,
+]);
 const identity = {
-  job: z.enum([...fullCommands.map(([job]) => job), ...products]),
+  job: jobName,
   suite: z.enum(Object.values(testSuite)).nullable(),
   shard: z.int().positive().nullable(),
 };
@@ -191,48 +196,52 @@ const common = {
   safety: z.array(safety).optional(),
   coverage: coverage.optional(),
 };
-const report = z.discriminatedUnion("outcome", [
-  z.strictObject({
-    ...common,
-    outcome: z.literal("passed"),
-    reason: z.literal("completed"),
-  }),
-  z.strictObject({
-    ...common,
-    outcome: z.literal("failed"),
-    reason: z.enum([
-      "nonzero-exit",
-      "coverage-below-target",
-      "required-capability-missing",
-      "empty-suite",
-    ]),
-  }),
-  z.strictObject({
-    ...common,
-    outcome: z.literal("cached"),
-    reason: z.literal("cache-hit"),
-  }),
-  z.strictObject({
-    ...common,
-    outcome: z.literal("not_affected"),
-    reason: z.literal("outside-scope"),
-  }),
-  z.strictObject({
-    ...common,
-    outcome: z.literal("intentionally_skipped"),
-    reason: z.literal("never-introduced"),
-  }),
-  z.strictObject({
-    ...common,
-    outcome: z.literal("flaky"),
-    reason: z.literal("retry-passed"),
-  }),
-  z.strictObject({
-    ...common,
-    outcome: z.literal("infrastructure_failure"),
-    reason: z.enum(["missing-runtime", "invalid-report", "interrupted"]),
-  }),
-]);
+export function jobResult<T extends z.ZodRawShape>(common: T) {
+  return z.discriminatedUnion("outcome", [
+    z.strictObject({
+      ...common,
+      outcome: z.literal("passed"),
+      reason: z.literal("completed"),
+    }),
+    z.strictObject({
+      ...common,
+      outcome: z.literal("failed"),
+      reason: z.enum([
+        "nonzero-exit",
+        "coverage-below-target",
+        "required-capability-missing",
+        "empty-suite",
+      ]),
+    }),
+    z.strictObject({
+      ...common,
+      outcome: z.literal("cached"),
+      reason: z.literal("cache-hit"),
+    }),
+    z.strictObject({
+      ...common,
+      outcome: z.literal("not_affected"),
+      reason: z.literal("outside-scope"),
+    }),
+    z.strictObject({
+      ...common,
+      outcome: z.literal("intentionally_skipped"),
+      reason: z.literal("never-introduced"),
+    }),
+    z.strictObject({
+      ...common,
+      outcome: z.literal("flaky"),
+      reason: z.literal("retry-passed"),
+    }),
+    z.strictObject({
+      ...common,
+      outcome: z.literal("infrastructure_failure"),
+      reason: z.enum(["missing-runtime", "invalid-report", "interrupted"]),
+    }),
+  ]);
+}
+
+const report = jobResult(common);
 
 type ExpectedJob = z.infer<typeof obligation> | SelectedJob;
 
@@ -298,6 +307,11 @@ export function evidenceFor(expected: readonly ExpectedJob[]): typeof report {
 }
 
 export const evidence = evidenceFor(obligations);
+
+type Result = z.infer<typeof evidence>;
+export type Verdict<T extends Result = Result> = T extends Result
+  ? Pick<T, "outcome" | "reason" | "counts" | "coverage">
+  : never;
 
 export function git(...args: string[]): string {
   const result = Bun.spawnSync(

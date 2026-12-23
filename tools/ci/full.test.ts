@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import {
   copyFileSync,
   cpSync,
+  existsSync,
   readdirSync,
   mkdtempSync,
   mkdirSync,
@@ -14,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { probe } from "./coverage-probe";
+import { measurement } from "./metrics";
 import { parseJUnit } from "./junit";
 import { manifest, evidence, fullPlan } from "./manifest";
 
@@ -29,6 +31,7 @@ const rootTests = [
   "tools/ci/hooks.test.ts",
   "tools/ci/impact.test.ts",
   "tools/ci/offline.test.ts",
+  "tools/ci/report.test.ts",
   "tools/ci/supply-chain.test.ts",
 ];
 const hookTests = ["tools/ci/hooks.integration.ts"];
@@ -63,9 +66,11 @@ function project(
     "tools/ci/full.ts",
     "tools/ci/static-cache.ts",
     "tools/ci/gate.ts",
+    "tools/ci/report.ts",
     "tools/ci/manifest.ts",
     "tools/ci/coverage.ts",
     "tools/ci/coverage-probe.ts",
+    "tools/ci/metrics.ts",
     "tools/ci/junit.ts",
     "tools/ci/commands.ts",
   ])
@@ -408,6 +413,44 @@ test("child jobs get a temporary home without inherited or dotenv credentials", 
   expect(check().report("tests").outcome).toBe("passed");
 });
 
+test("failed full validation still publishes private job measurements outside the evidence directory", () => {
+  const { directory, plan } = project().check();
+  const raw = readFileSync(directory + ".metrics.json", "utf8");
+  expect(raw).not.toContain("synthetic-secret");
+  expect(raw).not.toContain(directory);
+  const sample = measurement.parse(JSON.parse(raw));
+  expect(sample).toMatchObject({ run: plan.run, mode: "full" });
+  const tests = sample.jobs.find((row) => row.job === "tests");
+  expect(tests?.outcome).toBe("passed");
+  expect(tests?.cpuUs).toBeGreaterThan(0);
+  expect(tests?.peakBytes).toBeGreaterThan(0);
+  expect(tests?.queueMs).toBeGreaterThanOrEqual(0);
+  expect(sample.jobs.find((row) => row.job === "lint")).toMatchObject({
+    outcome: "infrastructure_failure",
+    cpuUs: null,
+    peakBytes: null,
+  });
+});
+
+test("historical measurements stay outside the checkout and hosted runs produce only an artifact", () => {
+  const home = mkdtempSync(join(tmpdir(), "melian-history-"));
+  fixtures.push(home);
+  const local = project([], { HOME: home }).check();
+  const path = join(home, ".local/state/melian/ci");
+  expect(readdirSync(path)).toEqual([local.plan.run + ".json"]);
+  expect(readFileSync(join(path, local.plan.run + ".json"), "utf8")).toEqual(
+    readFileSync(local.directory + ".metrics.json", "utf8"),
+  );
+  const hosted = project([], { HOME: home, GITHUB_ACTIONS: "true" }).check();
+  expect(
+    JSON.parse(readFileSync(hosted.directory + ".metrics.json", "utf8")),
+  ).toMatchObject({ cohort: { location: "hosted" } });
+  expect(readdirSync(path)).toHaveLength(1);
+  const inside = project();
+  inside.check();
+  expect(existsSync(inside.file(".local"))).toBe(false);
+});
+
 test("format cache reuses only identical successful static work and always executes tests", () => {
   const cache = mkdtempSync(join(tmpdir(), "melian-cache-"));
   fixtures.push(cache);
@@ -449,6 +492,19 @@ test("format cache reuses only identical successful static work and always execu
   const warm = check();
   expect(warm.result.exitCode).toBe(0);
   expect(warm.result.stdout.toString()).toContain("ci-gate passed");
+  const metrics = run(
+    process.execPath,
+    "--no-install",
+    "run",
+    "ci:report",
+    warm.directory + ".metrics.json",
+    "json",
+  );
+  expect(metrics.exitCode).toBe(0);
+  expect(JSON.parse(metrics.stdout.toString())).toMatchObject({
+    current: { gate: "passed" },
+    summary: { status: "passed", cacheHits: 1, executed: rootTests.length },
+  });
   const gate = (...args: string[]) =>
     run(
       process.execPath,
@@ -512,6 +568,7 @@ test("format cache reuses only identical successful static work and always execu
   writeFileSync(source, "const x=1;");
   expect(check().report("loop-format").outcome).toBe("failed");
 }, 20_000);
+
 test("ci:gate reconciles the runner receipt without trusting the report directory", () => {
   const { check, run, file } = project();
   const { directory, result } = check();
@@ -532,6 +589,27 @@ test("ci:gate reconciles the runner receipt without trusting the report director
   const path = join(directory, "types.json");
   writeFileSync(path, readFileSync(path, "utf8") + "\n");
   expect(gate().exitCode).toBe(4);
+});
+
+test("a metrics write failure cannot prevent independent gate verification", () => {
+  const { file, check } = project();
+  writeFileSync(
+    file("tools/ci/fast.test.ts"),
+    `
+    import {test} from "bun:test";
+    import {writeFileSync} from "node:fs";
+    import {dirname} from "node:path";
+    test("fixture", () => {
+      writeFileSync(dirname(process.env.MELIAN_MANIFEST) + ".metrics.json", "SENTINEL");
+    });
+  `,
+  );
+  const { result, report } = check();
+  expect(report("tests").outcome).toBe("passed");
+  expect(result.stdout.toString()).toContain("ci-gate infrastructure_failure");
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("metrics unavailable");
+  expect(result.stderr.toString()).not.toContain("SENTINEL");
 });
 
 test("check:full blocks a passing job that leaves an unplanned report", () => {
@@ -565,6 +643,21 @@ test("check:full blocks a passing job that leaves an unplanned report", () => {
   expect(altered.stdout.toString()).toContain("tests passed completed");
   expect(altered.stdout.toString()).toContain("ci-gate invalid_evidence");
   expect(altered.exitCode).toBe(2);
+  const metrics = altered.stdout.toString().match(/^Metrics: (.+)$/m)?.[1];
+  if (!metrics) throw Error("missing rejected run metrics");
+  const report = run(
+    process.execPath,
+    "--no-install",
+    "run",
+    "ci:report",
+    metrics,
+    "json",
+  );
+  expect(report.exitCode).toBe(0);
+  expect(JSON.parse(report.stdout.toString())).toMatchObject({
+    current: { gate: "invalid_evidence" },
+    summary: { status: "invalid_evidence" },
+  });
 });
 
 test("check:full cannot substitute a passing test for the safety case", () => {
@@ -614,6 +707,16 @@ test("check:full measures changed Bun lines and does not invent branch or produc
       changedBranches: "unavailable",
       criticalLines: "never-introduced",
     },
+  });
+  const sample = measurement.parse(
+    JSON.parse(readFileSync(low.directory + ".metrics.json", "utf8")),
+  );
+  expect(sample.jobs.find((row) => row.job === "tests")).toMatchObject({
+    outcome: "failed",
+    reason: "coverage-below-target",
+    discovered: rootTests.length + 1,
+    executed: rootTests.length + 1,
+    skipped: 0,
   });
   expect(run("git", "add", "decision.ts").exitCode).toBe(0);
   expect(
@@ -670,13 +773,18 @@ test("coverage cannot be substituted or omitted on a successful root suite", () 
 
 test("full plans bind a selected merge base without relying on a local develop branch", () => {
   const previous = process.env["MELIAN_COVERAGE_BASE"];
-  const head = fullPlan().candidate.head;
+  const root = process.cwd();
+  const { file, head } = project();
   try {
+    process.chdir(file("."));
+    delete process.env["MELIAN_COVERAGE_BASE"];
+    expect(fullPlan().candidate.coverageBase).toBeNull();
     process.env["MELIAN_COVERAGE_BASE"] = head;
     expect(fullPlan().candidate.coverageBase).toBe(head);
     process.env["MELIAN_COVERAGE_BASE"] = "invalid";
     expect(() => fullPlan()).toThrow();
   } finally {
+    process.chdir(root);
     if (previous === undefined) delete process.env["MELIAN_COVERAGE_BASE"];
     else process.env["MELIAN_COVERAGE_BASE"] = previous;
   }

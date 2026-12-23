@@ -48,7 +48,9 @@ The evidence directory contains `manifest.json` and a record per obligation.
 Excluded jobs produce `not_affected`. Products without a suite retain
 `intentionally_skipped` and `never-introduced`. A changed candidate, base or
 plan during execution invalidates the run. Refresh the base and rerun after
-a target update.
+a target update. The printed `Metrics` path opens in the
+[offline report](ci-reports.md). Excluded jobs show zero queue time, and
+the metrics omit the changed paths and branch names.
 
 The [coverage comparison](ci-gate.md#coverage-and-mandatory-safety-evidence)
 uses this same merge base, including when a stack overrides the default.

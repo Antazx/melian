@@ -119,6 +119,7 @@ export function repository(
         "tools/ci/static-cache.ts",
         "tools/ci/junit.ts",
         "tools/ci/manifest.ts",
+        "tools/ci/metrics.ts",
         "tools/ci/commands.ts",
       ])
         copyFileSync(name, join(cwd, name));

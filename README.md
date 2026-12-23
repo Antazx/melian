@@ -38,7 +38,8 @@ After bootstrap, run this from the repository root, even when offline.
 ```
 
 The command prints each result, the working directory and command for
-each failure, and total elapsed time. Any failure makes the command exit
+each failure, total elapsed time and a path to the
+[offline metrics report](docs/ci-reports.md). Any failure makes the command exit
 nonzero. It runs two checks at a time by default. Set `MELIAN_FAST_JOBS`
 to an integer from 1 to 4 to adjust concurrency.
 
@@ -168,7 +169,8 @@ formatting on trusted local runs. All tests still execute. Exit 0 requires all
 required jobs and the [independent gate](docs/ci-gate.md) to pass. The gate
 runs automatically after the runner writes the receipt, even on a job failure.
 Exit 1 indicates an unsuccessful job. Exit 2 indicates invalid invocation,
-candidate, plan or evidence, or a gate failure after successful jobs.
+candidate, plan or evidence, a gate failure after successful jobs, or
+an unavailable metrics artifact after successful validation.
 
 The root suite records [coverage and mandatory safety evidence](docs/ci-gate.md#coverage-and-mandatory-safety-evidence).
 For a stacked change with `check:full`, set `MELIAN_COVERAGE_BASE` to the

@@ -184,12 +184,14 @@ if (import.meta.main)
       throw Error();
     const baseRef = process.env["GITHUB_BASE_REF"];
     const base = args[1] ?? (baseRef ? "origin/" + baseRef : "origin/develop");
+    const started = performance.now();
     const plan = affectedPlan(base);
     console.log(JSON.stringify(plan, null, 2));
     if (mode === "affected") {
       const { runPlan } = await import("./full");
-      runPlan(plan);
-      if (!isDeepStrictEqual(changes(base), plan.impact)) throw Error();
+      runPlan(plan, started, () => {
+        if (!isDeepStrictEqual(changes(base), plan.impact)) throw Error();
+      });
     }
   } catch {
     console.error(
