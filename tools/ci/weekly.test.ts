@@ -90,12 +90,15 @@ function project() {
   mkdirSync(join(cwd, "tools/loop"));
   for (const name of [
     "tools/loop/imports.ts",
-    "tools/ci/doctor.json",
     "tools/loop/delivery.ts",
     ...new Bun.Glob("tools/ci/*.ts").scanSync("."),
   ]) {
     if (!name.endsWith(".test.ts")) copyFileSync(name, join(cwd, name));
   }
+  writeFileSync(
+    join(cwd, "tools/ci/doctor.json"),
+    JSON.stringify({ version: 1, thresholds: config.thresholds, reviews: {} }),
+  );
   writeFileSync(
     join(cwd, "tools/ci/commands.ts"),
     `
@@ -326,7 +329,8 @@ test("an overdue review blocks release while an audit with a new opening still p
   const { cwd, git, hostedAudit } = project();
   const file = join(cwd, "tools/ci/doctor.json");
   const policy = JSON.stringify({
-    ...config,
+    version: 1,
+    thresholds: config.thresholds,
     reviews: { sharding: { opened: "2020-01-01", decision: "open" } },
   });
   writeFileSync(file, policy);
