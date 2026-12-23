@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "thresholds": {
+    "window": 20,
+    "breaches": 5,
+    "suiteP95Ms": 60000,
+    "repeatMs": 30000,
+    "waitingMs": 30000,
+    "typesMs": 15000
+  },
+  "reviews": {
+    "mergeQueue": {
+      "opened": "2026-12-23",
+      "decision": "open"
+    },
+    "sharding": {
+      "opened": "2026-12-23",
+      "decision": "deferred",
+      "evaluated": "2026-12-23",
+      "reason": "Four synthetic shards cut median wall time from 86.8 to 52.9 ms but used 2.3 times the worker CPU and 3.6 times the sum of peak RSS. Repeat on representative suites.",
+      "nextReview": "2026-12-30"
+    },
+    "caching": {
+      "opened": "2026-12-23",
+      "decision": "deferred",
+      "evaluated": "2026-12-23",
+      "reason": "Warm synthetic test reuse cut median wall time from 59.5 to 26.5 ms versus static reuse, but ran zero tests. Invalidation gave zero hits. Verify real test determinism first.",
+      "nextReview": "2026-12-30"
+    }
+  }
+}

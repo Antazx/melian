@@ -65,6 +65,7 @@ function project(baseRef = "", fullCoverageBase?: string) {
   for (const name of [
     "package.json",
     "tools/loop/imports.ts",
+    "tools/loop/delivery.ts",
     ...new Bun.Glob("tools/ci/*.ts").scanSync("."),
   ]) {
     if (!name.endsWith(".test.ts")) copyFileSync(name, file(name));

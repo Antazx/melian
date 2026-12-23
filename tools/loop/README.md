@@ -659,11 +659,11 @@ databases private. Invalid evidence can still trigger the tampering stop.
 
 ### Delivery review (#32)
 
-Until [#18](https://github.com/Antazx/melian/issues/18) monitors these
-[ADR 0009 triggers](../../docs/adr/0009-keep-development-tools-extractable.md),
-review every `deferred` entry at each delivery and when a trigger appears.
+[CI doctor](../../docs/ci-doctor.md#review-development-tools) monitors
+the [ADR 0009 triggers](../../docs/adr/0009-keep-development-tools-extractable.md).
+Record new signals with the same flags in the doctor and commit them.
 The last recorded decision, reason and next UTC review date live in
-[report.ts](report.ts). Update them in Git with the evidence for each
+[delivery.ts](delivery.ts). Update them in Git with the evidence for each
 decision. The reminders apply immediately when a signal is supplied or
 on the scheduled date. Flags describe this invocation only. They never
 change permissions, weaken safety checks or replace CI validation.

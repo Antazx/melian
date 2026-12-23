@@ -1,8 +1,13 @@
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { testSuite } from "./manifest";
-import { historyDirectory, measurement, type Measurement } from "./metrics";
+import {
+  avoidable,
+  historyDirectory,
+  readMeasurement,
+  history,
+  comparisonKey,
+  type Measurement,
+} from "./metrics";
 
 const budgetsMs = {
   fast: 10000,
@@ -12,56 +17,18 @@ const budgetsMs = {
   integration: 300000,
   release: 900000,
 };
-function read(path: string): Measurement {
-  if (!lstatSync(path).isFile()) throw Error();
-  return measurement.parse(JSON.parse(readFileSync(path, "utf8")));
-}
-
 function comparable(current: Measurement, folder: string | undefined) {
-  const runs = new Map<string, Measurement>();
   // Full-run frequency spans all concurrency settings on this platform.
   const platform = (row: Measurement) => ({
     ...row.cohort,
     fastJobs: undefined,
     fullJobs: undefined,
   });
-  if (!folder || !existsSync(folder)) return [];
-  for (const name of readdirSync(folder)) {
-    if (!name.endsWith(".json")) continue;
-    const row = read(join(folder, name));
-    if (
-      row.run === current.run ||
-      Date.parse(row.recordedAt) > Date.parse(current.recordedAt) ||
-      !isDeepStrictEqual(platform(row), platform(current))
-    )
-      continue;
-    const previous = runs.get(row.run);
-    if (previous && !isDeepStrictEqual(previous, row)) throw Error();
-    runs.set(row.run, row);
-  }
-  return [...runs.values()];
-}
-
-// A paired selection can estimate avoidable job time, never elapsed time saved.
-function avoidable(current: Measurement, history: Measurement[]) {
-  if (current.mode !== "full" || current.gate === "invalid_evidence")
-    return null;
-  const paired = history.filter(
+  return history(folder, Date.parse(current.recordedAt)).filter(
     (row) =>
-      row.candidate === current.candidate &&
-      row.mode === "affected" &&
-      row.gate !== "invalid_evidence",
+      row.run !== current.run &&
+      isDeepStrictEqual(platform(row), platform(current)),
   );
-  if (!paired.length) return null;
-  return current.jobs
-    .filter((job) =>
-      paired.every((row) =>
-        row.jobs.some(
-          (other) => other.job === job.job && other.outcome === "not_affected",
-        ),
-      ),
-    )
-    .reduce((sum, job) => sum + job.durationMs, 0);
 }
 
 function status(row: Measurement) {
@@ -93,20 +60,9 @@ function report(current: Measurement, folder: string | undefined) {
     }
     return total;
   }
-  const scope = (r: Measurement) =>
-    r.jobs
-      .filter((job) => job.outcome !== "not_affected")
-      .map((job) => [job.job, job.shard, job.outcome].join(":"))
-      .sort();
+  const key = comparisonKey(current);
   const samples = prior
-    .filter(
-      (row) =>
-        row.mode === current.mode &&
-        row.gate === current.gate &&
-        row.cohort.fastJobs === current.cohort.fastJobs &&
-        row.cohort.fullJobs === current.cohort.fullJobs &&
-        isDeepStrictEqual(scope(row), scope(current)),
-    )
+    .filter((row) => comparisonKey(row) === key)
     .map((row) => row.durationMs)
     .sort((a, b) => a - b);
   const percentile = (q: number) =>
@@ -216,7 +172,7 @@ function main() {
     !["json", "html", "terminal"].includes(format)
   )
     throw Error();
-  const run = read(path);
+  const run = readMeasurement(path);
   const folder =
     history ??
     (run.cohort.location === "local" ? historyDirectory() : undefined);

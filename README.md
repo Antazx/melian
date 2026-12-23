@@ -215,6 +215,13 @@ exclusion with required checks in the same change. A missing, empty or entirely
 skipped required file fails validation even when other tests pass. Local validation
 does not authorize a release.
 
+## Deferred CI reviews
+
+Run `./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install run ci:doctor`
+to inspect performance triggers and product prerequisites. Full validation
+also prints this report. [Record new reviews](docs/ci-doctor.md) in Git
+so release deadlines survive a fresh clone.
+
 ## Offline validation on macOS ARM64
 
 Use a clean checkout without credentials or local dotenv files. First
