@@ -1,4 +1,5 @@
 import { api, githubFields } from "./github";
+import { report } from "./report";
 import { publish } from "./publication";
 import {
   git,
@@ -185,6 +186,7 @@ function grants() {
       ...["git", "gh"].map((name) =>
         readFileSync(join(import.meta.dir, "worker-bin", name), "utf8"),
       ),
+      readFileSync(join(import.meta.dir, "report.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "recovery.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "implementation.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "review.ts"), "utf8"),
@@ -842,6 +844,12 @@ async function main() {
         return suspended();
       throw error;
     }
+  }
+  if (existing && command === "report") {
+    using db = new Database(file, { readonly: true });
+    return db.transaction(() =>
+      report(db, inspect(db).reason, existing.size, process.argv.slice(3)),
+    )();
   }
   if (command === "audit" && issueArgument === undefined) {
     using db = new Database(file, { readonly: true });
