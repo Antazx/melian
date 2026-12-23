@@ -97,6 +97,7 @@ A missing history is insufficient evidence for trends. It never clears
   job counts. If only the gate identifies a successful retry and the
   original failure is preserved, the flaky job count is unknown.
   A full run can estimate avoidable job time from earlier affected
-  selections of the same candidate. Invalid evidence is excluded.
+  selections of the same candidate, worker limit and shard plan. Equal
+  timestamps and invalid evidence are excluded.
   It sums job durations excluded by every paired selection. Wall-clock
   savings remain unknown. Without a paired selection the estimate is null.

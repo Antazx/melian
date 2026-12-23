@@ -285,6 +285,11 @@ export function recordMetrics(
     console.warn("Local metrics history unavailable");
   }
 }
+
+export function pairingKey(row: Measurement): string {
+  return JSON.stringify([row.cohort, row.candidate, row.testShards]);
+}
+
 // A paired selection can estimate avoidable job time, never elapsed time saved.
 export function avoidable(
   current: Measurement,
@@ -292,9 +297,11 @@ export function avoidable(
 ): number | null {
   if (current.mode !== "full" || current.gate === "invalid_evidence")
     return null;
+  const key = pairingKey(current);
   const paired = history.filter(
     (row) =>
-      row.candidate === current.candidate &&
+      pairingKey(row) === key &&
+      Date.parse(row.recordedAt) < Date.parse(current.recordedAt) &&
       row.mode === "affected" &&
       row.gate !== "invalid_evidence",
   );

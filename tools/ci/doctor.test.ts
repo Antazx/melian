@@ -503,3 +503,116 @@ test("the slowest shard contributes one suite observation per run and exclusive 
     },
   ]);
 });
+
+test("avoidable work needs an earlier affected plan with matching workers and partitions", () => {
+  const { cwd, write, run, policy } = fixture();
+  write(policy, {
+    ...defaults,
+    thresholds: { ...defaults.thresholds, window: 1, breaches: 1 },
+  });
+  const history = join(cwd, "history");
+  mkdirSync(history);
+  const plan = (
+    mode: string,
+    minute: number,
+    testShards: number,
+    fullJobs: number,
+  ) => {
+    const row = sample(minute);
+    const types =
+      mode === "full"
+        ? row.jobs[0]
+        : {
+            ...row.jobs[0],
+            outcome: "not_affected",
+            reason: "outside-scope",
+            durationMs: 0,
+            queueMs: 0,
+          };
+    const jobs = Array.from({ length: testShards }, (_, n) => ({
+      ...row.jobs[1],
+      shard: n + 1,
+    }));
+    write("history/" + mode + ".json", {
+      ...row,
+      mode,
+      testShards,
+      cohort: { ...row.cohort, fastJobs: undefined, fullJobs },
+      jobs: [types, ...jobs],
+    });
+  };
+  plan("full", 5, 4, 2);
+  for (const [minute, shards, workers, expected] of [
+    [4, 2, 2, "insufficient"],
+    [5, 4, 2, "insufficient"],
+    [4, 4, 1, "insufficient"],
+    [4, 4, 2, "triggered"],
+  ] as const) {
+    plan("affected", minute, shards, workers);
+    expect(JSON.parse(run("--history", history).output)).toMatchObject({
+      evidence: { avoidableFull: expected },
+    });
+  }
+});
+
+test("denied local history warns without clearing a deadline or accepting invalid explicit input", () => {
+  const { cwd, write, run, policy } = fixture();
+  const home = fixture().cwd;
+  const history = join(home, ".local/state/melian/ci");
+  mkdirSync(history, { recursive: true });
+  write(policy, {
+    ...defaults,
+    reviews: { waiting: { decision: "open", opened: "2026-12-01" } },
+  });
+  const path = join(history, "sample.json");
+  writeFileSync(path, JSON.stringify(sample(1)));
+  const clock = join(cwd, "clock.ts");
+  const setup =
+    "Date.now=()=>" + now + ";process.env.HOME=" + JSON.stringify(home) + ";";
+  for (const [method, target] of [
+    ["readdirSync", history],
+    ["readFileSync", path],
+  ]) {
+    writeFileSync(
+      clock,
+      setup +
+        `
+     import fs from "node:fs";
+     import {mock} from "bun:test";
+     const read=fs.${method};
+     mock.module("node:fs",()=>({...fs,${method}:(name,...args)=>{
+       if(fs.realpathSync(name)===fs.realpathSync(${JSON.stringify(target)})) throw Object.assign(new Error("SENTINEL"),{code:"EACCES"});
+       return read(name,...args);
+     }}));
+   `,
+    );
+    const result = run("--release");
+    expect(result.error).toBe("Local metrics history unavailable\n");
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.output)).toMatchObject({
+      reviews: { waiting: { status: "overdue" } },
+      evidence: { waiting: "insufficient" },
+    });
+    expect(run("--history", history).code).toBe(2);
+    const full = Bun.spawnSync(
+      [
+        process.execPath,
+        "--no-install",
+        "--no-env-file",
+        "--preload",
+        clock,
+        "-e",
+        `import { fullDiagnosis } from ${JSON.stringify(resolve(import.meta.dir, "doctor.ts"))};console.log(fullDiagnosis());`,
+      ],
+      { cwd, env: { HOME: home, PATH: "/usr/bin:/bin" } },
+    );
+    expect(full.exitCode).toBe(0);
+    expect(JSON.parse(full.stdout.toString())).toMatchObject({
+      releaseBlocked: true,
+      evidence: { waiting: "insufficient" },
+    });
+  }
+  writeFileSync(clock, setup);
+  writeFileSync(path, "invalid");
+  expect(run().code).toBe(2);
+});

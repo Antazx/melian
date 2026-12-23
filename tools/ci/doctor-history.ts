@@ -1,7 +1,12 @@
 import { z } from "zod";
 import { execution } from "./commands";
 import { testSuite } from "./manifest";
-import { avoidable, comparisonKey, history, type Measurement } from "./metrics";
+import {
+  avoidable,
+  comparisonKey,
+  pairingKey,
+  type Measurement,
+} from "./metrics";
 
 const limit = z.int().positive();
 export const thresholds = z
@@ -70,21 +75,19 @@ function repetitions(
 }
 
 export function analyze(
-  folder: string | undefined,
+  observations: Measurement[],
   limits: z.infer<typeof thresholds>,
 ): { evidence: Evidence; readings: Reading[] } {
   const groups = new Map<string, Measurement[]>();
   const paired = new Map<string, Measurement[]>();
-  const candidateKey = (row: Measurement) =>
-    JSON.stringify([row.cohort, row.candidate]);
-  for (const row of history(folder, Date.now())) {
+  for (const row of observations) {
     if (
       row.gate === "invalid_evidence" ||
       row.gate === "infrastructure_failure"
     )
       continue;
     if (row.mode === "affected" && successful(row)) {
-      const key = candidateKey(row);
+      const key = pairingKey(row);
       const pairs = paired.get(key) ?? [];
       pairs.push(row);
       paired.set(key, pairs);
@@ -151,13 +154,7 @@ export function analyze(
     if (downloads.length) measure("modelCaching", downloads, 0);
     if (mode === "full") {
       const estimates = rows.flatMap((row) => {
-        const matches =
-          paired
-            .get(candidateKey(row))
-            ?.filter(
-              (other) =>
-                Date.parse(other.recordedAt) <= Date.parse(row.recordedAt),
-            ) ?? [];
+        const matches = paired.get(pairingKey(row)) ?? [];
         return avoidable(row, matches) ?? [];
       });
       if (estimates.length) measure("avoidableFull", estimates, 0);

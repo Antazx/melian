@@ -20,7 +20,10 @@ and metrics step. These checks do not modify the checkout.
 A successful diagnosis exits 0 even for overdue reviews. Use the third
 command before release. It exits 1 when an evaluation is overdue and 0
 otherwise. Invalid policy, arguments or malformed evidence exit 2 with
-a fixed message. A successful diagnosis does not approve any release or
+a fixed message. An inaccessible default history emits a warning and
+leaves measurements insufficient. An explicit `--history` directory must
+be readable. The versioned decisions are mandatory in both cases.
+A successful diagnosis does not approve any release or
 replace a required safety check. The scheduled job and release workflow
 are separate integrations.
 
@@ -99,8 +102,8 @@ trigger. Missing observations cannot displace measured values.
   the same candidate. Unknown candidates are excluded. This prompts evaluation of
   cacheability. It never authorizes reuse of a test result.
 - Model downloads and estimated avoidable full work greater than zero.
-  The latter needs an earlier affected selection for the same candidate
-  and platform. This is an estimate of job time.
+  The latter needs an earlier affected selection for the same candidate,
+  worker limit, platform and shard plan. Equal timestamps do not qualify. This is an estimate of job time.
 
 Compare only matching worker limits and shard plans. For a split suite,
 the slowest shard supplies one duration per run for both sharding and

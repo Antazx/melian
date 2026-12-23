@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { analyze, metrics, thresholds } from "./doctor-history";
 import { deferred } from "../loop/delivery";
-import { historyDirectory } from "./metrics";
+import { historyDirectory, history, type Measurement } from "./metrics";
 
 const policyFile = "tools/ci/doctor.json";
 const prerequisites = z.enum([
@@ -94,7 +94,10 @@ function diagnose(
     JSON.parse(readFileSync(policyFile, "utf8")),
   );
   const today = new Date(Date.now()).toISOString().slice(0, 10);
-  const { evidence, readings } = analyze(folder, policy.thresholds);
+  const { evidence, readings } = analyze(
+    observations(folder),
+    policy.thresholds,
+  );
   for (const [name, ready] of Object.entries(live()))
     evidence[name] = ready ? "triggered" : "waiting";
   const openings = topic.options.filter(
@@ -169,13 +172,29 @@ function diagnose(
 }
 
 export function fullDiagnosis(): string {
-  return JSON.stringify(diagnose(defaultHistory(), false));
+  return JSON.stringify(diagnose(undefined, false));
 }
 
-function defaultHistory() {
-  return process.env["GITHUB_ACTIONS"] === "true"
-    ? undefined
-    : historyDirectory();
+function observations(folder: string | undefined): Measurement[] {
+  if (folder !== undefined) {
+    if (!lstatSync(folder).isDirectory()) throw Error();
+    return history(folder, Date.now());
+  }
+  if (process.env["GITHUB_ACTIONS"] === "true") return [];
+  try {
+    return history(historyDirectory(), Date.now());
+  } catch (error) {
+    if (
+      !(
+        error instanceof Error &&
+        "code" in error &&
+        (error.code === "EACCES" || error.code === "EPERM")
+      )
+    )
+      throw error;
+    console.warn("Local metrics history unavailable");
+    return [];
+  }
 }
 
 if (import.meta.main) {
@@ -193,11 +212,7 @@ if (import.meta.main) {
       },
     });
     if (values.record && values.release) throw Error();
-    const report = diagnose(
-      values.history ?? defaultHistory(),
-      values.record ?? false,
-      signals,
-    );
+    const report = diagnose(values.history, values.record ?? false, signals);
     console.log(JSON.stringify(report));
     if (values.release && report.releaseBlocked) process.exitCode = 1;
   } catch {
