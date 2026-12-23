@@ -78,7 +78,10 @@ function live(): Record<z.infer<typeof prerequisites>, boolean> {
     signing: product,
     deployment: product,
     mergeQueue: [
-      ...new Bun.Glob(".github/workflows/*.{yaml,yml}").scanSync("."),
+      ...new Bun.Glob(".github/workflows/*.{yaml,yml}").scanSync({
+        cwd: ".",
+        dot: true,
+      }),
     ].some((path) => /\bpull_request\b/.test(readFileSync(path, "utf8"))),
   };
 }

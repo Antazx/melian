@@ -616,3 +616,39 @@ test("denied local history warns without clearing a deadline or accepting invali
   writeFileSync(path, "invalid");
   expect(run().code).toBe(2);
 });
+
+for (const extension of ["yml", "yaml"]) {
+  test(
+    "a pull request workflow in .github opens a durable merge queue review (" +
+      extension +
+      ")",
+    () => {
+      const { cwd, run, policy } = fixture();
+      const directory = join(cwd, ".github/workflows");
+      mkdirSync(directory, { recursive: true });
+      const path = join(directory, "checks." + extension);
+      writeFileSync(path, "on: [push, workflow_dispatch]\n");
+      expect(JSON.parse(run().output)).toMatchObject({
+        evidence: { mergeQueue: "waiting" },
+      });
+      writeFileSync(
+        path,
+        extension === "yml"
+          ? "on:\n  pull_request:\n    branches: [develop]\n"
+          : "on: [push, pull_request]\n",
+      );
+      expect(JSON.parse(run("--record").output)).toMatchObject({
+        openings: ["mergeQueue"],
+        evidence: { mergeQueue: "triggered" },
+      });
+      const clone = fixture(Date.parse("2027-01-12"));
+      copyFileSync(join(cwd, policy), join(clone.cwd, policy));
+      const result = clone.run("--release");
+      expect(result.code).toBe(1);
+      expect(JSON.parse(result.output)).toMatchObject({
+        evidence: { mergeQueue: "waiting" },
+        reviews: { mergeQueue: { status: "overdue", since: "2026-12-29" } },
+      });
+    },
+  );
+}
