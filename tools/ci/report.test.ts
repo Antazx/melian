@@ -458,11 +458,36 @@ test("excluded jobs cannot claim queue time or child resource usage even without
   }
 });
 
+test("a four-shard gate pass cannot lose its last two shards or the whole suite", () => {
+  const f = fixture();
+  try {
+    const others = fullJobs().filter((job) => job.job !== "tests");
+    const shards = [1, 2, 3, 4].map((shard) => ({ ...current.jobs[0], shard }));
+    const sample = { ...current, gate: "passed", testShards: 4 };
+    f.save({ ...sample, jobs: [...others, ...shards] });
+    expect(f.run().exitCode).toBe(0);
+    for (const partial of [
+      shards.slice(0, 2),
+      shards.filter((row) => row.shard !== 2),
+      [],
+    ]) {
+      f.save({ ...sample, jobs: [...others, ...partial] });
+      expect(f.run().exitCode).toBe(2);
+    }
+    f.save({ ...sample, gate: "infrastructure_failure", jobs: others });
+    expect(f.run().exitCode).toBe(2);
+  } finally {
+    f.clean();
+  }
+});
+
 test("the report accepts complete partitions and rejects duplicate or missing shard identities", () => {
   const f = fixture();
   try {
     const jobs = [1, 2].map((shard) => ({ ...current.jobs[0], shard }));
     f.save({ ...current, jobs });
+    expect(f.run().exitCode).toBe(2);
+    f.save({ ...current, testShards: 2, jobs });
     const result = f.run();
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout.toString())).toMatchObject({
@@ -473,7 +498,7 @@ test("the report accepts complete partitions and rejects duplicate or missing sh
       [jobs[0], jobs[0]],
       [jobs[0], current.jobs[0]],
     ]) {
-      f.save({ ...current, jobs: invalid });
+      f.save({ ...current, testShards: 2, jobs: invalid });
       expect(f.run().exitCode).toBe(2);
     }
   } finally {

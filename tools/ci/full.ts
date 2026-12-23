@@ -341,11 +341,10 @@ export async function runPlan(
     rmSync(home, { recursive: true, force: true });
   }
   const { dir, gate, measurements, limit } = completed;
-  const split = new Set(
-    expected.obligations
-      .filter((task) => (task.shard ?? 0) > 1)
-      .map((task) => task.job),
-  );
+  const plannedTests = expected.obligations.filter(
+    (task) => task.job === "tests",
+  ).length;
+  const testShards = plannedTests > 1 ? plannedTests : undefined;
   const mode = "impact" in expected ? "affected" : "full";
   if (mode === "affected") {
     if (!verifyImpact) throw Error();
@@ -360,14 +359,21 @@ export async function runPlan(
       dir,
       expected.run,
       expected.candidate,
-      { mode, fullJobs: limit, gate: decision ?? "infrastructure_failure" },
+      {
+        mode,
+        fullJobs: limit,
+        testShards,
+        gate: decision ?? "infrastructure_failure",
+      },
       Math.round(performance.now() - started),
       measurements.map(({ record, usage }) =>
         observed(
           record,
           record.queueMs,
           usage,
-          split.has(record.job) ? (record.shard ?? undefined) : undefined,
+          testShards && record.job === "tests"
+            ? (record.shard ?? undefined)
+            : undefined,
         ),
       ),
     );

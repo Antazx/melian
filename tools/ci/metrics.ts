@@ -91,22 +91,20 @@ export const measurement = z
     mode: z.enum(["fast", "full", "affected"]),
     gate: z.enum(gateDecisions).optional(),
     durationMs: count,
-    jobs: z
-      .array(jobMeasurement)
-      .min(1)
-      .refine((rows) => {
-        const tests = rows.filter((row) => row.job === "tests");
-        const others = rows.filter((row) => row.job !== "tests");
-        if (new Set(others.map((row) => row.job)).size !== others.length)
-          return false;
-        if (tests.length < 2) return tests[0]?.shard === undefined;
-        return (
-          [2, 4].includes(tests.length) &&
-          tests.every((_, index) =>
-            tests.some((row) => row.shard === index + 1),
-          )
-        );
-      }),
+    testShards: z.literal([2, 4]).optional(),
+    jobs: z.array(jobMeasurement).min(1),
+  })
+  .refine(({ jobs, testShards }) => {
+    const tests = jobs.filter((row) => row.job === "tests");
+    const others = jobs.filter((row) => row.job !== "tests");
+    if (new Set(others.map((row) => row.job)).size !== others.length)
+      return false;
+    if (testShards === undefined)
+      return tests.length <= 1 && tests[0]?.shard === undefined;
+    return (
+      tests.length === testShards &&
+      tests.every((_, index) => tests.some((row) => row.shard === index + 1))
+    );
   })
   .refine((sample) => sample.mode === "fast" || sample.candidate !== null)
   .refine(({ mode, cohort, jobs }) =>
@@ -198,6 +196,7 @@ export function recordMetrics(
     | {
         mode: "full" | "affected";
         fullJobs: number;
+        testShards: number | undefined;
         gate: (typeof gateDecisions)[number];
       },
   durationMs: number,
@@ -214,6 +213,7 @@ export function recordMetrics(
     recordedAt: new Date().toISOString(),
     mode: validation.mode,
     gate: validation.mode === "fast" ? undefined : validation.gate,
+    testShards: validation.mode === "fast" ? undefined : validation.testShards,
     durationMs,
     jobs,
     cohort: {

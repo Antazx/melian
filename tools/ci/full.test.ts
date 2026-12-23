@@ -609,14 +609,15 @@ test("synthetic shards merge complete reports only and retain the other workers 
     const shard = (index: number): unknown =>
       JSON.parse(raw("tests-" + index + ".json"));
     const docs: unknown = JSON.parse(raw("docs.json"));
-    return { stdout, shard, docs };
+    return { stdout, shard, docs, sample };
   }
   for (const workers of [2, 4]) {
     appendFileSync(
       file("tools/ci/commands.ts"),
       `execution.tests = { shards: ${workers} };\n`,
     );
-    const { stdout, shard, docs } = trial();
+    const { stdout, shard, docs, sample } = trial();
+    expect(sample).toMatchObject({ testShards: workers });
     expect(docs).toMatchObject({ outcome: "passed" });
     expect(stdout).toContain(`ci-gate passed ${rootTests.length} tests`);
     expect(stdout).toContain(

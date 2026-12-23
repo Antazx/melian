@@ -66,6 +66,9 @@ A missing history is insufficient evidence for trends. It never clears
   memory reservations (`cohort.fullJobs`). Runs with no recorded worker
   count compare only with each other. Synthetic partitions have separate
   rows identified by `shard` and compare only with matching partitions.
+  For split suites, `testShards` records the number of partitions in the
+  original plan. Every index from 1 to that number must occur exactly once.
+  Unpartitioned samples omit both fields.
   Cache hits stay separate from executed jobs.
   The p50 and p95 use nearest rank. Each run ID counts once. The full-run
   frequency includes fast and affected runs on the same platform.
