@@ -167,6 +167,10 @@ runs automatically after the runner writes the receipt, even on a job failure.
 Exit 1 indicates an unsuccessful job. Exit 2 indicates invalid invocation,
 candidate, plan or evidence, or a gate failure after successful jobs.
 
+The root suite records [coverage and mandatory safety evidence](docs/ci-gate.md#coverage-and-mandatory-safety-evidence).
+For a stacked change, set `MELIAN_COVERAGE_BASE` to the actual base commit SHA
+before validation and again when replaying the gate.
+
 Register new commands in [commands.ts](tools/ci/commands.ts) and required
 test files in [manifest.ts](tools/ci/manifest.ts). Bun also discovers new
 test files automatically. When introducing a product, replace its explicit

@@ -11,8 +11,13 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { probe } from "./coverage-probe";
 import { parseJUnit } from "./junit";
-import { manifest, evidence } from "./manifest";
+import { manifest, evidence, fullPlan } from "./manifest";
+
+test("LCOV control exercises only the true branch", () => {
+  expect(probe(true)).toBe(1);
+});
 
 const rootTests = [
   "tools/bootstrap.test.ts",
@@ -51,6 +56,8 @@ function project() {
     "tools/ci/full.ts",
     "tools/ci/gate.ts",
     "tools/ci/manifest.ts",
+    "tools/ci/coverage.ts",
+    "tools/ci/coverage-probe.ts",
     "tools/ci/junit.ts",
     "tools/ci/commands.ts",
   ])
@@ -71,9 +78,14 @@ function project() {
   writeFileSync(
     file("tools/ci/full.test.ts"),
     `import { expect, test } from "bun:test";
-test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeGreaterThan(0));`,
+import {probe} from "./coverage-probe";
+test("synthetic", () => { expect(probe(true)).toBe(1); expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeGreaterThan(0); });`,
   );
 
+  writeFileSync(
+    file("tools/ci/gate.test.ts"),
+    'import {test,expect} from "bun:test";test("ci-forced-false-negative",()=>expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeGreaterThan(0));',
+  );
   expect(run("git", "init", "-q").exitCode).toBe(0);
   expect(run("git", "add", ".").exitCode).toBe(0);
   expect(
@@ -111,12 +123,20 @@ test("check:full declares the candidate, tests and absent products before execut
   const { check, head } = project();
   const { result, plan, report, raw } = check();
   expect(plan.version).toBe(1);
+  expect(plan.coverageTargets).toEqual({
+    changedLines: 90,
+    changedBranches: 85,
+    criticalLines: 95,
+  });
+  expect(plan.candidate.coverageBase).toBeNull();
+  expect(report("tests").coverage?.changedLines).toBe("unavailable-no-base");
   expect(plan.candidate.head).toBe(head);
   expect(plan.obligations).toContainEqual({
     job: "tests",
     suite: "root",
     shard: 1,
     files: rootTests,
+    safety: ["ci-forced-false-negative"],
     artifact: "tests.json",
     required: true,
     reason: "full",
@@ -126,6 +146,7 @@ test("check:full declares the candidate, tests and absent products before execut
     suite: "hooks",
     shard: 1,
     files: hookTests,
+    safety: [],
     artifact: "hooks-tests.json",
     required: true,
     reason: "full",
@@ -135,6 +156,7 @@ test("check:full declares the candidate, tests and absent products before execut
     suite: null,
     shard: null,
     files: [],
+    safety: [],
     artifact: "local-filter.json",
     required: false,
     reason: "never-introduced",
@@ -230,6 +252,7 @@ test("versioned evidence rejects malformed fields and distinguishes each outcome
   );
   for (const patch of [
     { version: 2 },
+    { safety: [] },
     { counts: { ...valid.counts, failed: 1 } },
     { counts: { ...valid.counts, passed: 0 } },
     { counts: { ...valid.counts, passed: rootTests.length + 1 } },
@@ -250,6 +273,8 @@ test("versioned evidence rejects malformed fields and distinguishes each outcome
   expect(
     evidence.safeParse({
       ...valid,
+      coverage: undefined,
+      safety: undefined,
       outcome: "not_affected",
       reason: "outside-scope",
       counts: null,
@@ -261,9 +286,15 @@ test("versioned evidence rejects malformed fields and distinguishes each outcome
     ["cached", "cache-hit"],
     ["flaky", "retry-passed"],
   ])
-    expect(evidence.safeParse({ ...valid, outcome, reason }).success).toBe(
-      true,
-    );
+    expect(
+      evidence.safeParse({
+        ...valid,
+        outcome,
+        reason,
+        coverage: outcome === "passed" ? valid.coverage : undefined,
+        safety: outcome === "passed" ? valid.safety : undefined,
+      }).success,
+    ).toBe(true);
 });
 
 test("check:full rejects unexpected arguments without echoing input or running a plan", () => {
@@ -324,6 +355,9 @@ test("JUnit must be complete and agree with the individual cases, suites and tot
       { file: "tools/ci/fast.test.ts", passed: 1, failed: 0, skipped: 0 },
     ],
   });
+  expect(() =>
+    parseJUnit(xml, files, ".", ["ci-forced-false-negative"]),
+  ).toThrow();
   for (const damaged of [
     xml.slice(0, xml.indexOf("</testsuites>")),
     xml.replace('tests="1"', 'tests="2"'),
@@ -397,10 +431,11 @@ test("check:full blocks a passing job that leaves an unplanned report", () => {
   writeFileSync(
     file("tools/ci/gate.test.ts"),
     `
-    import {test} from "bun:test";
+    import {test,expect} from "bun:test";
     import {writeFileSync} from "node:fs";
     import {dirname,join} from "node:path";
-    test("fixture", () => {
+    test("ci-forced-false-negative", () => {
+      expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeGreaterThan(0);
       writeFileSync(join(dirname(process.env.MELIAN_MANIFEST), "unexpected.json"), "{}");
     });
   `,
@@ -409,4 +444,127 @@ test("check:full blocks a passing job that leaves an unplanned report", () => {
   expect(altered.stdout.toString()).toContain("tests passed completed");
   expect(altered.stdout.toString()).toContain("ci-gate invalid_evidence");
   expect(altered.exitCode).toBe(2);
+});
+
+test("check:full cannot substitute a passing test for the safety case", () => {
+  const { file, check } = project();
+  for (const replacement of [
+    "",
+    'test.skip("ci-forced-false-negative", () => {});',
+    'test("ci-forced-false-negative", () => {});',
+  ]) {
+    writeFileSync(
+      file("tools/ci/gate.test.ts"),
+      `import {test, expect} from "bun:test";
+      test("another case",()=>expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeGreaterThan(0));
+      ${replacement}`,
+    );
+    const { report, result } = check();
+    expect(report("tests")).toMatchObject({
+      outcome: "infrastructure_failure",
+      reason: "invalid-report",
+    });
+    expect(result.stdout.toString()).toContain("Receipt: ");
+  }
+});
+
+test("check:full measures changed Bun lines and does not invent branch or product coverage", () => {
+  const { file, check, run } = project();
+  expect(
+    run("git", "update-ref", "refs/remotes/origin/develop", "HEAD").exitCode,
+  ).toBe(0);
+  writeFileSync(
+    file("decision.ts"),
+    "export function value(flag:boolean) {\n  if(flag) return 1;\n  return 0;\n}\n",
+  );
+  writeFileSync(
+    file("decision.test.ts"),
+    'import {test, expect} from "bun:test"; import {value} from "./decision"; test("true",()=>expect(value(true)).toBe(1));',
+  );
+  const low = check();
+  expect(low.report("tests")).toMatchObject({
+    outcome: "failed",
+    reason: "coverage-below-target",
+    coverage: {
+      changedLines: { hit: 2, total: 3, unmeasuredFiles: 0 },
+      changedBranches: "unavailable",
+      criticalLines: "never-introduced",
+    },
+  });
+  expect(run("git", "add", "decision.ts").exitCode).toBe(0);
+  expect(
+    run(
+      "git",
+      "-c",
+      "user.name=CI",
+      "-c",
+      "user.email=ci@melian.example",
+      "commit",
+      "-qm",
+      "base",
+    ).exitCode,
+  ).toBe(0);
+  expect(
+    run("git", "update-ref", "refs/remotes/origin/develop", "HEAD").exitCode,
+  ).toBe(0);
+  writeFileSync(
+    file("decision.ts"),
+    "export function value(flag:boolean) {\n  if(flag) return 1 + 0;\n  return 0;\n}\n",
+  );
+  writeFileSync(file("unloaded.ts"), "export const unloaded = true;");
+  const good = check();
+  expect(good.report("tests")).toMatchObject({
+    outcome: "passed",
+    coverage: { changedLines: { hit: 1, total: 1, unmeasuredFiles: 1 } },
+  });
+});
+
+test("coverage cannot be substituted or omitted on a successful root suite", () => {
+  const { check, head } = project();
+  const valid = check().report("tests");
+  const measured = {
+    ...valid,
+    candidate: { ...valid.candidate, coverageBase: head },
+  };
+  expect(evidence.safeParse(measured).success).toBe(false);
+  for (const [hit, allowed] of [
+    [89, false],
+    [90, true],
+    [101, false],
+  ] as const) {
+    const coverage = {
+      ...valid.coverage,
+      changedLines: { hit, total: 100, unmeasuredFiles: 1 },
+    };
+    expect(evidence.safeParse({ ...measured, coverage }).success).toBe(allowed);
+  }
+  expect(evidence.safeParse({ ...valid, coverage: undefined }).success).toBe(
+    false,
+  );
+});
+
+test("full plans bind a selected merge base without relying on a local develop branch", () => {
+  const previous = process.env["MELIAN_COVERAGE_BASE"];
+  const head = fullPlan().candidate.head;
+  try {
+    process.env["MELIAN_COVERAGE_BASE"] = head;
+    expect(fullPlan().candidate.coverageBase).toBe(head);
+    process.env["MELIAN_COVERAGE_BASE"] = "invalid";
+    expect(() => fullPlan()).toThrow();
+  } finally {
+    if (previous === undefined) delete process.env["MELIAN_COVERAGE_BASE"];
+    else process.env["MELIAN_COVERAGE_BASE"] = previous;
+  }
+});
+
+test("check:full blocks a missing or miscalibrated coverage probe", () => {
+  const { file, check } = project();
+  writeFileSync(
+    file("tools/ci/coverage-probe.ts"),
+    "export const probe = () => 1;",
+  );
+  expect(check().report("tests")).toMatchObject({
+    outcome: "infrastructure_failure",
+    reason: "invalid-report",
+  });
 });

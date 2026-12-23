@@ -35,6 +35,7 @@ export function parseJUnit(
   xml: string,
   files: string[],
   cwd: string,
+  safety: string[] = [],
 ): z.infer<typeof counts> {
   if (
     !xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n') ||
@@ -42,7 +43,14 @@ export function parseJUnit(
     xml.includes("\0")
   )
     throw Error();
-  const fields = [`boolean(${valid})`, ...measures("//testcase")];
+  let checks = valid;
+  for (const id of safety) {
+    if (!/^[a-z-]+$/.test(id)) throw Error();
+    const matches = `//testcase[@file='tools/ci/gate.test.ts' and @name='${id}']`;
+    checks += ` and (/testsuites/@failures>0 or
+      (count(${matches})=1 and ${matches}[not(*) and @assertions>0]))`;
+  }
+  const fields = [`boolean(${checks})`, ...measures("//testcase")];
   const known: string[] = [];
   for (const file of files) {
     const local = relative(cwd, file);

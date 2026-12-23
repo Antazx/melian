@@ -1,0 +1,120 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { z } from "zod";
+import { coverage, git } from "./manifest";
+
+const probe = "tools/ci/coverage-probe.ts";
+
+function instrumentedLines(home: string) {
+  const sources = new Map<string, Map<number, boolean>>();
+  const text = readFileSync(join(home, "lcov.info"), "utf8");
+  const records = text.split("end_of_record\n");
+  if (records.pop() !== "") throw Error();
+  for (const record of records) {
+    const lines = record.trimEnd().split("\n");
+    if (lines.shift() !== "TN:") throw Error();
+    const file = lines.shift()?.match(/^SF:(.+)$/)?.[1];
+    if (
+      !file ||
+      sources.has(file) ||
+      !/^FNF:\d+$/.test(lines.shift() ?? "") ||
+      !/^FNH:\d+$/.test(lines.shift() ?? "")
+    )
+      throw Error();
+    const hit = lines.pop();
+    const total = lines.pop();
+    const data = new Map<number, boolean>();
+    let covered = 0;
+    for (const row of lines) {
+      const match = /^DA:([1-9]\d*),(\d+)$/.exec(row);
+      const n = Number(match?.[1]);
+      if (!match || !Number.isSafeInteger(n) || data.has(n)) throw Error();
+      const ran = Number(match[2]) > 0;
+      data.set(n, ran);
+      if (ran) covered++;
+    }
+    if (total !== "LF:" + data.size || hit !== "LH:" + covered) throw Error();
+    sources.set(file, data);
+  }
+  // Bun 1.3.14 emits no BRDA entries. Reject any format or mapping change.
+  const control = sources.get(probe);
+  if (
+    control?.size !== 3 ||
+    !control.get(1) ||
+    !control.get(2) ||
+    control.get(3) !== false
+  )
+    throw Error();
+  return sources;
+}
+
+function source(path: string) {
+  return (
+    path !== probe &&
+    /\.(?:[cm]?ts|tsx)$/.test(path) &&
+    !/^(?:tools\/loop|\.agents|dist|coverage)\//.test(path) &&
+    !/\.(?:test|spec|integration|d)\.[^.]+$/.test(path)
+  );
+}
+
+export function measureCoverage(
+  home: string,
+  base: string | null,
+): z.infer<typeof coverage> {
+  const sources = instrumentedLines(home);
+  const unavailable = {
+    changedBranches: "unavailable",
+    criticalLines: "never-introduced",
+  };
+  if (!base)
+    return coverage.parse({
+      ...unavailable,
+      changedLines: "unavailable-no-base",
+    });
+  const added = new Set(
+    git("ls-files", "--others", "--exclude-standard", "-z").split("\0"),
+  );
+  const diff = [
+    "--literal-pathspecs",
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--diff-filter=AM",
+    base,
+  ];
+  const changed = git(...diff, "--name-only", "-z").split("\0");
+  let hit = 0;
+  let total = 0;
+  let unmeasuredFiles = 0;
+  for (const file of new Set([...added, ...changed].filter(source))) {
+    const data = sources.get(file);
+    if (!data?.size) {
+      unmeasuredFiles++;
+      continue;
+    }
+    const ranges: [number, number][] = [];
+    if (!added.has(file)) {
+      const patch = git(...diff, "-U0", "--", file);
+      for (const hunk of patch.matchAll(
+        /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm,
+      )) {
+        const start = Number(hunk[1]);
+        ranges.push([start, start + Number(hunk[2] ?? 1)]);
+      }
+    }
+    for (const [line, ran] of data) {
+      if (
+        !added.has(file) &&
+        !ranges.some(([from, to]) => from <= line && line < to)
+      )
+        continue;
+      total++;
+      if (ran) hit++;
+    }
+  }
+  return coverage.parse({
+    ...unavailable,
+    changedLines: { hit, total, unmeasuredFiles },
+  });
+}

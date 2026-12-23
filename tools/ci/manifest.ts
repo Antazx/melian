@@ -37,8 +37,10 @@ const testSuite = {
 } as const;
 const testFile = z.enum(Object.values(requiredFiles).flat());
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const revision = z.string().regex(/^[a-f0-9]{40}$/);
 const candidate = z.strictObject({
-  head: z.string().regex(/^[a-f0-9]{40}$/),
+  head: revision,
+  coverageBase: revision.nullable(),
   files: digest,
 });
 const identity = {
@@ -46,9 +48,15 @@ const identity = {
   suite: z.enum(Object.values(testSuite)).nullable(),
   shard: z.int().positive().nullable(),
 };
+const safety = z.literal("ci-forced-false-negative");
+function requiredSafety(files: string[]) {
+  return files.includes("tools/ci/gate.test.ts") ? [safety.value] : [];
+}
+
 const obligation = z.strictObject({
   ...identity,
   files: z.array(testFile),
+  safety: z.array(safety),
   artifact: z.string().regex(/^[a-z-]+(?:-\d+)?\.json$/),
   required: z.boolean(),
   reason: z.enum(["full", "never-introduced"]),
@@ -61,6 +69,7 @@ for (const [job, command] of fullCommands) {
     suite,
     shard: suite ? 1 : null,
     files: suite ? requiredFiles[suite] : [],
+    safety: requiredSafety(suite ? requiredFiles[suite] : []),
     artifact: job + ".json",
     required: true,
     reason: "full",
@@ -73,11 +82,23 @@ for (const job of products)
     shard: null,
     artifact: job + ".json",
     files: [],
+    safety: [],
     required: false,
     reason: "never-introduced",
   });
 
+const targets = {
+  changedLines: 90,
+  changedBranches: 85,
+  criticalLines: 95,
+} as const;
+
 export const manifest = z.strictObject({
+  coverageTargets: z.strictObject({
+    changedLines: z.literal(targets.changedLines),
+    changedBranches: z.literal(targets.changedBranches),
+    criticalLines: z.literal(targets.criticalLines),
+  }),
   version: z.literal(1),
   run: z.uuid(),
   candidate,
@@ -103,6 +124,7 @@ export const gateManifest = manifest.extend({
       return parts.map(({ files }, index) => ({
         ...job,
         files,
+        safety: requiredSafety(files),
         shard: index + 1,
         artifact: job.job + "-" + (index + 1) + ".json",
       }));
@@ -125,6 +147,26 @@ export const counts = totals.extend({
     }),
   ),
 });
+export const coverage = z.strictObject({
+  changedLines: z.union([
+    z.literal("unavailable-no-base"),
+    z
+      .strictObject({ hit: count, total: count, unmeasuredFiles: count })
+      .refine(({ hit, total }) => hit <= total),
+  ]),
+  changedBranches: z.literal("unavailable"),
+  criticalLines: z.literal("never-introduced"),
+});
+
+export function belowTarget(result: z.infer<typeof coverage>): boolean {
+  const lines = result.changedLines;
+  return (
+    typeof lines !== "string" &&
+    BigInt(lines.hit) * 100n <
+      BigInt(lines.total) * BigInt(targets.changedLines)
+  );
+}
+
 const common = {
   version: z.literal(1),
   candidate,
@@ -132,6 +174,8 @@ const common = {
   ...identity,
   durationMs: count,
   counts: counts.nullable(),
+  safety: z.array(safety).optional(),
+  coverage: coverage.optional(),
 };
 const report = z.discriminatedUnion("outcome", [
   z.strictObject({
@@ -144,6 +188,7 @@ const report = z.discriminatedUnion("outcome", [
     outcome: z.literal("failed"),
     reason: z.enum([
       "nonzero-exit",
+      "coverage-below-target",
       "required-capability-missing",
       "empty-suite",
     ]),
@@ -181,6 +226,19 @@ export function evidenceFor(expected: typeof obligations): typeof report {
     if (!job || job.suite !== record.suite || job.shard !== record.shard)
       return false;
     const { counts: observed, outcome } = record;
+    const belowThreshold = record.reason === "coverage-below-target";
+    if (job.job === "tests" && (outcome === "passed" || belowThreshold)) {
+      if (
+        !record.coverage ||
+        belowTarget(record.coverage) !== belowThreshold ||
+        (record.candidate.coverageBase === null) !==
+          (record.coverage.changedLines === "unavailable-no-base")
+      )
+        return false;
+    } else if (record.coverage || belowThreshold) return false;
+    if ((outcome === "passed" || belowThreshold) && job.safety.length) {
+      if (!isDeepStrictEqual(record.safety, job.safety)) return false;
+    } else if (record.safety) return false;
     if (!job.required)
       return outcome === "intentionally_skipped" && observed === null;
     if (outcome === "intentionally_skipped") return false;
@@ -211,14 +269,15 @@ export function evidenceFor(expected: typeof obligations): typeof report {
     if (record.reason === "empty-suite") return empty;
     if (empty) return false;
     return (
-      outcome === "failed" || (observed.failed === 0 && observed.passed > 0)
+      (outcome === "failed" && !belowThreshold) ||
+      (observed.failed === 0 && observed.passed > 0)
     );
   });
 }
 
 export const evidence = evidenceFor(obligations);
 
-function git(...args: string[]) {
+export function git(...args: string[]): string {
   const result = Bun.spawnSync(["/usr/bin/git", ...args], {
     env: {
       PATH: "/usr/bin:/bin",
@@ -251,11 +310,21 @@ export function currentCandidate(): z.infer<typeof candidate> {
     const content = stat ? Bun.SHA256.hash(readFileSync(path), "hex") : null;
     hash.update(JSON.stringify([path, stat?.mode, content]));
   }
-  return candidate.parse({ head, files: hash.digest("hex") });
+  const base = process.env["MELIAN_COVERAGE_BASE"];
+  let coverageBase = null;
+  try {
+    const ref =
+      base === undefined ? "refs/remotes/origin/develop" : revision.parse(base);
+    coverageBase = git("merge-base", "HEAD", ref).trim();
+  } catch {
+    if (base !== undefined) throw Error();
+  }
+  return candidate.parse({ head, coverageBase, files: hash.digest("hex") });
 }
 
 export function fullPlan(): z.infer<typeof manifest> {
   return manifest.parse({
+    coverageTargets: targets,
     version: 1,
     run: randomUUID(),
     candidate: currentCandidate(),
