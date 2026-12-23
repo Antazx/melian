@@ -25,6 +25,7 @@ export const commands = [
 
 export const fullCommands = [
   ...commands,
+  ["hooks-tests", "test", "./tools/ci/hooks.integration.ts"],
   [
     "loop-format",
     "./node_modules/prettier/bin/prettier.cjs",
