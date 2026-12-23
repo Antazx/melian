@@ -32,8 +32,8 @@ sha=$(git rev-parse HEAD)
 "$bun" --no-install "$tool" check "$sha" "$trusted_sha256" "$policy" < "$report"
 ```
 
-Only `check` exit 0 passes the advisory gate. Exit 1 blocks a mutable
-action or an unwaived high or critical finding. Exit 2 means unavailable or
+Only `check` exit 0 passes the advisory gate. Exit 1 blocks mutable or Docker
+actions and unwaived high or critical findings. Exit 2 means unavailable or
 invalid input. Treat every other failure as blocking too. Offline, reuse only
 current authenticated evidence or run `check "$sha"` without a report for
 a local action check that cannot turn green. No command queries a provider.
@@ -41,11 +41,16 @@ a local action check that cannot turn green. No command queries a provider.
 `inventory` reads committed blobs, including nested npm v3 lockfiles,
 workflow YAML and every action.yml or action.yaml. It returns the revision,
 a SHA-256 binding paths to file contents and one subject per distinct
-ecosystem, name and version. Every package.json needs its own lockfile.
+ecosystem, name and version. Every package.json needs its own package-lock.json.
+The verifier rejects npm-shrinkwrap.json because npm gives it precedence.
+Keep inventory output out of public logs.
+
 Local action paths use the same revision. Remote actions and reusable
-workflows require a full SHA. Unsupported references, including Docker
-actions, cannot pass. Inventory output contains dependency metadata.
-Keep it out of public logs.
+workflows require a full SHA. The verifier checks `uses` in jobs and steps,
+including composite actions. It ignores environment variables and inputs
+named `uses`. Missing or ambiguous job, step or action structures fail the
+check. Node actions require a main script. Docker actions are unsupported,
+including local manifests that specify a container image.
 
 ## Trusted scanner contract
 
@@ -64,8 +69,10 @@ time as `databaseUpdatedAt`. Keep that timestamp when replaying a snapshot.
    provenance, severity, applicability, partial synchronization or provider
    failure. Never substitute an empty list for an unanswered query.
 3. Produce the following v1 JSON with the returned revision and inventory
-   digest, one result per subject and every applicable GHSA. Use an empty
-   advisories array for a confirmed clean subject. Use UTC timestamps and
+   digest, one result per subject and each applicable GHSA exactly once per
+   subject. Repeated identifiers invalidate the report even when severities
+   agree. Use an empty advisories array for a confirmed clean subject.
+   Use UTC timestamps and
    the severity values `low`, `medium`, `high` and `critical`. The following
    illustrative values are synthetic and deliberately stale.
 
@@ -88,7 +95,7 @@ time as `databaseUpdatedAt`. Keep that timestamp when replaying a snapshot.
 ```
 
 For `github-actions`, use the lowercase owner/repository and commit SHA.
-Both timestamps must be less than 24 hours old, ordered and no later than
+Both timestamps must be strictly less than 24 hours old, ordered and no later than
 the verifier's clock. Send the SHA-256 of the exact report bytes separately
 through an authenticated channel to the supervisor as `trusted_sha256`.
 Supply the report file as `report`. A digest obtained from the candidate
@@ -102,6 +109,6 @@ gate are separate work.
 Change [the versioned policy](../tools/ci/supply-chain-exceptions.json) by
 protected review. Each entry must include `ecosystem`, `name`, `version` and
 `id` matching one finding, a nonblank `reason` explaining the mitigation and
-a future UTC `expiresAt`. An expired entry invalidates the policy. Remove or
-reevaluate it before expiry. Never accept a proposed waiver from a candidate
-as approval for its own findings.
+a future UTC `expiresAt`. The policy becomes invalid at that exact instant.
+Remove or reevaluate the entry before expiry. Never accept a proposed waiver
+from a candidate as approval for its own findings.

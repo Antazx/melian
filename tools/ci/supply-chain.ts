@@ -12,7 +12,8 @@ const subject = z
   .refine((item) =>
     item.ecosystem === "npm"
       ? packageName.test(item.name) && exactVersion.test(item.version)
-      : /^[\w.-]+\/[\w.-]+$/.test(item.name) && revisionSchema.safeParse(item.version).success,
+      : /^[\w.-]+\/[\w.-]+$/.test(item.name) &&
+        revisionSchema.safeParse(item.version).success,
   );
 type Subject = z.infer<typeof subject>;
 
@@ -41,33 +42,77 @@ function packages(source: string): Subject[] {
   for (const [path, entry] of Object.entries(entries)) {
     if (path === "") continue;
     const name = entry.name ?? path.split("node_modules/").at(-1);
-    subjects.push(subject.parse({ ecosystem: "npm", name, version: entry.version }));
+    subjects.push(
+      subject.parse({ ecosystem: "npm", name, version: entry.version }),
+    );
   }
   return subjects;
 }
 
 class MutableAction extends Error {}
 
-function actions(value: unknown): Subject[] {
-  if (!value || typeof value !== "object") return [];
-  const found: Subject[] = [];
-  for (const [key, ref] of Object.entries(value)) {
-    if (key.toLowerCase() !== "uses") {
-      found.push(...actions(ref));
-      continue;
-    }
-    const target = z.string().parse(ref);
-    if (target.startsWith("./") && !target.split("/").includes("..")) continue;
-    const [, name, version] =
-      /^([\w.-]+\/[\w.-]+)(?:\/[\w./-]+)?@([a-fA-F0-9]{40})$/.exec(target) ?? [];
-    if (!name || !version) throw new MutableAction();
-    found.push({
+function fields(value: unknown): Map<string, unknown> {
+  const block = z.record(z.string(), z.unknown()).parse(value);
+  const result = new Map<string, unknown>();
+  for (const [key, item] of Object.entries(block)) {
+    const name = key.toLowerCase();
+    if (result.has(name)) throw new Error("ambiguous field");
+    result.set(name, item);
+  }
+  return result;
+}
+
+function reference(value: unknown): Subject[] {
+  const target = z.string().parse(value);
+  if (target.startsWith("./") && !target.split("/").includes("..")) return [];
+  const [, name, version] =
+    /^([\w.-]+\/[\w.-]+)(?:\/[\w./-]+)?@([a-fA-F0-9]{40})$/.exec(target) ?? [];
+  if (!name || !version) throw new MutableAction();
+  return [
+    {
       ecosystem: "github-actions",
       name: name.toLowerCase(),
       version: version.toLowerCase(),
+    },
+  ];
+}
+
+function steps(value: unknown): Subject[] {
+  return z
+    .array(z.unknown())
+    .min(1)
+    .parse(value)
+    .flatMap((step) => {
+      const item = fields(step);
+      if (item.has("uses") === item.has("run")) throw new Error("invalid step");
+      if (item.has("uses")) return reference(item.get("uses"));
+      z.string().trim().min(1).parse(item.get("run"));
+      return [];
     });
-  }
-  return found;
+}
+
+function actionMetadata(value: unknown): Subject[] {
+  const runs = fields(fields(value).get("runs"));
+  const using = z.string().parse(runs.get("using")).toLowerCase();
+  if (using === "docker" || runs.has("image")) throw new MutableAction();
+  if (using === "composite" && !runs.has("main"))
+    return steps(runs.get("steps"));
+  if (!/^node[1-9]\d*$/.test(using) || runs.has("steps"))
+    throw new Error("unsupported action");
+  z.string().trim().min(1).parse(runs.get("main"));
+  return [];
+}
+
+function workflow(value: unknown): Subject[] {
+  const jobs = fields(fields(value).get("jobs"));
+  if (!jobs.size) throw new Error("empty workflow");
+  return [...jobs.values()].flatMap((job) => {
+    const item = fields(job);
+    if (item.has("uses") === item.has("steps")) throw new Error("invalid job");
+    return item.has("uses")
+      ? reference(item.get("uses"))
+      : steps(item.get("steps"));
+  });
 }
 
 function inventory(revision: string) {
@@ -81,17 +126,24 @@ function inventory(revision: string) {
     if (!entry) continue;
     const [metadata, path, extra] = entry.split("\t");
     if (!metadata || !path || extra !== undefined) throw new Error("tree");
+    if (/(^|\/)npm-shrinkwrap\.json$/.test(path))
+      throw new Error("unsupported lock");
     if (/(^|\/)package\.json$/.test(path))
       requiredLocks.add(path.replace(/package\.json$/, "package-lock.json"));
     const isLock = /(^|\/)package-lock\.json$/.test(path);
-    const isAction = /^(?:\.github\/workflows\/[^/]+|(?:.*\/)?action)\.ya?ml$/i.test(path);
-    if (!isLock && !isAction) continue;
-    const [, hash] = /^100(?:644|755) blob ([a-f0-9]{40})$/.exec(metadata) ?? [];
+    const isWorkflow = /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(path);
+    const isAction = /(^|\/)action\.ya?ml$/i.test(path);
+    if (!isLock && !isAction && !isWorkflow) continue;
+    const [, hash] =
+      /^100(?:644|755) blob ([a-f0-9]{40})$/.exec(metadata) ?? [];
     if (!hash) throw new Error("blob");
     const bytes = git("cat-file", "blob", hash);
     files.set(path, Bun.SHA256.hash(bytes, "hex"));
     const contents = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    const items = isLock ? packages(contents) : actions(Bun.YAML.parse(contents));
+    const parseActions = isWorkflow ? workflow : actionMetadata;
+    const items = isLock
+      ? packages(contents)
+      : parseActions(Bun.YAML.parse(contents));
     for (const item of items) subjects.set(identity(item), item);
   }
   if ([...requiredLocks].some((path) => !files.has(path)) || !subjects.size)
@@ -115,7 +167,16 @@ const report = z.strictObject({
   inventorySha256: digestSchema,
   checkedAt: z.iso.datetime(),
   databaseUpdatedAt: z.iso.datetime(),
-  results: z.array(subject.safeExtend({ advisories: z.array(advisory) })),
+  results: z.array(
+    subject.safeExtend({
+      advisories: z
+        .array(advisory)
+        .refine(
+          (items) =>
+            new Set(items.map((item) => item.id)).size === items.length,
+        ),
+    }),
+  ),
 });
 
 const policySchema = z.strictObject({
@@ -124,7 +185,9 @@ const policySchema = z.strictObject({
     subject.safeExtend({
       id: advisoryId,
       reason: z.string().trim().min(1),
-      expiresAt: z.iso.datetime().refine((value) => Date.parse(value) > Date.now()),
+      expiresAt: z.iso
+        .datetime()
+        .refine((value) => Date.parse(value) > Date.now()),
     }),
   ),
 });
@@ -151,12 +214,16 @@ function verifyCoverage(
     throw new Error("inventory");
   const pending = new Set(current.subjects.map(identity));
   for (const result of evidence.results) {
-    if (!pending.delete(identity(result))) throw new Error("unexpected subject");
+    if (!pending.delete(identity(result)))
+      throw new Error("unexpected subject");
   }
   if (pending.size) throw new Error("missing subject");
 }
 
-function evaluate(evidence: z.infer<typeof report>, policy: z.infer<typeof policySchema>) {
+function evaluate(
+  evidence: z.infer<typeof report>,
+  policy: z.infer<typeof policySchema>,
+) {
   let findings = 0;
   let waived = 0;
   let blocked = false;
@@ -172,7 +239,11 @@ function evaluate(evidence: z.infer<typeof report>, policy: z.infer<typeof polic
     }
   }
   console.log(
-    (blocked ? "blocked:advisory" : "pass") + " findings=" + findings + " waived=" + waived,
+    (blocked ? "blocked:advisory" : "pass") +
+      " findings=" +
+      findings +
+      " waived=" +
+      waived,
   );
   process.exitCode = blocked ? 1 : 0;
 }
@@ -184,7 +255,8 @@ try {
     console.log(JSON.stringify(current));
   } else if (command === "check" && digest && policy && extra === undefined) {
     const input = await Bun.stdin.bytes();
-    if (Bun.SHA256.hash(input, "hex") !== digestSchema.parse(digest)) throw new Error("digest");
+    if (Bun.SHA256.hash(input, "hex") !== digestSchema.parse(digest))
+      throw new Error("digest");
     const evidence = report.parse(
       JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(input)),
     );
@@ -193,6 +265,8 @@ try {
   } else throw new Error("command");
 } catch (error) {
   const blocked = error instanceof MutableAction;
-  console.log(blocked ? "blocked:action-reference" : "unavailable:invalid-input");
+  console.log(
+    blocked ? "blocked:action-reference" : "unavailable:invalid-input",
+  );
   process.exitCode = blocked ? 1 : 2;
 }
