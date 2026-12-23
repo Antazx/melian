@@ -76,6 +76,17 @@ test("only fresh explicit approval of the reviewed PR, base and candidate can me
   expect(JSON.parse(p.run("status").out)).toMatchObject({
     integration: { stage: "merging" },
   });
+  p.signal("offline");
+  expect(p.integrate().code).toBe(1);
+  const interrupted = JSON.parse(p.run("report").out);
+  expect(interrupted).toMatchObject({
+    integration: { historical: true, stage: "merging", outcome: "unconfirmed" },
+    waits: [],
+  });
+  expect(interrupted.outcomes.at(-1)).toEqual({
+    operation: "integrate",
+    outcome: "unconfirmed",
+  });
 }, 60000);
 
 test("recover after merge, evidence and closure, without repeating a write", () => {
@@ -103,6 +114,23 @@ test("recover after merge, evidence and closure, without repeating a write", () 
     integration: { stage: "done", revision },
     next: "complete",
   });
+  const completed = p.run("report");
+  expect(JSON.parse(completed.out)).toMatchObject({
+    integration: { historical: true, stage: "done", outcome: "closed" },
+    unavailable: ["cpu", "peakMemory", "tokens", "cost"],
+    estimates: [],
+  });
+  for (const item of [
+    p.home,
+    p.id,
+    p.sha,
+    p.head,
+    revision,
+    "verify.sh",
+    "PRIVATE",
+    "operator",
+  ])
+    expect(completed.out).not.toContain(item);
   expect(p.integrate().code).toBe(0);
   const before = JSON.parse(p.run("status").out).elapsedMs;
   expect(p.integrate("--confirm-regression", revision).code).toBe(1);
@@ -158,6 +186,10 @@ test("failed checks on the actual external merge preserve evidence and block clo
   });
   expect(p.posts()).toBe(2);
   expect(p.calls()).not.toMatch(/(PUT|PATCH) /);
+  expect(JSON.parse(p.run("report").out)).toMatchObject({
+    integration: { stage: "failed", outcome: "failed" },
+    failures: [{ operation: "integrate", outcome: "failed" }],
+  });
   expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.head);
 }, 60000);
 
@@ -188,6 +220,16 @@ ${passing}`);
       regression: [{ result: "regression" }, { result: "unavailable" }],
     },
     next: "suspended",
+  });
+  const reopened = JSON.parse(p.run("report").out);
+  expect(reopened.integration).toEqual({
+    historical: true,
+    stage: "regression",
+    outcome: "regression",
+  });
+  expect(reopened.failures).toContainEqual({
+    operation: "integrate",
+    outcome: "regression",
   });
   expect(p.integrate().code).toBe(1);
   expect(p.calls().match(/PATCH .*\/issues\/3 .*state=open/g)).toHaveLength(1);

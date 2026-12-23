@@ -546,6 +546,12 @@ databases private. Invalid evidence can still trigger the tampering stop.
   last recorded stage and CI result as historical evidence, even after
   manual edits. Recheck the candidate before acting. A null `ci` means no
   evidence was recorded. An `unavailable` result records an explicit observation.
+- `integration` records only the last stage and its historical outcome.
+  A merge, comment, closure or reopening awaiting confirmation stays
+  `unconfirmed` during an outage. A verified closure is `closed`.
+  Post-merge failures and confirmed regressions enter `failures` once,
+  including when recovery observes the final state. The report omits
+  commit and comment identifiers, timestamps, paths and raw check output.
 - `outcomes` lists operations in order. A pending decision alone proves
   only authorization. `waits` separates connectivity and budget limits from
   `failures`. A failed attempt or blocked review can coincide with a wait.

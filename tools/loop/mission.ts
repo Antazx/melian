@@ -18,6 +18,7 @@ import {
   progress,
   savePublication,
   integrationWriter,
+  integrationOutcome,
 } from "./implementation";
 import { reviewInstructions } from "./review";
 
@@ -526,7 +527,10 @@ function reconcileClaim(
 // A transport outage cannot resolve the outcome of an earlier write.
 function pendingRemoteWrite(db: Database): boolean {
   if (load(db).phase === "claiming") return true;
-  const stage = progress(db)?.publication?.stage;
+  const current = progress(db);
+  if (current?.integration)
+    return integrationOutcome(current.integration.stage) === "unconfirmed";
+  const stage = current?.publication?.stage;
   return (
     stage !== undefined &&
     ["pushing", "creating", "updating", "marking"].includes(stage)

@@ -155,6 +155,27 @@ export const integration = z.discriminatedUnion("stage", [
     .refine((value) => !!value.comment === !!value.closedAt),
 ]);
 
+export function integrationOutcome(
+  stage: z.infer<typeof integration>["stage"],
+) {
+  switch (stage) {
+    case "merging":
+    case "commenting":
+    case "closing":
+    case "reopening":
+      return "unconfirmed";
+    case "done":
+      return "closed";
+    case "failed":
+    case "regression":
+      return stage;
+    case "merged":
+    case "checking":
+    case "commented":
+      return "pending";
+  }
+}
+
 function integrationNext(state: z.infer<typeof integration>) {
   if (state.stage === "done") return "complete";
   if (state.stage === "failed") return "operator-review";
