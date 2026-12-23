@@ -4,7 +4,11 @@ From a provisioned checkout, run fast or full validation and copy the path
 printed after `Metrics`. Both commands write a private JSON file in the
 temporary directory, including for unsuccessful jobs. Full metrics sit beside
 the evidence directory. The metrics file is diagnostic.
-The gate must always verify the original execution evidence independently.
+Full validation runs the [independent gate](ci-gate.md) before writing
+metrics. Its decision is recorded in `gate`. A rejection determines the
+report status even when every job passed. Earlier samples without a gate
+decision are read separately for timing comparisons. A metrics write
+failure preserves any prior failure code and otherwise returns exit 2.
 
 ```sh
 bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun

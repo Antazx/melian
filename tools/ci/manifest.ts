@@ -10,6 +10,7 @@ const requiredFiles = {
     "tools/bootstrap.test.ts",
     "tools/ci/fast.test.ts",
     "tools/ci/full.test.ts",
+    "tools/ci/gate.test.ts",
     "tools/ci/hooks.test.ts",
     "tools/ci/offline.test.ts",
     "tools/ci/report.test.ts",
@@ -53,7 +54,7 @@ const identity = {
 const obligation = z.strictObject({
   ...identity,
   files: z.array(testFile),
-  artifact: z.string().regex(/^[a-z-]+\.json$/),
+  artifact: z.string().regex(/^[a-z-]+(?:-\d+)?\.json$/),
   required: z.boolean(),
   reason: z.enum(["full", "never-introduced"]),
 });
@@ -89,6 +90,32 @@ export const manifest = z.strictObject({
     .array(obligation)
     .refine((items) => isDeepStrictEqual(items, obligations)),
 });
+// A provider may partition a suite. Rebuild the expected identities from
+// the registry and require every registered file exactly once.
+export const gateManifest = manifest.extend({
+  obligations: z.array(obligation).refine((items) => {
+    const expected = obligations.flatMap((job) => {
+      const parts = items.filter((item) => item.job === job.job);
+      if (!job.suite || parts.length < 2) return [job];
+      if (
+        parts.some((part) => !part.files.length) ||
+        !isDeepStrictEqual(
+          parts.flatMap((part) => part.files).sort(),
+          [...job.files].sort(),
+        )
+      )
+        return [job];
+      return parts.map(({ files }, index) => ({
+        ...job,
+        files,
+        shard: index + 1,
+        artifact: job.job + "-" + (index + 1) + ".json",
+      }));
+    });
+    return isDeepStrictEqual(items, expected);
+  }),
+});
+
 const count = z.int().nonnegative();
 const totals = z.strictObject({
   passed: count,
@@ -155,42 +182,50 @@ export function jobResult<T extends z.ZodRawShape>(common: T) {
   ]);
 }
 
-export const evidence = jobResult(common).refine((record) => {
-  const job = obligations.find((item) => item.job === record.job);
-  if (!job || job.suite !== record.suite || job.shard !== record.shard)
-    return false;
-  const { counts: observed, outcome } = record;
-  if (!job.required)
-    return outcome === "intentionally_skipped" && observed === null;
-  if (outcome === "intentionally_skipped") return false;
-  if (
-    outcome === "infrastructure_failure" ||
-    outcome === "not_affected" ||
-    record.reason === "required-capability-missing"
-  )
-    return observed === null;
-  if (!job.suite) return observed === null && record.reason !== "empty-suite";
-  if (
-    !observed ||
-    !isDeepStrictEqual(
-      observed.byFile.map((row) => row.file),
-      job.files,
-    )
-  )
-    return false;
-  for (const key of ["passed", "failed", "skipped"] as const)
+const report = jobResult(common);
+
+export function evidenceFor(expected: typeof obligations): typeof report {
+  return report.refine((record) => {
+    const job = expected.find((item) => item.job === record.job);
+    if (!job || job.suite !== record.suite || job.shard !== record.shard)
+      return false;
+    const { counts: observed, outcome } = record;
+    if (!job.required)
+      return outcome === "intentionally_skipped" && observed === null;
+    if (outcome === "intentionally_skipped") return false;
     if (
-      observed.byFile.reduce(
-        (total, row) => total + row[key],
-        observed.additional[key],
-      ) !== observed[key]
+      outcome === "infrastructure_failure" ||
+      outcome === "not_affected" ||
+      record.reason === "required-capability-missing"
+    )
+      return observed === null;
+    if (!job.suite) return observed === null && record.reason !== "empty-suite";
+    if (
+      !observed ||
+      !isDeepStrictEqual(
+        observed.byFile.map((row) => row.file),
+        job.files,
+      )
     )
       return false;
-  const empty = observed.byFile.some((row) => !row.passed && !row.failed);
-  if (record.reason === "empty-suite") return empty;
-  if (empty) return false;
-  return outcome === "failed" || (observed.failed === 0 && observed.passed > 0);
-});
+    for (const key of ["passed", "failed", "skipped"] as const)
+      if (
+        observed.byFile.reduce(
+          (total, row) => total + row[key],
+          observed.additional[key],
+        ) !== observed[key]
+      )
+        return false;
+    const empty = observed.byFile.some((row) => !row.passed && !row.failed);
+    if (record.reason === "empty-suite") return empty;
+    if (empty) return false;
+    return (
+      outcome === "failed" || (observed.failed === 0 && observed.passed > 0)
+    );
+  });
+}
+
+export const evidence = evidenceFor(obligations);
 
 type Result = z.infer<typeof evidence>;
 export type Verdict<T extends Result = Result> = T extends Result

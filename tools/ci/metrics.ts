@@ -50,6 +50,14 @@ const jobMeasurement = jobResult({
     (executed > 0 || reason === "empty-suite")
   );
 });
+// Indexed by the documented ci:gate exit codes.
+export const gateDecisions = [
+  "passed",
+  "failed",
+  "infrastructure_failure",
+  "flaky",
+  "invalid_evidence",
+] as const;
 export const measurement = z
   .strictObject({
     version: z.literal(1),
@@ -68,13 +76,15 @@ export const measurement = z
       cpus: z.int().positive(),
     }),
     mode: z.enum(["fast", "full", "affected"]),
+    gate: z.enum(gateDecisions).optional(),
     durationMs: count,
     jobs: z
       .array(jobMeasurement)
       .min(1)
       .refine((rows) => new Set(rows.map((r) => r.job)).size === rows.length),
   })
-  .refine((sample) => sample.mode === "fast" || sample.candidate !== null);
+  .refine((sample) => sample.mode === "fast" || sample.candidate !== null)
+  .refine((sample) => sample.mode === "full" || sample.gate === undefined);
 export type Measurement = z.infer<typeof measurement>;
 
 export function historyDirectory(): string | undefined {
@@ -123,6 +133,7 @@ export function recordMetrics(
   mode: Measurement["mode"],
   durationMs: number,
   jobs: JobMeasurement[],
+  gate?: Measurement["gate"],
 ): void {
   const location =
     process.env["GITHUB_ACTIONS"] === "true" ? "hosted" : "local";
@@ -134,6 +145,7 @@ export function recordMetrics(
       : null,
     recordedAt: new Date().toISOString(),
     mode,
+    gate,
     durationMs,
     jobs,
     cohort: {

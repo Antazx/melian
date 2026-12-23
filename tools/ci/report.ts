@@ -55,6 +55,7 @@ function avoidable(current: Measurement, history: Measurement[]) {
 }
 
 function status(row: Measurement) {
+  if (row.gate && row.gate !== "passed") return row.gate;
   if (row.jobs.some((j) => j.outcome === "infrastructure_failure"))
     return "infrastructure_failure";
   if (row.jobs.some((j) => j.outcome === "failed")) return "failed";
@@ -91,6 +92,7 @@ function report(current: Measurement, folder: string | undefined) {
     .filter(
       (row) =>
         row.mode === current.mode &&
+        row.gate === current.gate &&
         isDeepStrictEqual(scope(row), scope(current)),
     )
     .map((row) => row.durationMs)
