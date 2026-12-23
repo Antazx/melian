@@ -99,7 +99,7 @@ if test -f "$HOME/switch-user" && test "$*" = "api --hostname github.com --metho
 case "$*" in
 "api --hostname github.com --method GET user")
   if test -f "$HOME/offline-after-review"; then
-    for request in "$HOME"/.codex/worktrees/*/review-*/request; do
+    for request in "$HOME"/.codex/worktrees/*/review-*/request "$HOME"/.codex/worktrees/*/check-*/request; do
       if test -f "$request"; then
         mv "$HOME/offline-after-review" "$HOME/recovered"
         echo "network is unreachable" >&2
