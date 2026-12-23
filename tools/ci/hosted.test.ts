@@ -309,6 +309,10 @@ test("the PR runner binds an actual docs-only stack to its base and exports safe
       reason: "documentation",
       tests: 0,
     });
+    expect(JSON.parse(report)).not.toHaveProperty("coverage");
+    expect(JSON.parse(report)).not.toHaveProperty("safety");
+    expect(summary).not.toContain("Changed lines");
+    expect(summary).not.toContain("ci-forced-false-negative");
     expect(summary).toContain("Queue ms");
     expect(summary).toContain("docs");
     expect(summary).toContain("not_affected");

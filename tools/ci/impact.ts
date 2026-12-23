@@ -10,7 +10,6 @@ import {
   partition,
 } from "./manifest";
 import { classify, componentScope, directScope } from "./impact-graph";
-import { runPlan } from "./full";
 
 const commitId = z.string().regex(/^[0-9a-f]{40}$/);
 const scope = z.strictObject({
@@ -92,6 +91,7 @@ export const affectedManifest = manifest
     impact: scope.refine(consistentScope),
     obligations: z.array(selected),
   })
+  .refine((plan) => plan.candidate.coverageBase === plan.impact.mergeBase)
   .refine((plan) =>
     matchesObligations(plan.obligations, select(plan.impact, obligations)),
   );
@@ -168,8 +168,8 @@ export function affectedPlan(
   run?: string,
 ): z.infer<typeof affectedManifest> {
   scope.shape.base.parse(base);
-  const plan = fullPlan(run);
   const impact = changes(base);
+  const plan = fullPlan(run, impact.mergeBase);
   return affectedManifest.parse({
     ...plan,
     impact,
@@ -189,6 +189,7 @@ if (import.meta.main)
     const plan = affectedPlan(base);
     console.log(JSON.stringify(plan, null, 2));
     if (mode === "affected") {
+      const { runPlan } = await import("./full");
       await runPlan(plan, started, () => {
         if (!isDeepStrictEqual(changes(base), plan.impact)) throw Error();
       });

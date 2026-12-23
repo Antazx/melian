@@ -187,6 +187,12 @@ test("rejects contradictory job evidence without echoing input", () => {
       },
       { job: "static-demo", ...unknown },
       { job: "lint" },
+      {
+        job: "lint",
+        outcome: "failed",
+        reason: "coverage-below-target",
+        ...unknown,
+      },
       { outcome: "cached", reason: "cache-hit" },
       { outcome: "infrastructure_failure", reason: "invalid-report" },
       { outcome: "failed", reason: "completed" },
@@ -197,6 +203,29 @@ test("rejects contradictory job evidence without echoing input", () => {
       expect(result.stdout.toString()).toBe("");
       expect(result.stderr.toString().trim()).toBe("ci:report invalid input");
     }
+  } finally {
+    f.clean();
+  }
+});
+
+test("only instrumented modes can report a coverage shortfall", () => {
+  const f = fixture();
+  try {
+    const jobs = [
+      {
+        ...current.jobs[0],
+        outcome: "failed",
+        reason: "coverage-below-target",
+      },
+    ];
+    for (const mode of ["full", "affected"]) {
+      f.save({ ...current, mode, jobs });
+      expect(JSON.parse(f.run().stdout.toString())).toMatchObject({
+        summary: { status: "failed", executed: 9 },
+      });
+    }
+    f.save({ ...current, mode: "fast", jobs });
+    expect(f.run().exitCode).toBe(2);
   } finally {
     f.clean();
   }
