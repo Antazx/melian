@@ -57,10 +57,92 @@ corresponding story. Live observations are recorded separately.
 The architecture check walks every JavaScript and TypeScript source under
 `tools` except installed dependencies. It resolves literal imports, type
 references, re-exports and require calls with Bun, allowing built-ins,
-tool sources and installed packages. A computed module name fails the
-check. This checks source dependencies, not arbitrary runtime file reads
-or the contents of future product packages. There is no application,
+tool sources, installed packages and the root `package.json` and
+`package-lock.json`. The check resolves symlinks before comparing paths.
+Computed module names fail. Runtime file reads and the contents of future
+product packages remain outside this check. There is no application,
 demo or release archive to inspect yet.
+
+## Live pilot on 2026-12-23
+
+The trusted runner at `d5105c3c43638452fd7c2172db99ab05e8d8b8f5` ran on
+macOS 27.0.1 ARM64. Before the live claim its synthetic suite passed
+165 tests with 1,509 assertions in 198.24 seconds. Separate strict type
+checking and the formatting check passed.
+
+The runner verified that #3 was open, ready, unassigned, unblocked and
+still a child of #2. It confirmed sole assignment after claiming it and
+prepared a clean checkout at `5a0df11477ccd113ca1ea69922f8aba249101e53`.
+The checkout had no installed dependencies. The operator downloaded six
+public npm archives independently and verified the SHA-512 digests and
+package metadata. Fresh Codex contexts received the supervised handoff.
+The runner executed the implementation scripts inside the native
+sandbox with no network, credentials or access to the runner's packages.
+
+The first candidate `c29348572424bd62f8760bbdae0f12848292377c` passed the
+local checks. After control approval, an independent reviewer identified
+a gap between verifying and extracting a cached archive. A new regression
+changed a disposable cache entry after verification. The old installer
+failed that test. The follow-up `02c1dbab20af415b68f65f852edbbb8756f4455d`
+verified and extracted the same private copy. The regression passed.
+A separate sandbox check rejected a symlink to a valid archive without
+changing the target or creating an installation.
+
+To reproduce, use a clean checkout of the candidate or merge commit.
+Follow the [bootstrap instructions](../../README.md) to prepare the six
+archives and set `MELIAN_ARCHIVES` to their absolute directory. From the
+repository root, use a private scratch directory for the verifier.
+
+```sh
+base=5a0df11477ccd113ca1ea69922f8aba249101e53
+candidate=02c1dbab20af415b68f65f852edbbb8756f4455d
+scratch=$(mktemp -d) || exit 1
+HOME="$scratch" TMPDIR="$scratch" /bin/sh ./verify-bootstrap.sh "$base" "$candidate"
+```
+
+The runner checks the actual checkout separately. The verifier echoes the
+supplied revisions. Two clean installations and a repeat in the second directory
+passed with Bun 1.3.14 and TypeScript 5.9.3. Each clean run checked both
+versions, ran Bun Test and invoked strict TypeScript separately. The verifier
+also rejected manifest drift, lockfile drift, a damaged archive, a non-file
+cache entry, a runtime version mismatch and unexpected local files. The
+local marker survived. No global installation, Docker, product scaffolding
+or live message data was needed. Linux remains unverified.
+
+### Integration and closure
+
+The maintainer renewed control approval for the corrected revision.
+Both fresh reviewers passed it, with the security finding resolved.
+The runner published the mission branch and opened
+[PR #44](https://github.com/Antazx/melian/pull/44) as a draft against
+`develop`, then marked it ready. GitHub had no active workflows, published
+checks or required statuses. Hosted CI was unavailable.
+
+The maintainer explicitly approved merging #44 at
+`02c1dbab20af415b68f65f852edbbb8756f4455d` into
+`5a0df11477ccd113ca1ea69922f8aba249101e53`. The resulting commit
+[`df327db87f14feb8db8b1030dfc216014f900517`](https://github.com/Antazx/melian/commit/df327db87f14feb8db8b1030dfc216014f900517)
+had those two parents in base-first order and the exact reviewed tree.
+In a separate checkout the runner reran the verifier with the original
+base and the merge commit. All three criteria passed. It posted the
+[closure evidence](https://github.com/Antazx/melian/issues/3#issuecomment-8000522345)
+and confirmed #3 closed as completed. The pilot ended at `next: complete`
+with #2 open. It claimed no other ticket.
+
+### Measurements and limits
+
+The final local report recorded two implementation attempts, four
+two-reviewer rounds and 1,233,637 ms charged against the time budget.
+The audit spanned 8,530 seconds including waits. CPU, peak memory, token
+usage and monetary cost were unavailable. Reports used outcomes and
+finding codes. The published evidence omitted payloads, private paths,
+credentials and raw logs. Synthetic interruption and incident tests
+remain the evidence for failure paths that were unsafe to force live.
+
+The next experiment is to time local validation on a clean checkout
+and check that a broken link, type error and forbidden dependency fail
+[the fast command](https://github.com/Antazx/melian/issues/4). That work
+belongs to the separate CI effort.
 
 ## Delivery review
 

@@ -5,7 +5,8 @@ import ts from "typescript";
 // Check every tool source, including tests and helpers. An import chain
 // into the product must cross this boundary at least once.
 const tools = realpathSync(process.cwd());
-const modules = join(dirname(tools), "node_modules");
+const root = dirname(tools);
+const modules = join(root, "node_modules");
 
 function checkImport(file: string, name: string) {
   const resolved = Bun.resolveSync(name, dirname(file));
@@ -20,6 +21,11 @@ function checkImport(file: string, name: string) {
 
 function checkPath(resolved: string) {
   const path = realpathSync(resolved);
+  if (
+    path === join(root, "package.json") ||
+    path === join(root, "package-lock.json")
+  )
+    return;
   if (!path.startsWith(tools + sep) && !path.startsWith(modules + sep))
     throw Error();
 }

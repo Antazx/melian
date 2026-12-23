@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -13,6 +19,31 @@ function inspect(cwd: string) {
 
 test("development tools are independent of product sources", () => {
   expect(inspect(join(import.meta.dir, ".."))).toEqual([0, ""]);
+});
+
+test("only the two root dependency manifests may cross the source boundary", () => {
+  const root = mkdtempSync(join(tmpdir(), "tool-manifests-"));
+  const tools = join(root, "tools");
+  try {
+    mkdirSync(tools);
+    const main = join(tools, "bootstrap.ts");
+    writeFileSync(join(root, "package.json"), "{}");
+    writeFileSync(join(root, "package-lock.json"), "{}");
+    writeFileSync(
+      main,
+      'import "../package.json"; import "../package-lock.json";',
+    );
+    expect(inspect(tools)).toEqual([0, ""]);
+    writeFileSync(join(root, "demo.json"), "{}");
+    writeFileSync(main, 'import "../demo.json";');
+    expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
+    rmSync(join(root, "package-lock.json"));
+    symlinkSync("demo.json", join(root, "package-lock.json"));
+    writeFileSync(main, 'import "../package-lock.json";');
+    expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("reject a tool importing the filter directly or the demo through a helper", () => {
