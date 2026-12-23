@@ -1,0 +1,10 @@
+{
+  "entry": [
+    "tools/bootstrap.ts",
+    "tools/ci/{fast,docs}.ts",
+    "**/*.{test,spec}.{ts,tsx}"
+  ],
+  "project": ["**/*.{ts,tsx,cts,mts}"],
+  "ignore": ["tools/loop/**", ".agents/**"],
+  "ignoreDependencies": ["@oven/bun-darwin-aarch64", "prettier"]
+}

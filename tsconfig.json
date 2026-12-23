@@ -15,5 +15,5 @@
     "useUnknownInCatchVariables": true,
     "noEmit": true
   },
-  "include": ["tools/bootstrap.ts", "tools/bootstrap.test.ts"]
+  "exclude": ["node_modules", "tools/loop", ".agents", "dist", "coverage"]
 }

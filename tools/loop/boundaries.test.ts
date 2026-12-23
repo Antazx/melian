@@ -9,16 +9,46 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-function inspect(cwd: string) {
+function inspect(cwd: string, ...args: string[]) {
   const result = Bun.spawnSync(
-    [process.execPath, "--no-install", join(import.meta.dir, "boundaries.ts")],
+    [
+      process.execPath,
+      "--no-install",
+      join(import.meta.dir, "boundaries.ts"),
+      ...args,
+    ],
     { cwd, env: { PATH: "/usr/bin:/bin" } },
   );
   return [result.exitCode, result.stderr.toString().trim()];
 }
 
-test("development tools are independent of product sources", () => {
-  expect(inspect(join(import.meta.dir, ".."))).toEqual([0, ""]);
+test("the loop runs with only its own installation", () => {
+  expect(inspect(import.meta.dir, "--standalone")).toEqual([0, ""]);
+});
+
+test("standalone tools cannot import from the parent, including its manifests", () => {
+  const root = mkdtempSync(join(tmpdir(), "loop-boundary-"));
+  const loop = join(root, "loop");
+  try {
+    mkdirSync(loop);
+    const main = join(loop, "main.ts");
+    writeFileSync(join(root, "package.json"), "{}");
+    writeFileSync(join(root, "product.ts"), "export const message = 42;");
+    writeFileSync(main, 'import "node:path";');
+    expect(inspect(loop, "--standalone")).toEqual([0, ""]);
+    for (const source of [
+      'import "../package.json";',
+      'import "../product";',
+    ]) {
+      writeFileSync(main, source);
+      expect(inspect(loop, "--standalone")).toEqual([
+        1,
+        "tool-import-outside-boundary",
+      ]);
+    }
+  } finally {
+    rmSync(root, { recursive: true });
+  }
 });
 
 test("only the two root dependency manifests may cross the source boundary", () => {

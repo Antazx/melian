@@ -7,6 +7,7 @@ import ts from "typescript";
 const tools = realpathSync(process.cwd());
 const root = dirname(tools);
 const modules = join(root, "node_modules");
+const standalone = process.argv[2] === "--standalone";
 
 function checkImport(file: string, name: string) {
   const resolved = Bun.resolveSync(name, dirname(file));
@@ -21,13 +22,15 @@ function checkImport(file: string, name: string) {
 
 function checkPath(resolved: string) {
   const path = realpathSync(resolved);
+  if (path.startsWith(tools + sep)) return;
+  if (standalone) throw Error();
   if (
     path === join(root, "package.json") ||
-    path === join(root, "package-lock.json")
+    path === join(root, "package-lock.json") ||
+    path.startsWith(modules + sep)
   )
     return;
-  if (!path.startsWith(tools + sep) && !path.startsWith(modules + sep))
-    throw Error();
+  throw Error();
 }
 
 function requireArgument(node: ts.Node) {
