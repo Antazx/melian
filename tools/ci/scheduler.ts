@@ -43,8 +43,9 @@ export async function schedule<T extends { job: string }>(
           completed.set(task, passed);
         })
         .catch(() => {
+          // A controller error can leave worker shutdown unconfirmed.
           invalid = true;
-          completed.set(task, false);
+          pending.clear();
         })
         .finally(() => active.delete(task));
       active.set(task, work);

@@ -182,8 +182,13 @@ test files automatically. Declare prerequisites in `execution[job].after`.
 All their workers must pass before the dependent job starts. Set
 `exclusive: true` for heavy inference. A timeout or failed prerequisite
 records an infrastructure failure and independent checks continue.
+On timeout the runner kills the worker's process group. If it cannot
+confirm shutdown within 1.5 seconds, it stops scheduling new work and
+blocks validation. A process that creates a separate session can leave
+the group. Run these checks only in a trusted checkout.
 The [runner tests](tools/ci/full.test.ts) exercise two and four shards of
-registered synthetic files in disposable repositories. They merge counts only
+synthetic files in disposable repositories. Shard one discovers additional
+tests and excludes files assigned to other shards. Counts are merged only
 when every worker reports. Ordinary suites stay whole until
 [measurement justifies sharding](docs/adr/0002-review-deferred-ci-capabilities.md).
 When introducing a product, replace its explicit

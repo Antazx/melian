@@ -38,12 +38,15 @@ export const fullCommands = [
 ] as const;
 
 type Job = (typeof fullCommands)[number][0];
-export const execution: Record<
-  string,
-  { after?: Job[]; exclusive?: boolean; timeoutMs?: number; shards?: 2 | 4 }
-> = {
-  "loop-tests": { exclusive: true },
+type Policy = {
+  after?: Job[];
+  exclusive?: boolean;
+  timeoutMs?: number;
+  shards?: 2 | 4;
 };
+export const execution: Readonly<Record<string, Policy>> = {
+  "loop-tests": { exclusive: true },
+} satisfies Partial<Record<Job, Policy>>;
 
 export function commandDirectory(
   job: (typeof fullCommands)[number][0],

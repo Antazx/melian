@@ -15,18 +15,65 @@ import { processLimit, schedule } from "./scheduler";
 import { currentCandidate, evidence, fullPlan, products } from "./manifest";
 
 type Result = z.infer<typeof evidence>;
+type Obligation = ReturnType<typeof fullPlan>["obligations"][number];
 type Verdict<T extends Result = Result> = T extends Result
   ? Pick<T, "outcome" | "reason" | "counts">
   : never;
 
+// detached gives this worker its own process group. Only the live leader's
+// PID can authorize a signal to that group, never a PID read from a report.
+async function timedOut(
+  child: Bun.Subprocess,
+  timeoutMs: number,
+): Promise<boolean> {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const expired = new Promise<boolean>((resolve) =>
+    deadline.addEventListener("abort", () => resolve(true), { once: true }),
+  );
+  if (!(await Promise.race([child.exited.then(() => false), expired])))
+    return false;
+  if (child.pid <= 1 || child.exitCode !== null || child.signalCode)
+    throw Error();
+  try {
+    process.kill(-child.pid, "SIGKILL");
+  } catch (error) {
+    child.kill("SIGKILL");
+    throw error;
+  }
+  const end = performance.now() + 1500;
+  try {
+    while (performance.now() < end) {
+      await Bun.sleep(10);
+      process.kill(-child.pid, 0);
+    }
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ESRCH")
+      return true;
+    throw error;
+  }
+  throw Error("worker group did not stop");
+}
+
+function testInputs(task: Obligation, plan: Obligation[]) {
+  if (!execution[task.job]?.shards) return [];
+  if (task.shard !== 1) return task.files.map((path) => "./" + path);
+  // Keep normal discovery on shard one, excluding only files assigned elsewhere.
+  return plan
+    .filter((other) => other.job === task.job && other.shard !== 1)
+    .flatMap((other) =>
+      other.files.map((path) => "--path-ignore-patterns=" + path),
+    );
+}
+
 async function execute(
-  job: Result["job"],
-  files: string[],
+  task: Obligation,
+  plan: Obligation[],
   file: string,
-  report: string,
   home: string,
   limit: number,
 ): Promise<Verdict> {
+  const { job, files } = task;
+  const report = join(home, "result.xml");
   const command = fullCommands.find(([id]) => id === job);
   if (!command && !products.some((product) => product === job)) throw Error();
   if (!command)
@@ -60,12 +107,9 @@ async function execute(
     tool === "test" ? ["--reporter=junit", "--reporter-outfile=" + report] : [];
   const workers =
     job === "loop-tests" && limit > 1 ? ["--parallel=" + limit] : [];
-  const inputs = execution[job]?.shards ? files.map((path) => "./" + path) : [];
-  const deadline = AbortSignal.timeout(
-    execution[job]?.timeoutMs ?? (loop ? 600_000 : 120_000),
-  );
+  let result: Bun.Subprocess;
   try {
-    const result = Bun.spawn(
+    result = Bun.spawn(
       [
         bun,
         "--no-install",
@@ -73,7 +117,7 @@ async function execute(
         tool,
         ...args,
         ...workers,
-        ...inputs,
+        ...testInputs(task, plan),
         ...reporter,
       ],
       {
@@ -86,15 +130,25 @@ async function execute(
         },
         stdout: "ignore",
         stderr: "ignore",
-        signal: deadline,
-        killSignal: "SIGKILL",
+        detached: true,
       },
     );
-    await result.exited;
-    if (deadline.aborted || result.signalCode)
+  } catch {
+    return {
+      outcome: "infrastructure_failure",
+      reason: "interrupted",
+      counts: null,
+    };
+  }
+  try {
+    const expired = await timedOut(
+      result,
+      execution[job]?.timeoutMs ?? (loop ? 600_000 : 120_000),
+    );
+    if (expired || result.signalCode)
       return {
         outcome: "infrastructure_failure",
-        reason: deadline.aborted ? "timeout" : "interrupted",
+        reason: expired ? "timeout" : "interrupted",
         counts: null,
       };
     let totals = null;
@@ -118,12 +172,6 @@ async function execute(
     if (result.exitCode !== 0 || totals?.failed)
       return { outcome: "failed", reason: "nonzero-exit", counts: totals };
     return { outcome: "passed", reason: "completed", counts: totals };
-  } catch {
-    return {
-      outcome: "infrastructure_failure",
-      reason: "interrupted",
-      counts: null,
-    };
   } finally {
     if (tool === "test") rmSync(report, { force: true });
   }
@@ -148,75 +196,64 @@ async function main(home: string) {
   }[] = [];
   const queued = performance.now();
   const parts: NonNullable<Result["counts"]>[] = [];
-  await schedule(
-    expected.obligations,
-    limit,
-    async ({ job, suite, shard, artifact, required, files }, blocked) => {
-      const start = performance.now();
-      const entry =
-        !blocked && job === "loop-format" && cache
-          ? formatCache(cache, expected.candidate.files)
-          : undefined;
-      let verdict: Verdict;
-      if (blocked) {
-        verdict = {
-          outcome: "infrastructure_failure",
-          reason: "dependency-failed",
-          counts: null,
-        };
-      } else if (entry?.hit) {
-        verdict = { outcome: "cached", reason: "cache-hit", counts: null };
-      } else {
-        const worker = mkdtempSync(join(home, "worker-"));
-        verdict = await execute(
-          job,
-          files,
-          file,
-          join(worker, "result.xml"),
-          worker,
-          limit,
-        );
-      }
-      if (entry && cache && verdict.outcome === "passed") {
-        if (formatCache(cache, expected.candidate.files)?.key !== entry.key)
-          throw Error();
-        pendingFormat = entry;
-      }
-      const record = evidence.parse({
-        version: 1,
-        candidate: expected.candidate,
-        plan,
-        job,
-        suite,
-        shard,
-        queueMs: required ? Math.round(start - queued) : 0,
-        durationMs:
-          blocked || !required ? 0 : Math.round(performance.now() - start),
-        ...verdict,
-      });
-      const bytes = JSON.stringify(record, null, 2) + "\n";
-      writeFileSync(join(dir, artifact), bytes, { flag: "wx" });
-      jobs.push({
-        artifact,
-        outcome: record.outcome,
-        cacheKey: record.outcome === "cached" ? entry?.key : undefined,
-        sha256: Bun.SHA256.hash(bytes, "hex"),
-      });
-      console.log(
-        job,
-        record.outcome,
-        record.reason,
-        record.queueMs + " ms queued",
-        record.durationMs + " ms",
-        record.counts ?? "",
-      );
-      const accepted =
-        record.outcome === "passed" || record.outcome === "cached";
-      if (required && !accepted) process.exitCode = 1;
-      if (job === "tests" && record.counts) parts.push(record.counts);
-      return accepted;
-    },
-  );
+  await schedule(expected.obligations, limit, async (task, blocked) => {
+    const { job, suite, shard, artifact, required } = task;
+    const start = performance.now();
+    const entry =
+      !blocked && job === "loop-format" && cache
+        ? formatCache(cache, expected.candidate.files)
+        : undefined;
+    let verdict: Verdict;
+    if (blocked) {
+      verdict = {
+        outcome: "infrastructure_failure",
+        reason: "dependency-failed",
+        counts: null,
+      };
+    } else if (entry?.hit) {
+      verdict = { outcome: "cached", reason: "cache-hit", counts: null };
+    } else {
+      const worker = mkdtempSync(join(home, "worker-"));
+      verdict = await execute(task, expected.obligations, file, worker, limit);
+    }
+    if (entry && cache && verdict.outcome === "passed") {
+      if (formatCache(cache, expected.candidate.files)?.key !== entry.key)
+        throw Error();
+      pendingFormat = entry;
+    }
+    const record = evidence.parse({
+      version: 1,
+      candidate: expected.candidate,
+      plan,
+      job,
+      suite,
+      shard,
+      queueMs: required ? Math.round(start - queued) : 0,
+      durationMs:
+        blocked || !required ? 0 : Math.round(performance.now() - start),
+      ...verdict,
+    });
+    const bytes = JSON.stringify(record, null, 2) + "\n";
+    writeFileSync(join(dir, artifact), bytes, { flag: "wx" });
+    jobs.push({
+      artifact,
+      outcome: record.outcome,
+      cacheKey: record.outcome === "cached" ? entry?.key : undefined,
+      sha256: Bun.SHA256.hash(bytes, "hex"),
+    });
+    console.log(
+      job,
+      record.outcome,
+      record.reason,
+      record.queueMs + " ms queued",
+      record.durationMs + " ms",
+      record.counts ?? "",
+    );
+    const accepted = record.outcome === "passed" || record.outcome === "cached";
+    if (required && !accepted) process.exitCode = 1;
+    if (job === "tests" && record.counts) parts.push(record.counts);
+    return accepted;
+  });
   if (execution["tests"]?.shards === parts.length) {
     const total = (key: "passed" | "failed" | "skipped") =>
       parts.reduce((sum, part) => sum + part[key], 0);

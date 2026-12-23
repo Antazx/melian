@@ -386,8 +386,8 @@ test("full evidence records queue and execution time for each obligation", () =>
   }
 });
 
-test("full validation overlaps independent jobs in isolated homes with the same verdicts as serial execution", () => {
-  const environment = { MELIAN_FULL_JOBS: "1" };
+function scheduledProject(limit: string) {
+  const environment = { MELIAN_FULL_JOBS: limit };
   const { file, check } = project([], environment);
   appendFileSync(
     file("tools/ci/commands.ts"),
@@ -397,29 +397,40 @@ test("full validation overlaps independent jobs in isolated homes with the same 
     os.freemem = () => 8 * 1024 ** 3;
   `,
   );
-  for (const [name, path] of [
-    ["format", "prettier/bin/prettier.cjs"],
-    ["lint", "eslint/bin/eslint.js"],
-  ] as const) {
-    mkdirSync(dirname(file("node_modules/" + path)), { recursive: true });
+  function worker(name: string, path: string, peer?: string) {
+    mkdirSync(dirname(file(path)), { recursive: true });
     writeFileSync(
-      file("node_modules/" + path),
+      file(path),
       `
-      const { appendFileSync, writeFileSync } = require("node:fs");
+      const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
       writeFileSync(process.env.HOME + "/worker", "", { flag: "wx" });
       appendFileSync("tmp/events", "${name} start\\n");
-      Bun.sleepSync(150);
+      if (${Boolean(peer)} && existsSync("tmp/barrier")) {
+        const deadline = performance.now() + 4000;
+        while (!readFileSync("tmp/events", "utf8").includes("${peer} start")) {
+          if (performance.now() > deadline) process.exit(1);
+          Bun.sleepSync(10);
+        }
+      }
       appendFileSync("tmp/events", "${name} end\\n");
     `,
     );
   }
+  worker("format", "node_modules/prettier/bin/prettier.cjs", "lint");
+  worker("lint", "node_modules/eslint/bin/eslint.js", "format");
   const events = () =>
     readFileSync(file("tmp/events"), "utf8").trim().split("\n");
+  return { file, check, worker, events, environment };
+}
+
+test("full validation overlaps independent jobs in isolated homes with the same verdicts as serial execution", () => {
+  const { file, check, events, environment } = scheduledProject("1");
   const serial = check();
   const ordered = ["format start", "format end", "lint start", "lint end"];
   expect(events()).toEqual(ordered);
   expect(serial.report("lint").queueMs).toBeGreaterThan(0);
   writeFileSync(file("tmp/events"), "");
+  writeFileSync(file("tmp/barrier"), "");
   environment.MELIAN_FULL_JOBS = "2";
   const parallel = check();
   expect(events().slice(0, 2).sort()).toEqual(["format start", "lint start"]);
@@ -427,6 +438,7 @@ test("full validation overlaps independent jobs in isolated homes with the same 
     const { outcome, reason, counts } = serial.report(job);
     expect(parallel.report(job)).toMatchObject({ outcome, reason, counts });
   }
+  rmSync(file("tmp/barrier"));
   for (const constraint of [
     "os.availableParallelism = () => 2;",
     "os.availableParallelism = () => 6; os.freemem = () => 1024 ** 3;",
@@ -449,66 +461,76 @@ test("full validation refuses invalid process limits before starting jobs", () =
 });
 
 test("dependent jobs wait for success and heavy inference has an exclusive slot", () => {
-  const { file, check } = project([], { MELIAN_FULL_JOBS: "4" });
+  const { file, check, events, worker } = scheduledProject("4");
+  writeFileSync(file("tmp/barrier"), "");
   appendFileSync(
     file("tools/ci/commands.ts"),
     `
     Object.assign(execution, {
-      format: { after: ["lint"] },
       types: { exclusive: true },
-      docs: { after: ["types", "format"] },
+      knip: { after: ["lint"] },
+      docs: { after: ["types", "knip"] },
     });
   `,
   );
-  for (const [name, path] of [
-    ["format", "node_modules/prettier/bin/prettier.cjs"],
-    ["lint", "node_modules/eslint/bin/eslint.js"],
-    ["inference", "node_modules/typescript/lib/tsc.js"],
-    ["docs", "tools/ci/docs.ts"],
-  ] as const) {
-    mkdirSync(dirname(file(path)), { recursive: true });
-    writeFileSync(
-      file(path),
-      `
-      const { appendFileSync } = require("node:fs");
-      appendFileSync("tmp/events", "${name} start\\n");
-      Bun.sleepSync(40);
-      appendFileSync("tmp/events", "${name} end\\n");
-    `,
-    );
-  }
-  const events = () =>
-    readFileSync(file("tmp/events"), "utf8").trim().split("\n");
+  worker("inference", "node_modules/typescript/lib/tsc.js");
+  worker("knip", "node_modules/knip/bin/knip-bun.js");
+  worker("docs", "tools/ci/docs.ts");
   expect(check().report("docs").outcome).toBe("passed");
   const trace = events();
   const start = trace.indexOf("inference start");
-  expect(start).toBeGreaterThanOrEqual(0);
+  expect(trace.slice(0, 2).sort()).toEqual(["format start", "lint start"]);
+  expect(trace.slice(2, 4).sort()).toEqual(["format end", "lint end"]);
+  expect(start).toBe(4);
   expect(trace[start + 1]).toBe("inference end");
-  expect(trace.indexOf("lint end")).toBeLessThan(trace.indexOf("format start"));
+  expect(trace.indexOf("lint end")).toBeLessThan(trace.indexOf("knip start"));
   expect(trace.slice(-2)).toEqual(["docs start", "docs end"]);
   writeFileSync(file("tmp/events"), "");
-  writeFileSync(file("node_modules/eslint/bin/eslint.js"), "process.exit(1);");
+  appendFileSync(file("node_modules/eslint/bin/eslint.js"), "process.exit(1);");
   const failure = check();
-  expect(events()).toEqual(["inference start", "inference end"]);
-  for (const job of ["format", "docs"])
+  expect(events().slice(4)).toEqual(["inference start", "inference end"]);
+  for (const job of ["knip", "docs"])
     expect(failure.report(job)).toMatchObject({
       outcome: "infrastructure_failure",
       reason: "dependency-failed",
       durationMs: 0,
     });
-});
+}, 15000);
 
-test("a worker that ignores termination times out and leaves independent reports intact", () => {
+test("a timeout stops the entire worker group before the next exclusive job", () => {
   const { file, check } = project();
   appendFileSync(
     file("tools/ci/commands.ts"),
-    "execution.docs = { timeoutMs: 100 };\n",
+    "execution.docs = { timeoutMs: 750 }; execution.tests = { exclusive: true };\n",
   );
   writeFileSync(
     file("tools/ci/docs.ts"),
     `
     process.on("SIGTERM", () => {});
-    await Bun.sleep(1250);
+    const child = Bun.spawn([process.execPath, "--no-install", "tmp/descendant.ts"], {
+      stdout: "ignore", stderr: "ignore",
+    });
+    await child.exited;
+    `,
+  );
+  writeFileSync(
+    file("tmp/descendant.ts"),
+    `
+    process.on("SIGTERM", () => {});
+    await Bun.write("tmp/descendant", String(process.pid));
+    await Bun.sleep(8000);
+    `,
+  );
+  writeFileSync(
+    file("tools/ci/fast.test.ts"),
+    `
+    import { test, expect } from "bun:test";
+    import { readFileSync } from "node:fs";
+    test("the previous worker has stopped", () => {
+      const pid = Number(readFileSync("tmp/descendant", "utf8"));
+      expect(pid).toBeGreaterThan(1);
+      expect(() => process.kill(pid, 0)).toThrow();
+    });
   `,
   );
   const { report, result } = check();
@@ -518,7 +540,8 @@ test("a worker that ignores termination times out and leaves independent reports
     reason: "timeout",
   });
   expect(report("tests").outcome).toBe("passed");
-});
+  expect(report("tests").queueMs).toBeLessThan(6000);
+}, 15000);
 
 test("a malformed shard count cannot remove a required suite from the plan", () => {
   const { file, run } = project();
@@ -529,6 +552,28 @@ test("a malformed shard count cannot remove a required suite from the plan", () 
   const result = run(process.execPath, "--no-install", "run", "check:full");
   expect(result.exitCode).not.toBe(0);
   expect(result.stdout.toString()).not.toContain("Evidence:");
+});
+
+test("a synthetic partition cannot omit an unregistered failing test", () => {
+  const { file, run } = project();
+  writeFileSync(
+    file("tools/ci/commands.ts"),
+    `
+    export const execution = { tests: { shards: 2 } };
+    export const fullCommands = [["tests", "test"]];
+    export function commandDirectory() {return ".";}
+  `,
+  );
+  writeFileSync(
+    file("added.test.ts"),
+    'import {test} from "bun:test";test("extra",()=>{throw Error()});',
+  );
+  const result = run(process.execPath, "--no-install", "run", "check:full");
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toContain("ci-gate failed");
+  expect(result.stdout.toString()).toContain(
+    `tests merged ${rootTests.length} passed 1 failed 0 skipped`,
+  );
 });
 
 test("synthetic shards merge complete reports only and retain the other workers on failure", () => {
