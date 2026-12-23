@@ -298,13 +298,18 @@ test("ci:gate rejects duplicated JSON keys even when the last value and digest a
 test("ci:gate observes readiness published asynchronously within a short deadline", () => {
   const { dir, receipt, plan, control, save } = fixture();
   save(receipt, { ...control, startup: { timeoutMs: 25 } });
-  // Schedule publication in the CLI event loop, independent of process startup time.
+  // Advance an isolated clock only when the gate waits for its next probe.
   const publisher = receipt + ".ts";
   writeFileSync(
     publisher,
     `
     import { writeFileSync } from "node:fs";
-    setTimeout(() => writeFileSync(${JSON.stringify(receipt + ".ready")}, JSON.stringify(${JSON.stringify(plan.run)})), 5);
+    let now = 0;
+    Object.defineProperty(performance, "now", { value: () => now });
+    Bun.sleep = async (ms) => {
+      now += ms;
+      if (now >= 5) writeFileSync(${JSON.stringify(receipt + ".ready")}, JSON.stringify(${JSON.stringify(plan.run)}));
+    };
   `,
   );
   const result = Bun.spawnSync(
