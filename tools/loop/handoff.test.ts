@@ -35,11 +35,18 @@ const evidence = {
   gaps: [],
 };
 
-function dispatch(p: ReturnType<typeof pilot>, action = "implement") {
-  return Bun.spawn(["./loop", action, p.id, p.target, "--supervised"], {
-    env: { ...p.env, GH_TOKEN: "PRIVATE" },
-    stderr: "ignore",
-  });
+function dispatch(
+  p: ReturnType<typeof pilot>,
+  action = "implement",
+  ...options: string[]
+) {
+  return Bun.spawn(
+    ["./loop", action, p.id, p.target, "--supervised", ...options],
+    {
+      env: { ...p.env, GH_TOKEN: "PRIVATE" },
+      stderr: "ignore",
+    },
+  );
 }
 
 async function until(observe: () => boolean) {
@@ -74,6 +81,19 @@ function reply(dir: string, report: unknown) {
     "reply.json",
     JSON.stringify({ dispatch: basename(dir), report }),
   );
+}
+
+async function commit(
+  p: ReturnType<typeof pilot>,
+  worker: ReturnType<typeof dispatch>,
+  dir: string,
+) {
+  reply(dir, evidence);
+  expect(await worker.exited).toBe(0);
+  const { tree } = z
+    .object({ tree: z.string() })
+    .parse(await new Response(worker.stdout).json());
+  expect(p.run("commit", p.id, p.target, tree).code).toBe(0);
 }
 
 async function step(dir: string, index: number, script: string) {
@@ -115,6 +135,10 @@ test "$(cat value.ts)" = good`,
   expect(await proc.exited).toBe(0);
   const out = await new Response(proc.stdout).text();
   expect(out).not.toContain("PRIVATE");
+  expect(request.includes(p.home)).toBe(false);
+  expect(request).toContain('"worktree":"."');
+  expect(request).toContain("complete diff");
+  expect(request).toContain("new files");
   expect(JSON.parse(out)).toMatchObject({
     reason: "proposed",
     revision: p.sha,
@@ -166,12 +190,7 @@ if cat "${import.meta.dir}/node_modules/zod/package.json" >/dev/null 2>&1; then 
 echo good > value.ts`,
     ),
   ).toBe("0");
-  reply(dir, evidence);
-  expect(await worker.exited).toBe(0);
-  const { tree } = z
-    .object({ tree: z.string() })
-    .parse(await new Response(worker.stdout).json());
-  expect(p.run("commit", p.id, p.target, tree).code).toBe(0);
+  await commit(p, worker, dir);
   const head = p.git(p.tree, "rev-parse", "HEAD");
   const reviewing = dispatch(p, "review");
   const sessions = await requests(p.tree, 2);
@@ -180,6 +199,8 @@ echo good > value.ts`,
     const prompt = readFileSync(join(session, "request"), "utf8");
     expect(prompt).toContain("$code-review");
     expect(prompt).toContain("+good");
+    expect(prompt.includes(p.home)).toBe(false);
+    expect(prompt).toContain('"path":"."');
     const { reviewer, axes } = z
       .object({ reviewer: z.uuid(), axes: z.tuple([z.string()]) })
       .parse(JSON.parse(prompt.slice(prompt.lastIndexOf("\n") + 1)));
@@ -293,12 +314,7 @@ test("a reviewer cannot issue steps or supply a second implementer", async () =>
   const worker = dispatch(p);
   const [dir] = z.tuple([z.string()]).parse(await requests(p.tree));
   expect(await step(dir, 1, "echo good > value.ts")).toBe("0");
-  reply(dir, evidence);
-  expect(await worker.exited).toBe(0);
-  const { tree } = z
-    .object({ tree: z.string() })
-    .parse(await new Response(worker.stdout).json());
-  expect(p.run("commit", p.id, p.target, tree).code).toBe(0);
+  await commit(p, worker, dir);
   const review = dispatch(p, "review");
   const [first] = z
     .tuple([z.string(), z.string()])
@@ -312,3 +328,43 @@ test("a reviewer cannot issue steps or supply a second implementer", async () =>
   });
   expect(p.posts()).toBe(1);
 }, 30000);
+
+test("resumed and diagnostic requests exclude the operator path and require complete review", async () => {
+  const p = pilot(grant, undefined, "Bootstrap", passing);
+  expect(p.claim().code).toBe(0);
+  const requestsSeen: string[] = [];
+  for (let i = 0; i < 4; i++) {
+    const diagnose = i === 3;
+    const worker = dispatch(p, "implement", ...(diagnose ? ["diagnose"] : []));
+    const [dir] = z.tuple([z.string()]).parse(await requests(p.tree));
+    requestsSeen.push(readFileSync(join(dir, "request"), "utf8"));
+    if (diagnose) reply(dir, { kind: "diagnosed", finding: "inconclusive" });
+    else reply(dir, { kind: "failed", check: "types", caseId: "TS2322" });
+    expect(await worker.exited).toBe(diagnose ? 0 : 1);
+  }
+  expect(requestsSeen.at(-1)).toContain("Independent read-only diagnosis");
+  for (const prompt of requestsSeen) {
+    expect(prompt.includes(p.home)).toBe(false);
+    expect(prompt).toContain('"worktree":"."');
+    expect(prompt).toContain("complete diff");
+    expect(prompt).toContain("new files");
+  }
+}, 30000);
+
+test("a provider delay charges active dispatch time without consuming a functional attempt", async () => {
+  const p = pilot(grant, undefined, "Bootstrap", passing);
+  expect(p.claim().code).toBe(0);
+  const worker = dispatch(p);
+  const [dir] = z.tuple([z.string()]).parse(await requests(p.tree));
+  reply(dir, { kind: "wait", reason: "provider", retryAfterSeconds: 90 });
+  expect(await worker.exited).toBe(1);
+  const status = JSON.parse(p.run("status").out);
+  expect(status).toMatchObject({ reason: "provider", attempts: 0, waits: 1 });
+  expect(status.elapsedMs).toBeGreaterThan(0);
+  expect(status.retryAt).toBeGreaterThan(Date.now() + 30000);
+  expect(p.run("implement", p.id, p.target, "--supervised").code).toBe(1);
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    attempts: 0,
+    elapsedMs: status.elapsedMs,
+  });
+}, 20000);
