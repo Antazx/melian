@@ -23,6 +23,7 @@ const rootTests = [
   "tools/ci/full.test.ts",
   "tools/ci/hooks.test.ts",
   "tools/ci/offline.test.ts",
+  "tools/ci/report.test.ts",
   "tools/ci/supply-chain.test.ts",
 ];
 const hookTests = ["tools/ci/hooks.integration.ts"];
