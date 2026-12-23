@@ -17,6 +17,18 @@ remote-tracking ref or full commit SHA. Otherwise the command uses
 latest target before relying on the result. A local checkout cannot detect
 an update that exists only on the remote. Use the proposed head checkout.
 
+The [optional pre-push hook](../README.md#optional-git-hooks) retains the
+offline fast checks and the inventory of the exact pushed HEAD. It then
+runs `check:affected` once. The remote tip of the branch being pushed
+does not identify the parent of a stacked PR. Set `MELIAN_PUSH_BASE` for
+that push to override the default target. Fetch before running either step.
+
+```sh
+git fetch origin
+"$bun" --no-install run check:impact --base origin/parent
+MELIAN_PUSH_BASE=origin/parent git push
+```
+
 ## Read the plan
 
 `check:impact` writes JSON to stdout. The `impact` field includes the requested
@@ -37,7 +49,7 @@ a target update.
 | --- | --- |
 | README, glossary, docs or loop guides only | Markdown formatting, headings and local links through `docs` |
 | Isolated TypeScript under `tools/loop` | Loop formatting, types and tests, plus architecture and docs |
-| Functional source, tests, fixtures or contracts | Root checks including the entire root suite for transversal safety, plus loop jobs if connected |
+| Functional source, tests, fixtures or contracts | Root checks including the entire root suite for transversal safety, hook integration and loop jobs if connected |
 | CI or selector, build and runtime inputs, shared events or images, migrations, package manifests or lockfiles | All jobs |
 | Unknown or empty scope, deleted code, unresolved imports, shallow history, missing or multiple merge bases | All jobs |
 

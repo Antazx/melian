@@ -189,13 +189,16 @@ export const evidence = z
   });
 
 export function git(...args: string[]): string {
-  const result = Bun.spawnSync(["/usr/bin/git", ...args], {
-    env: {
-      PATH: "/usr/bin:/bin",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
+  const result = Bun.spawnSync(
+    ["/usr/bin/git", "--no-replace-objects", ...args],
+    {
+      env: {
+        PATH: "/usr/bin:/bin",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
     },
-  });
+  );
   if (result.exitCode !== 0) throw Error();
   return new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(
     result.stdout,
