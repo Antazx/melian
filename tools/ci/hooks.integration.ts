@@ -59,3 +59,32 @@ test("format and typed lint check the staged version, with literal unusual names
     clean();
   }
 }, 30000);
+
+test("a leading U+FEFF is part of the staged path and a replacement blob cannot hide a secret", () => {
+  const { cwd, git, must, write, clean } = repository();
+  try {
+    symlinkSync(resolve(".melian-tools"), join(cwd, ".melian-tools"));
+    write("notes.txt", "safe\n");
+    must("add", "notes.txt");
+    must("commit", "-qm", "plain name");
+    const path = "\uFEFFnotes.txt";
+    const token = ["ghp", "Az5PeZ34".repeat(4) + "bYZ8"].join("_");
+    write(path, "token=" + token + "\n");
+    must("add", path);
+    const reject = () => {
+      const result = git("commit", "-qm", "unsafe");
+      expect(result.status).not.toBe(0);
+      expect(result.output.includes(token)).toBe(false);
+      expect(result.output).toContain("FAIL staged secrets");
+    };
+    reject();
+    must(
+      "replace",
+      must("rev-parse", ":" + path).trim(),
+      must("rev-parse", ":notes.txt").trim(),
+    );
+    reject();
+  } finally {
+    clean();
+  }
+});

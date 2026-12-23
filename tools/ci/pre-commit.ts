@@ -12,13 +12,15 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 function git(...args: string[]) {
-  const result = spawnSync("git", args, { maxBuffer: 128 * 1024 * 1024 });
+  const result = spawnSync("git", ["--no-replace-objects", ...args], {
+    maxBuffer: 128 * 1024 * 1024,
+  });
   if (result.status !== 0) throw Error();
   return result.stdout;
 }
 
 function paths(...args: string[]) {
-  return new TextDecoder("utf-8", { fatal: true })
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
     .decode(git(...args))
     .split("\0")
     .filter(Boolean);
@@ -100,7 +102,13 @@ function check() {
     if (rest.length) {
       const checkout = spawnSync(
         "git",
-        ["checkout-index", "-z", "--stdin", "--prefix=" + index + "/"],
+        [
+          "--no-replace-objects",
+          "checkout-index",
+          "-z",
+          "--stdin",
+          "--prefix=" + index + "/",
+        ],
         {
           input: rest.join("\0") + "\0",
         },

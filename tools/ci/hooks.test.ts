@@ -52,12 +52,23 @@ test("missing and substituted scanners block commits before execution", () => {
 });
 
 test("pushes fail closed for absent or failing commands, suppressing raw errors", () => {
-  for (const [command, stage] of [
-    [undefined, "check:fast"],
-    ["echo private-sentinel >&2 && exit 1", "check:fast"],
-    ["exit 0", "hook integration"],
+  for (const [options, stage] of [
+    [{}, "offline verification"],
+    [
+      { offline: "echo private-sentinel >&2 && exit 1" },
+      "offline verification",
+    ],
+    [
+      {
+        offline: "exit 0",
+        workflow:
+          "jobs:\n  test:\n    steps:\n      - uses: private-sentinel/action@main\n",
+      },
+      "supply-chain inventory",
+    ],
+    [{ offline: "exit 0" }, "hook integration"],
   ] as const) {
-    const { git, must, clean } = repository(command);
+    const { git, must, clean } = repository(options);
     try {
       must("init", "--bare", "-q", ".git/remote.git");
       const result = git(
@@ -92,6 +103,25 @@ test("a push cannot validate unrelated working edits against HEAD", () => {
     const result = git("push", "-q", ".git/remote.git", "HEAD:refs/heads/main");
     expect(result.status).not.toBe(0);
     expect(result.output).toContain("clean working tree");
+  } finally {
+    clean();
+  }
+});
+
+test("a clean tree cannot validate a push of a different revision", () => {
+  const { git, must, clean } = repository();
+  try {
+    must("init", "--bare", "-q", ".git/remote.git");
+    expect(must("status", "--porcelain")).toBe("");
+    const result = git(
+      "push",
+      "-q",
+      ".git/remote.git",
+      "HEAD~1:refs/heads/main",
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain("push must match the checked-out HEAD");
+    expect(must("ls-remote", "--heads", ".git/remote.git")).toBe("");
   } finally {
     clean();
   }

@@ -103,9 +103,14 @@ git config --local core.hooksPath .githooks
   copy of the index and leaves partial edits, untracked files and the
   actual index alone. No automatic fixes or stashing.
 - Pre-push requires a clean checkout of the revision being pushed.
-  Until affected checks exist it runs all available checks offline,
-  including `check:fast`, the hook integration command above and the
-  loop's types, formatting, standalone architecture and tests.
+  Until affected checks exist it runs all available local checks.
+  [Offline validation](#offline-validation-on-macos-arm64) runs
+  `check:fast` under network isolation. The hook then inspects the
+  [dependency and action inventory](tools/ci/supply-chain.ts) of that
+  exact commit, runs hook integration and checks the loop's types,
+  formatting, standalone architecture and tests (`bun test --parallel=4`).
+  The inventory checks action pins locally. External advisory evidence
+  remains unavailable.
 - Failures and missing tools block the operation. Hooks report the
   failed stage only. Raw tool output and scanner reports are suppressed
   to avoid exposing sensitive values. Inspect the staged changes locally.
