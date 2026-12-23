@@ -1,0 +1,164 @@
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
+import { z } from "zod";
+import { fullCommands } from "./commands";
+
+const products = ["local-filter", "static-demo"] as const;
+const requiredFiles = {
+  root: [
+    "tools/bootstrap.test.ts",
+    "tools/ci/fast.test.ts",
+    "tools/ci/full.test.ts",
+  ],
+  loop: [
+    "tools/loop/authority.test.ts",
+    "tools/loop/boundaries.test.ts",
+    "tools/loop/claim.test.ts",
+    "tools/loop/handoff.test.ts",
+    "tools/loop/implement.test.ts",
+    "tools/loop/integrate.test.ts",
+    "tools/loop/mission.test.ts",
+    "tools/loop/publish.test.ts",
+    "tools/loop/recovery.test.ts",
+    "tools/loop/report.test.ts",
+    "tools/loop/review.test.ts",
+  ],
+};
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const candidate = z.strictObject({
+  head: z.string().regex(/^[a-f0-9]{40}$/),
+  files: digest,
+});
+const identity = {
+  job: z.enum([...fullCommands.map(([job]) => job), ...products]),
+  suite: z.enum(["root", "loop"]).nullable(),
+  shard: z.int().positive().nullable(),
+};
+const obligation = z.strictObject({
+  ...identity,
+  files: z.array(z.enum([...requiredFiles.root, ...requiredFiles.loop])),
+  artifact: z.string().regex(/^[a-z-]+\.json$/),
+  required: z.boolean(),
+  reason: z.enum(["full", "never-introduced"]),
+});
+export const manifest = z.strictObject({
+  version: z.literal(1),
+  run: z.uuid(),
+  candidate,
+  obligations: z.array(obligation).min(1),
+});
+const count = z.int().nonnegative();
+export const counts = z.strictObject({
+  passed: count,
+  failed: count,
+  skipped: count,
+});
+const common = {
+  version: z.literal(1),
+  candidate,
+  plan: digest,
+  ...identity,
+  durationMs: count,
+  counts: counts.nullable(),
+};
+export const evidence = z.discriminatedUnion("outcome", [
+  z.strictObject({
+    ...common,
+    outcome: z.literal("passed"),
+    reason: z.literal("completed"),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("failed"),
+    reason: z.enum([
+      "nonzero-exit",
+      "required-capability-missing",
+      "empty-suite",
+    ]),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("cached"),
+    reason: z.literal("cache-hit"),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("not_affected"),
+    reason: z.literal("outside-scope"),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("intentionally_skipped"),
+    reason: z.literal("never-introduced"),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("flaky"),
+    reason: z.literal("retry-passed"),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("infrastructure_failure"),
+    reason: z.enum(["missing-runtime", "invalid-report", "interrupted"]),
+  }),
+]);
+
+function git(...args: string[]) {
+  const result = Bun.spawnSync(["git", ...args]);
+  if (result.exitCode !== 0) throw Error();
+  return new TextDecoder("utf8", { fatal: true }).decode(result.stdout);
+}
+
+export function currentCandidate(): z.infer<typeof candidate> {
+  const head = git("rev-parse", "--verify", "HEAD").trim();
+  const files = git(
+    "ls-files",
+    "-z",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+  )
+    .split("\0")
+    .filter(Boolean)
+    .sort();
+  const hash = createHash("sha256");
+  for (const path of files) {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) throw Error();
+    const content = stat ? Bun.SHA256.hash(readFileSync(path), "hex") : null;
+    hash.update(JSON.stringify([path, stat?.mode, content]));
+  }
+  return candidate.parse({ head, files: hash.digest("hex") });
+}
+
+export function fullPlan(): z.infer<typeof manifest> {
+  const obligations: z.infer<typeof obligation>[] = [];
+  for (const [job, command] of fullCommands) {
+    const suite = job.startsWith("loop-") ? "loop" : "root";
+    obligations.push({
+      job,
+      suite: command === "test" ? suite : null,
+      shard: command === "test" ? 1 : null,
+      files: command === "test" ? requiredFiles[suite] : [],
+      artifact: job + ".json",
+      required: true,
+      reason: "full",
+    });
+  }
+  for (const job of products)
+    obligations.push({
+      job,
+      suite: null,
+      shard: null,
+      artifact: job + ".json",
+      files: [],
+      required: false,
+      reason: "never-introduced",
+    });
+  return manifest.parse({
+    version: 1,
+    run: randomUUID(),
+    candidate: currentCandidate(),
+    obligations,
+  });
+}

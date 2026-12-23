@@ -1,7 +1,7 @@
 {
   "entry": [
     "tools/bootstrap.ts",
-    "tools/ci/{fast,docs}.ts",
+    "tools/ci/{fast,docs,full}.ts",
     "**/*.{test,spec}.{ts,tsx}"
   ],
   "project": ["**/*.{ts,tsx,cts,mts}"],
