@@ -115,6 +115,7 @@ export function repository(
         "tools/ci/impact-graph.ts",
         "tools/ci/full.ts",
         "tools/ci/gate.ts",
+        "tools/ci/static-cache.ts",
         "tools/ci/junit.ts",
         "tools/ci/manifest.ts",
         "tools/ci/commands.ts",

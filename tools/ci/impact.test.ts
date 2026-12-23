@@ -583,3 +583,25 @@ test("ci:gate checks the actual diff and exclusion outcomes even with matching d
   for (const name of ["docs.json", "tests.json", "local-filter.json"])
     expect(rewrite(plan.impact.files, name)).toBe(4);
 }, 15000);
+
+test("affected checks and their gate replay reject the full runner's local cache", () => {
+  const { put, check, run } = project();
+  const cache = mkdtempSync(join(tmpdir(), "melian-affected-cache-"));
+  fixtures.push(cache);
+  put("docs/layer.md", "# Layer\n");
+  expect(check("affected", "--local-cache", cache).exitCode).toBe(2);
+  const result = check("affected");
+  expect(result.exitCode).toBe(0);
+  const { dir, receipt } = evidencePaths(result.stdout.toString());
+  const replay = run(
+    process.execPath,
+    "--no-install",
+    "run",
+    "ci:gate",
+    dir,
+    receipt,
+    "--local-cache",
+    cache,
+  );
+  expect(replay.exitCode).toBe(4);
+});

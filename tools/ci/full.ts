@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import type { affectedPlan } from "./impact";
 import type { z } from "zod";
 import { fullCommands, commandDirectory } from "./commands";
+import { formatCache, cacheDirectory } from "./static-cache";
 import { parseJUnit } from "./junit";
 import {
   currentCandidate,
@@ -119,12 +120,15 @@ function execute(
 type Selection = ReturnType<typeof fullPlan> | ReturnType<typeof affectedPlan>;
 
 function executePlan(expected: Selection, home: string) {
+  const cache =
+    "impact" in expected ? undefined : cacheDirectory(process.argv.slice(2));
   const dir = mkdtempSync(join(tmpdir(), "melian-full-"));
   const file = join(dir, "manifest.json");
   const content = JSON.stringify(expected, null, 2) + "\n";
   const plan = Bun.SHA256.hash(content, "hex");
   writeFileSync(file, content, { flag: "wx" });
   console.log("Evidence: " + dir);
+  let pendingFormat: ReturnType<typeof formatCache>;
   const jobs = [];
   const jobEvidence = evidenceFor(expected.obligations);
   for (const {
@@ -137,10 +141,21 @@ function executePlan(expected: Selection, home: string) {
     files,
   } of expected.obligations) {
     const start = performance.now();
-    const verdict: Verdict =
-      reason === "outside-scope"
-        ? { outcome: "not_affected", reason, counts: null }
-        : execute(job, files, file, join(dir, job + ".xml"), home);
+    const entry =
+      job === "loop-format" && cache
+        ? formatCache(cache, expected.candidate.files)
+        : undefined;
+    let verdict: Verdict;
+    if (reason === "outside-scope")
+      verdict = { outcome: "not_affected", reason, counts: null };
+    else if (entry?.hit)
+      verdict = { outcome: "cached", reason: "cache-hit", counts: null };
+    else verdict = execute(job, files, file, join(dir, job + ".xml"), home);
+    if (entry && cache && verdict.outcome === "passed") {
+      if (formatCache(cache, expected.candidate.files)?.key !== entry.key)
+        throw Error();
+      pendingFormat = entry;
+    }
     const record = jobEvidence.parse({
       version: 1,
       candidate: expected.candidate,
@@ -156,6 +171,7 @@ function executePlan(expected: Selection, home: string) {
     jobs.push({
       artifact,
       outcome: verdict.outcome,
+      cacheKey: verdict.outcome === "cached" ? entry?.key : undefined,
       sha256: Bun.SHA256.hash(bytes, "hex"),
     });
     console.log(
@@ -165,7 +181,8 @@ function executePlan(expected: Selection, home: string) {
       record.durationMs + " ms",
       record.counts ?? "",
     );
-    if (required && record.outcome !== "passed") process.exitCode = 1;
+    if (required && record.outcome !== "passed" && record.outcome !== "cached")
+      process.exitCode = 1;
   }
   if (
     JSON.stringify(expected.candidate) !== JSON.stringify(currentCandidate()) ||
@@ -186,6 +203,7 @@ function executePlan(expected: Selection, home: string) {
       "./tools/ci/gate.ts",
       dir,
       receipt,
+      ...(cache ? ["--local-cache", cache] : []),
     ],
     {
       env: { HOME: home, PATH: "/usr/bin:/bin" },
@@ -195,6 +213,13 @@ function executePlan(expected: Selection, home: string) {
     },
   );
   if (!gate.success && !process.exitCode) process.exitCode = 2;
+  if (
+    gate.success &&
+    cache &&
+    pendingFormat &&
+    formatCache(cache, expected.candidate.files)?.key === pendingFormat.key
+  )
+    pendingFormat.save();
 }
 export function runPlan(expected: Selection): void {
   const home = mkdtempSync(join(tmpdir(), "melian-full-home-"));
@@ -207,7 +232,6 @@ export function runPlan(expected: Selection): void {
 
 if (import.meta.main)
   try {
-    if (process.argv.length !== 2) throw Error();
     runPlan(fullPlan());
   } catch {
     console.error(

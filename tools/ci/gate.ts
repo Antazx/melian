@@ -10,6 +10,7 @@ import {
 import { join } from "node:path";
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
+import { cacheDirectory, formatCache } from "./static-cache";
 import {
   currentCandidate,
   evidenceFor,
@@ -25,6 +26,7 @@ const receipt = z.strictObject({
     z.strictObject({
       artifact: z.string(),
       outcome: z.string(),
+      cacheKey: z.hash("sha256").optional(),
       retry: z.enum(["failed", "passed"]).optional(),
       sha256: z.hash("sha256"),
     }),
@@ -103,12 +105,15 @@ async function parsePlan(raw: unknown) {
 async function gate() {
   const [dir, source] = z
     .tuple([z.string(), z.string()])
-    .parse(process.argv.slice(2));
+    .parse(process.argv.slice(2, 4));
   if (!lstatSync(dir).isDirectory()) throw Error();
   const control = receipt.parse(read(source));
   const { plan, isCurrent } = await parsePlan(
     read(join(dir, "manifest.json"), control.plan),
   );
+  const cacheArgs = process.argv.slice(4);
+  if ("impact" in plan && cacheArgs.length) throw Error();
+  const cache = cacheDirectory(cacheArgs);
   if (
     control.startup &&
     !(await ready(source + ".ready", plan.run, control.startup.timeoutMs))
@@ -140,6 +145,7 @@ async function gate() {
       record.plan !== control.plan ||
       !isDeepStrictEqual(record.candidate, plan.candidate) ||
       record.outcome !== job.outcome ||
+      (record.outcome === "cached") !== (job.cacheKey !== undefined) ||
       (job.retry && job.outcome !== "failed")
     )
       throw Error();
@@ -152,7 +158,12 @@ async function gate() {
       case "infrastructure_failure":
         blocked.add(job.retry === "passed" ? "flaky" : record.outcome);
         break;
-      case "cached":
+      case "cached": {
+        if (record.job !== "loop-format" || !cache) throw Error();
+        const entry = formatCache(cache, plan.candidate.files);
+        if (!entry?.hit || entry.key !== job.cacheKey) throw Error();
+        break;
+      }
       case "intentionally_skipped":
       case "not_affected":
         throw Error();
