@@ -51,6 +51,13 @@ function history(root: string, number: number): Holds {
     const read = (file: string): unknown =>
       JSON.parse(readFileSync(join(root, file), "utf8"));
     const run = previousRun.parse(read("run.json"));
+    // A failed recovery cannot attest that the previous fixes worked.
+    if (
+      resolvedThrough > 0 &&
+      run.run_number === resolvedThrough + 1 &&
+      run.conclusion !== "success"
+    )
+      return "all";
     const age = Date.now() - Date.parse(run.created_at);
     if (
       (number && run.run_number !== number - 1) ||

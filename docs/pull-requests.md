@@ -64,7 +64,10 @@ verify the base. The integrity job extracts an approved tooling revision
 by full SHA into a separate directory and runs it against the Git object
 store. Review the pinned commit before updating the archive reference.
 The candidate supplies only data to this job. It checks the committed dependency and
-action inventory and scans the commit range with redacted Gitleaks output.
+action inventory and scans only `BASE_SHA..HEAD_SHA` with redacted Gitleaks
+output. A nonzero exit or diagnostic on the scanner’s error channel blocks
+integrity, including Git errors that leave the scanner exit code at zero.
+The step discards the diagnostic to avoid revealing private content.
 An inventory alone gives no current advisory verdict. See the separate
 [supply-chain policy](supply-chain.md) for required external evidence.
 The validation job selects the local plan, reruns the [gate](ci-gate.md)

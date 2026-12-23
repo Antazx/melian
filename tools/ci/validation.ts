@@ -1,7 +1,14 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { join, dirname } from "node:path";
-import { manifest, evidenceFor } from "./manifest";
-import { gateDecisions, measurement } from "./metrics";
+import type { z } from "zod";
+import type { affectedManifest } from "./impact";
+import { manifest, evidenceFor, type evidence } from "./manifest";
+import {
+  gateDecisions,
+  measurement,
+  type Measurement,
+  type JobMeasurement,
+} from "./metrics";
 import { readEvidence } from "./gate";
 
 type Request = {
@@ -12,13 +19,25 @@ type Request = {
   serial?: boolean;
 };
 
+type Plan = z.infer<typeof manifest> | z.infer<typeof affectedManifest>;
+type Validation = {
+  plan: Plan;
+  metrics: Measurement;
+  jobs: {
+    item: Plan["obligations"][number];
+    row: z.infer<typeof evidence>;
+    sample: JobMeasurement;
+  }[];
+  decision: Exclude<(typeof gateDecisions)[number], "invalid_evidence">;
+};
+
 export async function runValidation({
   command,
   base,
   root,
   hosted,
   serial,
-}: Request) {
+}: Request): Promise<Validation> {
   const bun = [process.execPath, "--no-install", "--no-env-file"];
   const affected = command === "check:affected";
   const env = {

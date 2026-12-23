@@ -36,7 +36,7 @@ jobs:
           fi
           mkdir "$RUNNER_TEMP/approved"
           git archive e67c8723afcde4cc8118f07ee9379ac22658f562 | tar -xf - -C "$RUNNER_TEMP/approved"
-          env -i HOME="$RUNNER_TEMP/ci-home" PATH=/usr/bin:/bin HEAD_SHA="$HEAD_SHA" BASE_SHA="$BASE_SHA" \
+          env -i HOME="$RUNNER_TEMP/ci-home" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin GIT_NO_REPLACE_OBJECTS=1 HEAD_SHA="$HEAD_SHA" BASE_SHA="$BASE_SHA" \
             APPROVED="$RUNNER_TEMP/approved" /bin/bash -eu <<'CHECK'
           objects=$(git rev-parse --absolute-git-dir)
           cd "$APPROVED"
@@ -45,7 +45,8 @@ jobs:
           cd "$objects"
           bun="$APPROVED/node_modules/@oven/bun-darwin-aarch64/bin/bun"
           "$bun" --no-install --no-env-file "$APPROVED/tools/ci/supply-chain.ts" inventory "$HEAD_SHA" >/dev/null
-          "$APPROVED/.melian-tools/gitleaks" git --log-opts="$BASE_SHA..$HEAD_SHA" --ignore-gitleaks-allow --redact --no-banner . >/dev/null 2>&1
+          errors=$("$APPROVED/.melian-tools/gitleaks" git --log-opts="$BASE_SHA..$HEAD_SHA" --ignore-gitleaks-allow --redact --no-banner --log-level=error --no-color . 2>&1 >/dev/null)
+          test -z "$errors"
           CHECK
 
   validate:

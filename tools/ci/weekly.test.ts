@@ -264,6 +264,19 @@ test("hosted selection requires recent, consecutive schedule evidence and retain
       expired: false,
       workflow_run: { id: 123 },
     };
+    const configured = join(root, "weekly-history.ts");
+    symlinkSync(resolve("node_modules"), join(root, "node_modules"));
+    const policy = readFileSync("tools/ci/weekly-history.ts", "utf8");
+    function resolveThrough(number: number) {
+      writeFileSync(
+        configured,
+        policy.replace(
+          /const resolvedThrough: number = [0-9]+;/,
+          "const resolvedThrough: number = " + number + ";",
+        ),
+      );
+    }
+    resolveThrough(0);
     const history = (
       number: number,
       previous: unknown = run,
@@ -278,7 +291,7 @@ test("hosted selection requires recent, consecutive schedule evidence and retain
         process.execPath,
         "--no-install",
         "--no-env-file",
-        "tools/ci/weekly-history.ts",
+        configured,
         root,
         String(number),
       ]);
@@ -321,6 +334,17 @@ test("hosted selection requires recent, consecutive schedule evidence and retain
       { ...artifact, name: "weekly-123-1-../outside" },
     ])
       expect(history(8, run, bad)).toBe("all");
+    resolveThrough(6);
+    expect(history(7, { ...run, run_number: 6 }, artifact)).toBe("none");
+    const clear = { ...artifact, name: "weekly-123-1-none" };
+    for (const consumer of [0, 8]) {
+      expect(history(consumer, run, clear)).toBe("all");
+      expect(history(consumer, run, artifact)).toBe("all");
+      expect(history(consumer, { ...run, conclusion: "success" }, clear)).toBe(
+        "none",
+      );
+    }
+    expect(history(9, { ...run, run_number: 8 }, clear)).toBe("none");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

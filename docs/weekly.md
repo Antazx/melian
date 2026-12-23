@@ -83,4 +83,7 @@ candidate in the reviewed fix before the artifact expires. After resolving
 [weekly-history.ts](../tools/ci/weekly-history.ts) to the immediately
 preceding schedule number in the reviewed fix on main. Only its successor
 can start a fresh chain. PRs remain conservative until that audit succeeds.
-If it fails, inspect the new evidence before another resolution.
+If this first recovery audit fails, PRs and later schedules suspend all
+scopes even when its artifact records no new miss. Inspect the new evidence
+before another reviewed resolution. Outside this recovery step, a verified
+failure with no pending holds and no miss leaves selection enabled.
