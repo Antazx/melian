@@ -1,4 +1,4 @@
-import { hosted, classicRule, observeCI } from "./hosted";
+import { hosted, classicRule, observeCI, obligations } from "./hosted";
 import { z } from "zod";
 import { project, guard } from "./authority";
 import { destination, git, writeGit, verifyTree, runCommand } from "./worktree";
@@ -8,32 +8,51 @@ import type { Checkpoint } from "./implementation";
 
 const repo = "repos/" + project.repository;
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
-export const publication = z.strictObject({
-  candidate: sha,
-  stage: z.enum([
-    "pushing",
-    "pushed",
-    "creating",
-    "updating",
-    "draft",
-    "marking",
-    "ready",
-  ]),
-  ci: hosted.optional(),
-  previous: z
-    .strictObject({
-      body: z.string().regex(/^[a-f0-9]{64}$/),
-      ready: z.boolean(),
-      expected: hosted.shape.expected,
-    })
-    .optional(),
-  body: z.string().regex(/^[a-f0-9]{64}$/),
-  number: z.int().positive().optional(),
-  node: z
-    .string()
-    .regex(/^[A-Za-z0-9_-]{1,128}$/)
-    .optional(),
+const number = z.int().positive();
+const node = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const hash = z.string().regex(/^[a-f0-9]{64}$/);
+const revision = { candidate: sha, body: hash };
+const previous = z.strictObject({
+  body: hash,
+  expected: hosted.shape.expected,
 });
+const pending = z
+  .strictObject({
+    ...revision,
+    stage: z.enum(["pushing", "pushed", "creating", "updating"]),
+    ci: z.never().optional(),
+    number: number.optional(),
+    node: node.optional(),
+    previous: previous.optional(),
+  })
+  .refine((state) => {
+    const updating = state.previous !== undefined;
+    return (
+      updating === (state.number !== undefined) &&
+      updating === (state.node !== undefined) &&
+      (state.stage !== "creating" || !updating) &&
+      (state.stage !== "updating" || updating)
+    );
+  });
+export const publication = z.discriminatedUnion("stage", [
+  pending,
+  z.strictObject({
+    ...revision,
+    stage: z.literal("draft"),
+    number,
+    node,
+    ci: hosted.optional(),
+    previous: previous.optional(),
+  }),
+  z.strictObject({
+    ...revision,
+    stage: z.enum(["marking", "ready"]),
+    number,
+    node,
+    ci: hosted,
+    previous: z.never().optional(),
+  }),
+]);
 export type Publication = z.infer<typeof publication>;
 type Context = {
   target: string;
@@ -43,7 +62,7 @@ type Context = {
   save: (state: Publication) => Checkpoint;
 };
 
-function writable(branch: string) {
+function checkBranchAccess(branch: string) {
   const [owner, name] = project.repository.split("/");
   const result = z
     .strictObject({
@@ -169,13 +188,10 @@ function identify(
 ) {
   const repository = githubFields({ full_name: z.literal(project.repository) });
   const advancing = state.stage === "pushing" || state.stage === "pushed";
-  const ready =
-    state.stage === "marking" ||
-    state.stage === "ready" ||
-    state.previous?.ready === true;
+  const ready = state.stage === "marking" || state.stage === "ready";
   const pr = githubFields({
-    number: publication.shape.number.unwrap(),
-    node_id: publication.shape.node.unwrap(),
+    number,
+    node_id: node,
     state: z.literal("open"),
     draft: z.literal(!ready),
     title: z.literal(title),
@@ -200,12 +216,12 @@ function identify(
   if (digest(pr.body) !== (advancing ? state.previous?.body : state.body))
     throw Error();
   if (advancing) return { ...state, stage: "pushed" as const };
-  return {
+  return publication.parse({
     ...state,
-    stage: pr.draft ? ("draft" as const) : ("ready" as const),
+    stage: pr.draft ? "draft" : "ready",
     number: pr.number,
     node: pr.node_id,
-  };
+  });
 }
 
 export function reconcilePublication(
@@ -235,12 +251,13 @@ export function publish(ctx: Context): Checkpoint {
   function verify() {
     if (git(target, "for-each-ref", "--format=%(refname)", "refs/replace"))
       throw Error();
-    writable(branch);
+    const classic = checkBranchAccess(branch);
     authorize();
     verifyTree(target, path, "refs/heads/" + branch, candidate);
     verifyContents(path, candidate);
     if (git(path, "rev-parse", "HEAD^{tree}") !== tree) throw Error();
     guard();
+    return classic;
   }
   let state = current.publication;
   if (!state || state.candidate !== candidate) {
@@ -252,13 +269,18 @@ export function publish(ctx: Context): Checkpoint {
     if (state) {
       if (state.ci?.result !== "failed" || !state.number || !state.node)
         throw Error();
-      reconcilePublication(target, record, state);
+      // A late failure needs a maintainer to restore the draft before a correction.
+      reconcilePublication(target, record, {
+        ...state,
+        stage: "draft",
+        number: state.number,
+        node: state.node,
+      });
       git(path, "merge-base", "--is-ancestor", state.candidate, candidate);
       intent.number = state.number;
       intent.node = state.node;
       intent.previous = {
         body: state.body,
-        ready: state.stage === "ready",
         expected: state.ci.expected,
       };
     } else if (remote(target, branch) || pulls(branch).length) throw Error();
@@ -312,26 +334,31 @@ export function publish(ctx: Context): Checkpoint {
     save(state);
     state = reconcilePublication(target, record, state);
   }
-  if (!state.number || !state.node) throw Error();
+  if (state.stage !== "draft" && state.stage !== "ready") throw Error();
   // A prior successful poll is historical until every hosted read succeeds again.
   if (state.ci) save({ ...state, ci: { ...state.ci, result: "unverified" } });
+  const rules = obligations(checkBranchAccess(branch));
   const ci = observeCI(
     path,
     branch,
     candidate,
     state.number,
-    writable(branch),
+    rules,
     state.ci?.expected ?? state.previous?.expected ?? [],
+    state.ci?.seen ?? [],
   );
   state = { ...state, previous: undefined, ci };
   if (ci.result === "failed") return save(state);
-  verify();
+  const latest = obligations(verify());
+  if (JSON.stringify(latest) !== JSON.stringify(rules))
+    return save({ ...state, ci: { ...ci, result: "unverified" } });
   state = reconcilePublication(target, record, state);
   if (
     state.stage === "draft" &&
     (ci.result === "unavailable" || ci.result === "passed")
   ) {
-    save({ ...state, stage: "marking" });
+    const marking = publication.parse({ ...state, stage: "marking" });
+    save(marking);
     guard();
     runCommand([
       "gh",
@@ -342,10 +369,7 @@ export function publish(ctx: Context): Checkpoint {
       "-f",
       `query=mutation { markPullRequestReadyForReview(input:{pullRequestId:"${state.node}"}) { pullRequest { id isDraft } } }`,
     ]);
-    state = reconcilePublication(target, record, {
-      ...state,
-      stage: "marking",
-    });
+    state = reconcilePublication(target, record, marking);
   }
   return save(state);
 }

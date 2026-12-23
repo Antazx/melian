@@ -142,6 +142,16 @@ const reason = z.enum([
   "diagnosed",
   ...wait.options,
 ]);
+function publicationNext(state: z.infer<typeof publication>) {
+  if (!state.ci || state.stage === "marking") return "reconcile-publication";
+  if (
+    state.stage === "ready" &&
+    ["passed", "unavailable"].includes(state.ci.result)
+  )
+    return "human-review";
+  return "check-ci";
+}
+
 // A damaged checkpoint must never turn a blocked operation into a retry.
 const transition = z.discriminatedUnion("reason", [
   z.object({
@@ -180,14 +190,21 @@ const transition = z.discriminatedUnion("reason", [
     tree: sha,
     evidence: ready,
   }),
-  z.object({
-    reason: z.literal("publication"),
-    next: z.enum(["reconcile-publication", "check-ci", "human-review"]),
-    tree: sha,
-    evidence: ready,
-    review: reviewEvidence,
-    publication,
-  }),
+  z
+    .object({
+      reason: z.literal("publication"),
+      candidate: sha,
+      next: z.enum(["reconcile-publication", "check-ci", "human-review"]),
+      tree: sha,
+      evidence: ready,
+      review: reviewEvidence,
+      publication,
+    })
+    .refine(
+      (state) =>
+        state.candidate === state.publication.candidate &&
+        state.next === publicationNext(state.publication),
+    ),
   z.object({
     reason: z.literal("reviewed"),
     next: z.literal("reverify-before-publication"),
@@ -338,15 +355,7 @@ export function savePublication(
       publication: state,
     });
   }
-  let next: Checkpoint["next"] = "reconcile-publication";
-  if (state.ci && state.stage !== "marking") {
-    next = "check-ci";
-    if (
-      state.stage === "ready" &&
-      ["passed", "unavailable"].includes(state.ci.result)
-    )
-      next = "human-review";
-  }
+  const next = publicationNext(state);
   return save(db, {
     ...current,
     reason: "publication",

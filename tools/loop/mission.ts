@@ -220,6 +220,7 @@ function snapshot(
   input: string,
   owner?: string,
   id: string = crypto.randomUUID(),
+  publishing = false,
 ) {
   const target = verifyTarget(input);
   const { account, requirements, implementation, policy } = grants();
@@ -245,7 +246,7 @@ function snapshot(
     next: "supervised-claim",
     permissions: "read-only",
   });
-  clearTrackerWait();
+  if (!publishing) clearTrackerWait();
   return { record, issue, implementation };
 }
 
@@ -533,7 +534,12 @@ async function runOperation(db: Database, args: string[]) {
           throw new Denied("invalid");
         return { policy: current.implementation, title, specification: body };
       }
-      const observed = snapshot(root, record.account, record.id);
+      const observed = snapshot(
+        root,
+        record.account,
+        record.id,
+        action === "publish",
+      );
       if (hash(observed.record) !== hash(record) || !observed.implementation)
         throw Error();
       return {
@@ -566,6 +572,7 @@ async function runOperation(db: Database, args: string[]) {
         },
         save: (publication) => savePublication(db, current, publication),
       });
+      clearTrackerWait();
       if (result.next !== "human-review") process.exitCode = 1;
       recordDecision(
         db,

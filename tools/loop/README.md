@@ -339,7 +339,9 @@ records intent before each write. No command in this flow merges a PR.
   a matching push or PR run for each active workflow and every applicable
   check or status to succeed on the candidate. A required app must match.
   A candidate with workflow files but no matching run cannot claim bootstrap.
-  Previously observed obligations cannot silently disappear. Inventories
+  Previously observed obligations cannot silently disappear. Missing
+  run or check IDs for the same SHA block readiness, even on a rerun.
+  A run that cannot be matched to the mission also blocks readiness. Inventories
   over 100 items, unsupported rules requiring organization workflows and
   unreadable evidence block progress. Workflows that skip drafts or filter
   out this change may require maintainer intervention.
@@ -352,7 +354,9 @@ records intent before each write. No command in this flow merges a PR.
   commit and repeat independent review. Publish with the new candidate SHA.
   The runner verifies the previous remote revision and PR before advancing
   the branch and updating that PR's local evidence summary. Changes to
-  the PR by another actor require inspection.
+  the PR by another actor require inspection. After a late failure on a
+  ready PR, return it to draft manually before approving a corrected push.
+  This runner never changes a ready PR back to draft on your behalf.
 
 ### Delivery review (#30)
 

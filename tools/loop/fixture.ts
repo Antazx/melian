@@ -114,6 +114,10 @@ case "$*" in
   done
   cat "$HOME/reply-0";;
 "api --hostname github.com graphql -f query=query "*)
+  if test -f "$HOME/new-rule"; then
+    echo '{"data":{"repository":{"ref":{"branchProtectionRule":{"requiresStatusChecks":true,"requiredStatusChecks":[{"context":"gate","app":null}]}},"nameWithOwner":"Antazx/melian","viewerPermission":"WRITE","defaultBranchRef":{"name":"main"},"branchProtectionRules":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}'
+    exit 0
+  fi
   echo '{"data":{"repository":{"ref":{"branchProtectionRule":null},"nameWithOwner":"Antazx/melian","viewerPermission":"WRITE","defaultBranchRef":{"name":"main"},"branchProtectionRules":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}';;
 "api --hostname github.com --method GET ${repo}/rules/branches/codex%2Fmission-"*)
   if test -f "$HOME/protected"; then echo '[[{"type":"creation"}]]'; else echo '[[]]'; fi;;

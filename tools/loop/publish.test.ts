@@ -1,3 +1,4 @@
+import { runAt } from "./fixture";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
@@ -282,4 +283,95 @@ test("ready intent is reconciled after process loss with no second mutation", ()
       /markPullRequestReadyForReview/g,
     ),
   ).toHaveLength(1);
+}, 30000);
+
+for (const scenario of [
+  "classic-drift",
+  "workflow-rule",
+  "wrong-pr",
+  "duplicate-check",
+]) {
+  test(
+    "a draft stays blocked on " + scenario,
+    () => {
+      const p = publication();
+      expect(p.review().code).toBe(0);
+      p.signal(scenario);
+      if (scenario === "wrong-pr" || scenario === "duplicate-check") {
+        p.signal("required");
+        p.signal("passed");
+      }
+      const first = p.publish();
+      expect(first.code).toBe(1);
+      if (scenario === "workflow-rule" || scenario === "duplicate-check") {
+        p.signal("remove-obligation");
+        const second = p.publish();
+        expect(second.code).toBe(1);
+        expect(JSON.parse(second.out)).toMatchObject({
+          publication: { ci: { result: "missing" } },
+        });
+      }
+      expect(
+        JSON.parse(readFileSync(join(p.home, "pr"), "utf8")),
+      ).toMatchObject({ draft: true });
+    },
+    40000,
+  );
+}
+
+test("a late failure requires restoring the draft before publishing a correction", () => {
+  const p = publication();
+  expect(p.review().code).toBe(0);
+  expect(p.publish().code).toBe(0);
+  p.signal("required");
+  p.signal("failed");
+  expect(JSON.parse(p.publish().out)).toMatchObject({
+    next: "supervised-implementation",
+  });
+  p.implementer("echo >> value.ts");
+  const corrected = p.commit();
+  p.reviewer();
+  expect(p.review().code).toBe(0);
+  expect(p.publish(corrected).code).toBe(1);
+  expect(p.git(p.remote, "rev-parse", p.branch)).toBe(p.head);
+  const path = join(p.home, "pr");
+  writeFileSync(
+    path,
+    readFileSync(path, "utf8").replace('"draft":false', '"draft":true'),
+  );
+  p.signal("running");
+  const result = p.publish(corrected);
+  expect(JSON.parse(result.out)).toMatchObject({
+    publication: {
+      stage: "draft",
+      candidate: corrected,
+      ci: { result: "pending" },
+    },
+  });
+}, 60000);
+
+test("repeated Actions outages retain backoff despite successful issue reads", () => {
+  const p = publication();
+  expect(p.review().code).toBe(0);
+  p.signal("actions-offline");
+  const command = [
+    "publish",
+    p.id,
+    p.target,
+    "--approve-publication",
+    p.sha,
+    p.head,
+  ];
+  const now = Date.now();
+  for (const [offset, delay] of [
+    [0, 30000],
+    [30000, 120000],
+  ] as const) {
+    expect(runAt(p, now + offset, ...command).exitCode).toBe(1);
+    expect(JSON.parse(p.run("status").out)).toMatchObject({
+      reason: "connectivity",
+      retryAt: now + offset + delay,
+    });
+  }
+  expect(p.posts()).toBe(2);
 }, 30000);

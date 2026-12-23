@@ -46,6 +46,7 @@ export const hosted = z.strictObject({
   runs: z.array(outcome),
   checks: z.array(outcome),
   statuses: z.array(status),
+  seen: z.array(z.string().regex(/^(run|check)-[1-9][0-9]*$/)),
   expected: z.array(z.string().regex(/^[a-f0-9]{64}$/)),
 });
 const repo = "repos/" + project.repository;
@@ -94,14 +95,7 @@ export const classicRule = z
   })
   .nullable();
 
-export function observeCI(
-  path: string,
-  branch: string,
-  candidate: string,
-  number: number,
-  classic: z.infer<typeof classicRule>,
-  prior: string[],
-): z.infer<typeof hosted> {
+export function obligations(classic: z.infer<typeof classicRule>) {
   const rules = requirements();
   if (classic?.requiresStatusChecks) {
     if (!classic.requiredStatusChecks?.length) throw Error();
@@ -111,6 +105,22 @@ export function observeCI(
         integration_id: check.app?.databaseId,
       });
   }
+  return rules;
+}
+
+function report({ id, status, conclusion }: z.infer<typeof outcome>) {
+  return { id, status, conclusion };
+}
+
+export function observeCI(
+  path: string,
+  branch: string,
+  candidate: string,
+  number: number,
+  rules: ReturnType<typeof obligations>,
+  prior: string[],
+  seen: string[],
+): z.infer<typeof hosted> {
   const workflows = githubFields({
     total_count: count,
     workflows: z.array(
@@ -188,6 +198,7 @@ export function observeCI(
     );
   });
   const expected = [
+    ...(rules.workflows ? [["required-workflows"]] : []),
     ...active.map((w) => ["workflow", w.id]),
     ...rules.checks.map((r) => ["required", r.context, r.integration_id]),
     ...checks.check_runs.map((c) => ["check", c.name, c.app?.id]),
@@ -197,7 +208,13 @@ export function observeCI(
     new Bun.CryptoHasher("sha256").update(JSON.stringify(item)).digest("hex"),
   );
   const records = [...relevant, ...checks.check_runs];
+  const observed = [
+    ...relevant.map((run) => "run-" + run.id),
+    ...checks.check_runs.map((check) => "check-" + check.id),
+  ];
   const missing =
+    relevant.length !== runs.workflow_runs.length ||
+    seen.some((id) => !observed.includes(id)) ||
     rules.workflows ||
     requiredMissing ||
     prior.some((key) => !expected.includes(key)) ||
@@ -236,16 +253,9 @@ export function observeCI(
   return hosted.parse({
     result: result(),
     expected: [...new Set([...prior, ...expected])],
-    runs: relevant.map(({ id, status, conclusion }) => ({
-      id,
-      status,
-      conclusion,
-    })),
-    checks: checks.check_runs.map(({ id, status, conclusion }) => ({
-      id,
-      status,
-      conclusion,
-    })),
+    seen: [...new Set([...seen, ...observed])],
+    runs: relevant.map(report),
+    checks: checks.check_runs.map(report),
     statuses: statuses.statuses.map(({ id, state }) => ({ id, state })),
   });
 }

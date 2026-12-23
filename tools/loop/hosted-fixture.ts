@@ -85,6 +85,12 @@ if (
   });
 }
 const required = marked("required") && !marked("disappeared");
+if (
+  route === repo + "/rules/branches/develop" &&
+  marked("workflow-rule") &&
+  !marked("remove-obligation")
+)
+  respond([[{ type: "workflows" }]]);
 if (route === repo + "/rules/branches/develop")
   respond([
     required
@@ -100,6 +106,10 @@ if (route === repo + "/rules/branches/develop")
         ]
       : [],
   ]);
+if (marked("actions-offline") && route?.includes("/actions/")) {
+  console.error("network is unreachable");
+  process.exit(1);
+}
 const visible =
   required && (marked("running") || marked("failed") || marked("passed"));
 const branch = pull().head.ref;
@@ -107,6 +117,7 @@ const sha = revision(branch);
 let conclusion: string | null = null;
 if (marked("failed")) conclusion = "failure";
 if (marked("passed")) conclusion = "success";
+if (marked("running") && !marked("passed")) conclusion = null;
 const outcome = {
   head_sha: marked("stale") ? "a".repeat(40) : sha,
   status: conclusion ? "completed" : "in_progress",
@@ -114,8 +125,9 @@ const outcome = {
 };
 if (route === repo + "/actions/workflows?per_page=100")
   respond({
-    total_count: Number(required),
-    workflows: required ? [{ id: 70, state: "active" }] : [],
+    total_count: Number(required && !marked("wrong-pr")),
+    workflows:
+      required && !marked("wrong-pr") ? [{ id: 70, state: "active" }] : [],
   });
 if (route === repo + "/actions/runs?head_sha=" + sha + "&per_page=100")
   respond({
@@ -127,12 +139,27 @@ if (route === repo + "/actions/runs?head_sha=" + sha + "&per_page=100")
             workflow_id: 70,
             head_branch: branch,
             event: "pull_request",
-            pull_requests: [{ number: 42 }],
+            pull_requests: [{ number: marked("wrong-pr") ? 43 : 42 }],
             ...outcome,
           },
         ]
       : [],
   });
+if (
+  route === repo + "/commits/" + sha + "/check-runs?per_page=100" &&
+  marked("duplicate-check") &&
+  !marked("remove-obligation")
+) {
+  const check = { name: "PRIVATE", app: { id: 7 }, ...outcome };
+  respond({
+    total_count: 2,
+    check_runs: [
+      { ...check, id: 81 },
+      { ...check, id: 82, status: "in_progress", conclusion: null },
+    ],
+  });
+}
+if (marked("classic-drift")) writeFileSync(file("new-rule"), "");
 if (route === repo + "/commits/" + sha + "/check-runs?per_page=100")
   respond({
     total_count: Number(visible),
