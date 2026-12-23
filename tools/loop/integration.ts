@@ -9,6 +9,7 @@ import {
   checkBranchAccess,
   identify,
   reconcilePublication,
+  verifyCandidate,
   type Publication,
 } from "./publication";
 import { reviewPolicy, verifyContents, validate } from "./review";
@@ -32,10 +33,10 @@ type Context = {
   refresh: (state: Ready) => void;
   observe: (summary?: string) => {
     tip: string;
-    closed: boolean;
+    closedAt: string | undefined;
     comment: number | undefined;
   };
-  save: (state: z.infer<typeof integration>) => Checkpoint;
+  save: (state: State, startedAt?: number) => Checkpoint;
 };
 type Ready = Extract<Publication, { stage: "ready" | "marking" }>;
 const repo = "repos/" + project.repository;
@@ -64,6 +65,8 @@ function gate(ctx: Context, pr: Ready) {
           viewerPermission: z.enum(["ADMIN", "MAINTAIN", "WRITE"]),
           pullRequest: z.strictObject({
             id: z.literal(pr.node),
+            baseRefName: z.literal(project.base),
+            headRefName: z.literal(destination(ctx.record.id).branch),
             baseRefOid: z.literal(ctx.record.revision),
             headRefOid: z.literal(pr.candidate),
             mergeable: z.literal("MERGEABLE"),
@@ -88,7 +91,7 @@ function gate(ctx: Context, pr: Ready) {
       graphql(`query Integration { repository(owner:"${owner}",name:"${name}") {
     nameWithOwner viewerPermission mergeCommitAllowed
     pullRequest(number:${pr.number}) {
-      id baseRefOid headRefOid mergeable mergeStateStatus isMergeQueueEnabled reviewDecision
+      id baseRefName headRefName baseRefOid headRefOid mergeable mergeStateStatus isMergeQueueEnabled reviewDecision
       latestOpinionatedReviews(first:100) { pageInfo { hasNextPage } nodes { id state commit { oid } } }
     }
   } }`),
@@ -102,13 +105,9 @@ function merge(ctx: Context, pr: Ready) {
   const before = gate(ctx, pr);
   function verify() {
     const issue = ctx.observe();
-    if (issue.closed || issue.tip !== record.revision) throw Error();
+    if (issue.closedAt || issue.tip !== record.revision) throw Error();
     checkBranchAccess(branch);
-    if (git(target, "for-each-ref", "--format=%(refname)", "refs/replace"))
-      throw Error();
-    verifyTree(target, path, "refs/heads/" + branch, pr.candidate);
-    verifyContents(path, pr.candidate);
-    if (git(path, "rev-parse", "HEAD^{tree}") !== current.tree) throw Error();
+    verifyCandidate(target, record.id, current);
     reconcilePublication(target, record, pr);
   }
   const fresh = observeCI(
@@ -162,9 +161,9 @@ function ready(ctx: Pick<Context, "current">) {
 }
 
 type State = z.infer<typeof integration>;
-type Observation = Pick<Context, "current" | "record" | "observe">;
+type Observation = Pick<Context, "current" | "record" | "observe" | "save">;
 function summary(pr: Ready, state: State) {
-  if (!state.revision || !state.checks?.length) throw Error();
+  if (!("checks" in state)) throw Error();
   return [
     "Acceptance verified on " +
       project.base +
@@ -190,41 +189,102 @@ function summary(pr: Ready, state: State) {
 
 // Reconcile only the effect named by the persisted intent. Absence of the
 // effect is ambiguous, including after a timeout. Never send it again.
-export function reconcileIntegration(ctx: Observation): State {
+export function reconcileIntegration(
+  ctx: Observation,
+  state = ctx.current.integration,
+  checkCI = true,
+): State | undefined {
   const pr = ready(ctx);
-  const state = ctx.current.integration;
-  if (!state) throw Error();
   const revision = pull(ctx, pr);
-  if (!revision || (state.revision && revision !== state.revision))
+  if (!state && !revision) return;
+  if (!revision || (state?.revision && revision !== state.revision))
     throw Error();
-  const posted = state.stage === "commenting" || !!state.comment;
-  const issue = ctx.observe(posted ? summary(pr, state) : undefined);
-  if (
-    issue.tip !== revision ||
-    (posted && !issue.comment) ||
-    (state.comment && state.comment !== issue.comment)
-  )
-    throw Error();
-  if (state.stage === "closing" || state.stage === "done") {
-    if (!issue.closed) throw Error();
-    return { ...state, stage: "done" };
+  const prior: State = state ?? { stage: "merged", revision };
+  const comment = "comment" in prior ? prior.comment : undefined;
+  const posted = prior.stage === "commenting" || !!comment;
+  function verify() {
+    const issue = ctx.observe(posted ? summary(pr, prior) : undefined);
+    if (
+      issue.tip !== revision ||
+      (posted && !issue.comment) ||
+      (comment && comment !== issue.comment)
+    )
+      throw Error();
+    if (prior.stage === "closing" || prior.stage === "done") {
+      if (
+        !issue.closedAt ||
+        (prior.stage === "done" && prior.closedAt !== issue.closedAt)
+      )
+        throw Error();
+      return { ...prior, stage: "done" as const, closedAt: issue.closedAt };
+    }
+    if (issue.closedAt) throw Error();
+    if (prior.stage === "merging")
+      return { stage: "merged" as const, revision };
+    if (prior.stage === "commenting")
+      return {
+        ...prior,
+        stage: "commented" as const,
+        comment: z.int().positive().parse(issue.comment),
+      };
+    if (prior.stage === "reopening")
+      return { ...prior, stage: "regression" as const };
+    return prior;
   }
-  if (issue.closed) throw Error();
-  if (state.stage === "merging") return { stage: "merged", revision };
-  if (state.stage === "commenting")
-    return { ...state, stage: "commented", comment: issue.comment };
-  if (state.stage === "reopening") return { ...state, stage: "regression" };
-  return state;
+  if (checkCI) {
+    const inventory = prior.ci ?? pr.ci;
+    const { path, branch } = destination(ctx.record.id);
+    // Keep new obligations even when a subsequent read fails. Never replace
+    // the approved inventory or forget a pending write while reconciling.
+    const fresh = hosted.parse(
+      observeCI(
+        path,
+        branch,
+        pr.candidate,
+        pr.number,
+        () => {
+          if (pull(ctx, pr) !== revision) throw Error();
+        },
+        inventory.expected,
+        inventory.seen,
+        (ci) => ctx.save({ ...prior, ci }),
+      ),
+    );
+    ctx.save({ ...prior, ci: fresh });
+    if (JSON.stringify(fresh) !== JSON.stringify(pr.ci)) throw Error();
+  }
+  return verify();
 }
 
-async function verify(ctx: Context, revision: string, recheck = false) {
+async function verify(ctx: Context, previous: State) {
+  const revision = sha.parse(previous.revision);
+  const recheck = previous.stage === "done" || previous.stage === "failed";
+  ctx.authorize();
+  const start = Date.now();
+  const running: State = recheck
+    ? previous
+    : { stage: "checking", revision, ci: previous.ci };
+  const spent = ctx.save(running, start).elapsedMs;
+  const remaining = () => ctx.seconds * 1000 - spent - (Date.now() - start);
+  try {
+    if (remaining() <= 0) throw Error();
+    return await checkMerge(ctx, revision, recheck, remaining);
+  } finally {
+    ctx.save(previous);
+  }
+}
+
+async function checkMerge(
+  ctx: Context,
+  revision: string,
+  recheck: boolean,
+  remaining: () => number,
+) {
   const { target, record, current } = ctx;
   const path = join(
     dirname(destination(record.id).path),
     recheck ? "recheck" : "integrated",
   );
-  ctx.authorize();
-  if (!recheck) ctx.save({ stage: "checking", revision });
   if (git(target, "for-each-ref", "--format=%(refname)", "refs/replace"))
     throw Error();
   fetchBase(target, project.base, revision);
@@ -240,9 +300,6 @@ async function verify(ctx: Context, revision: string, recheck = false) {
     verifyContents(path, revision);
   }
   clean();
-  const start = Date.now();
-  const remaining = () =>
-    ctx.seconds * 1000 - current.elapsedMs - (Date.now() - start);
   const checks = [];
   for (const check of ctx.policy.checks) {
     if (remaining() <= 0) throw Error();
@@ -255,6 +312,7 @@ async function verify(ctx: Context, revision: string, recheck = false) {
     );
   }
   clean();
+  if (remaining() <= 0) throw Error();
   return checks;
 }
 
@@ -278,10 +336,9 @@ function update(
     method === "POST" ? issue + "/comments" : issue,
     ...fields,
   ]);
-  return reconcileIntegration({
-    ...ctx,
-    current: { ...ctx.current, integration: state },
-  });
+  const result = reconcileIntegration(ctx, state, false);
+  if (!result) throw Error();
+  return result;
 }
 
 export async function integrate(ctx: Context) {
@@ -312,14 +369,12 @@ export async function integrate(ctx: Context) {
     const revision = pull(ctx, pr) ?? merge(ctx, pr);
     state = { stage: "merged", revision };
   }
-  const reconcile = (value: State) =>
-    reconcileIntegration({
-      ...ctx,
-      current: { ...current, integration: value },
-    });
-  state = reconcile(state);
+  const observed = reconcileIntegration(ctx, state, false);
+  if (!observed) throw Error();
+  state = observed;
   if (regression) {
-    const checks = await verify(ctx, sha.parse(state.revision), true);
+    if (state.stage !== "done" && state.stage !== "failed") throw Error();
+    const checks = await verify(ctx, state);
     // A nonzero process exit, outage or malformed response never certifies a regression.
     if (
       !checks.some(
@@ -329,7 +384,7 @@ export async function integrate(ctx: Context) {
       )
     )
       throw Error();
-    reconcile(state);
+    reconcileIntegration(ctx, state, false);
     if (state.stage === "failed")
       return ctx.save({ ...state, stage: "regression", regression: checks });
     const reopened = update(
@@ -346,16 +401,16 @@ export async function integrate(ctx: Context) {
   if (state.stage === "merged" || state.stage === "checking") {
     const revision = sha.parse(state.revision);
     ctx.save(state);
-    const checks = await verify(ctx, revision);
+    const checks = await verify(ctx, state);
     if (JSON.stringify(checks) !== JSON.stringify(current.review?.checks))
       return ctx.save({ stage: "failed", revision, checks });
     const checked: State = { stage: "commenting", revision, checks };
-    reconcile(state);
+    reconcileIntegration(ctx, state);
     state = update(ctx, checked, "POST", "-f", "body=" + summary(pr, checked));
   }
   if (state.stage === "commented") {
     ctx.save(state);
-    reconcile(state);
+    reconcileIntegration(ctx, state);
     state = update(
       ctx,
       { ...state, stage: "closing" },

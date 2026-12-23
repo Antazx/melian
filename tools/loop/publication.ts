@@ -241,19 +241,28 @@ export function reconcilePublication(
   return identify(matches[0], record, state);
 }
 
+export function verifyCandidate(
+  target: string,
+  id: string,
+  current: Checkpoint,
+) {
+  const { path, branch } = destination(id);
+  if (git(target, "for-each-ref", "--format=%(refname)", "refs/replace"))
+    throw Error();
+  verifyTree(target, path, "refs/heads/" + branch, current.candidate);
+  verifyContents(path, current.candidate);
+  if (git(path, "rev-parse", "HEAD^{tree}") !== current.tree) throw Error();
+}
+
 export function publish(ctx: Context): Checkpoint {
   const { record, current, target, authorize, save } = ctx;
   const { branch, path } = destination(record.id);
-  const { candidate, tree } = current;
+  const { candidate } = current;
   const body = summary(current, record.revision);
   function verify() {
-    if (git(target, "for-each-ref", "--format=%(refname)", "refs/replace"))
-      throw Error();
     checkBranchAccess(branch);
     authorize();
-    verifyTree(target, path, "refs/heads/" + branch, candidate);
-    verifyContents(path, candidate);
-    if (git(path, "rev-parse", "HEAD^{tree}") !== tree) throw Error();
+    verifyCandidate(target, record.id, current);
     guard();
   }
   let state = current.publication;

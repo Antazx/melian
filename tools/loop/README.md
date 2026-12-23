@@ -412,7 +412,11 @@ base and the **merge SHA**. Results must match the independent review.
 Explicit bootstrap gaps stay unavailable. The fixed comment identifies
 the PR, revisions, checks by criterion, limitations and closure reason.
 The runner confirms the author, exact comment and ID before closing #3
-as completed, then reads the state back. Only `next: complete` indicates
+as completed, then confirms the operator and records the closure timestamp.
+A different closer or a subsequent change of closure time blocks recovery.
+The runner also refreshes hosted checks before the comment, before closure
+and during recovery, including after an external merge. It retains newly
+observed obligations even if the next API call fails. Only `next: complete` indicates
 verified closure. The parent and other tickets remain untouched.
 
 After interruption, use `resume MISSION_UUID /absolute/path/to/clone`
@@ -432,6 +436,8 @@ This rechecks the verified merge in a separate `recheck` checkout. At
 least one previously passing check must finish normally and return the
 same strict revision and criteria envelope with `"result":"failed"`.
 An unavailable tool, process error or timeout cannot trigger reopening.
+Integration checks and rechecks share the mission budget. An interrupted
+check is charged through its first recovery observation.
 Confirmation preserves both results, suspends the mission and reopens
 only #3 if the runner had closed it. A nonzero exit indicates the
 suspension. Investigate and prepare a separately authorized correction

@@ -16,7 +16,7 @@ import {
   reconcileExecution,
   progress,
   savePublication,
-  saveIntegration,
+  integrationWriter,
 } from "./implementation";
 import { reviewInstructions } from "./review";
 
@@ -132,6 +132,8 @@ function verifyIssue(
     pull_request: z.never().optional(),
     state: closure ? z.enum(["open", "closed"]) : z.literal("open"),
     state_reason: z.string().nullable().optional(),
+    closed_by: githubFields({ login: z.string() }).nullable().optional(),
+    closed_at: z.iso.datetime().nullable().optional(),
     assignees: owner
       ? z.tuple([githubFields({ login: z.literal(owner) })])
       : z.array(z.never()),
@@ -143,7 +145,12 @@ function verifyIssue(
     !/^## Acceptance criteria\s+[-*] \[ \] \S/m.test(issue.body)
   )
     throw Error();
-  if (issue.state === "closed" && issue.state_reason !== "completed")
+  if (
+    issue.state === "closed" &&
+    (issue.state_reason !== "completed" ||
+      issue.closed_by?.login !== owner ||
+      !issue.closed_at)
+  )
     throw Error();
   let comment: number | undefined;
   const comments = z
@@ -301,7 +308,10 @@ function observeIntegration(root: string, record: Mission, summary?: string) {
     throw Error();
   return {
     tip: observed.record.revision,
-    closed: observed.issue.state === "closed",
+    closedAt:
+      observed.issue.state === "closed"
+        ? (observed.issue.closed_at ?? undefined)
+        : undefined,
     comment: observed.comment,
   };
 }
@@ -564,7 +574,7 @@ async function runOperation(db: Database, args: string[]) {
         },
         observe: (summary) => observeIntegration(root, record, summary),
         refresh: (state) => savePublication(db, checkpoint, state),
-        save: (state) => saveIntegration(db, checkpoint, state),
+        save: integrationWriter(db, checkpoint),
       });
       clearTrackerWait();
       if (result.next !== "complete") process.exitCode = 1;
@@ -789,18 +799,27 @@ function controlMission(
       const root = verifyTarget(target);
       if (hash(root) !== record.target) throw Error();
       const current = progress(db);
-      if (current?.integration) {
+      if (
+        current &&
+        (current.integration ||
+          (current.next === "human-review" &&
+            verifyGrants(record).permissions?.includes("integrate")))
+      ) {
         if (reviewed || phase !== "prepared") throw Error();
+        const save = integrationWriter(db, current);
         const state = reconcileIntegration({
           current,
           record,
+          save,
           observe: (summary) => observeIntegration(root, record, summary),
         });
-        reconcile = () => {
-          saveIntegration(db, current, state);
-          return true;
-        };
-      } else {
+        if (state)
+          reconcile = () => {
+            save(state);
+            return true;
+          };
+      }
+      if (!reconcile) {
         const observed = snapshot(
           root,
           phase === "eligible" ? undefined : record.account,

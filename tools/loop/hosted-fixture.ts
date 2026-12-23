@@ -97,6 +97,11 @@ if (method === "PATCH" && route === repo + "/issues/3") {
     ...z.looseObject({}).parse(read("ticket")),
     state: value("state"),
     state_reason: value("state_reason"),
+    closed_by:
+      value("state") === "closed"
+        ? { login: marked("foreign-close") ? "other" : "operator" }
+        : null,
+    closed_at: value("state") === "closed" ? new Date().toISOString() : null,
   };
   writeFileSync(file("ticket"), JSON.stringify(ticket));
   if (
@@ -106,6 +111,8 @@ if (method === "PATCH" && route === repo + "/issues/3") {
   respond(ticket);
 }
 if (method === "gate") {
+  const retarget = marked("retarget") && marked("first-gate");
+  writeFileSync(file("first-gate"), "");
   respond({
     data: {
       repository: {
@@ -114,6 +121,8 @@ if (method === "gate") {
         viewerPermission: "WRITE",
         pullRequest: {
           id: "PR_42",
+          baseRefName: retarget ? "other" : "develop",
+          headRefName: pull().head.ref,
           baseRefOid: revision("develop"),
           headRefOid: revision(pull().head.ref),
           mergeable: "MERGEABLE",

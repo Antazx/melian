@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { z } from "zod";
+import { runAt } from "./fixture";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { candidate, passing } from "./candidate";
@@ -101,7 +104,9 @@ test("recover after merge, evidence and closure, without repeating a write", () 
     next: "complete",
   });
   expect(p.integrate().code).toBe(0);
+  const before = JSON.parse(p.run("status").out).elapsedMs;
   expect(p.integrate("--confirm-regression", revision).code).toBe(1);
+  expect(JSON.parse(p.run("status").out).elapsedMs).toBeGreaterThan(before);
   expect(p.calls()).not.toContain("state=open");
   expect(p.calls().match(/PUT .*\/merge/g)).toHaveLength(1);
   expect(p.calls().match(/POST .*\/issues\/3\/comments/g)).toHaveLength(1);
@@ -162,7 +167,13 @@ test("external merge needs no second merge, regression needs explicit confirmati
   exit 0;;
 esac
 ${passing}`);
+  expect(p.run("pause", p.id).code).toBe(0);
   const revision = p.external();
+  const resumed = p.run("resume", p.id, p.target);
+  expect(resumed.code).toBe(0);
+  expect(JSON.parse(resumed.out)).toMatchObject({
+    integration: { stage: "merged", revision },
+  });
   expect(p.integrate().code).toBe(0);
   expect(p.calls()).not.toContain("PUT ");
   const confirm = (sha: string) => p.integrate("--confirm-regression", sha);
@@ -199,4 +210,108 @@ test("a successful hosted merge still requires the operator's unchanged evidence
   expect(p.integrate().code).toBe(0);
   expect(p.posts()).toBe(3);
   expect(p.calls().match(/PUT .*\/merge/g)).toHaveLength(1);
+  const ticket = JSON.parse(readFileSync(p.ticket, "utf8"));
+  writeFileSync(
+    p.ticket,
+    JSON.stringify({ ...ticket, closed_at: "2020-01-01T00:00:00Z" }),
+  );
+  expect(p.run("resume", p.id, p.target).code).toBe(1);
+  expect(p.calls()).not.toContain("state=open");
+}, 60000);
+
+test("a retarget on the final gate blocks an otherwise identical base SHA", () => {
+  const p = ready();
+  p.signal("retarget");
+  expect(p.approve().code).toBe(1);
+  expect(p.calls().match(/query Integration /g)).toHaveLength(2);
+  expect(p.calls()).not.toContain("PUT ");
+}, 60000);
+
+test("new failed checks on an external merge cannot disappear on recovery", () => {
+  const p = ready();
+  p.external();
+  p.signal("required");
+  p.signal("failed");
+  expect(p.integrate().code).toBe(1);
+  p.signal("disappeared");
+  expect(p.run("resume", p.id, p.target).code).toBe(1);
+  expect(p.integrate().code).toBe(1);
+  expect(p.posts()).toBe(2);
+  expect(p.calls()).not.toContain("PATCH ");
+}, 60000);
+
+test("a late check obligation after an interrupted comment blocks closing", () => {
+  const p = ready();
+  p.external();
+  p.signal("interrupt-comment");
+  p.integrate();
+  p.signal("required");
+  expect(p.run("resume", p.id, p.target).code).toBe(1);
+  expect(p.integrate().code).toBe(1);
+  expect(p.posts()).toBe(3);
+  expect(p.calls()).not.toContain("PATCH ");
+}, 60000);
+
+test("an ambiguous close by another actor cannot authorize a reopen", () => {
+  const p = ready();
+  p.external();
+  p.signal("foreign-close");
+  p.signal("interrupt-close");
+  p.integrate();
+  expect(p.run("resume", p.id, p.target).code).toBe(1);
+  expect(p.integrate().code).toBe(1);
+  expect(p.calls()).not.toContain("state=open");
+}, 60000);
+
+test("interrupted checkouts charge elapsed time before retry", () => {
+  const p = ready();
+  const before = JSON.parse(p.run("status").out).elapsedMs;
+  p.external();
+  p.signal("interrupt-tree");
+  p.integrate();
+  const resumed = runAt(p, Date.now() + 61_000, "resume", p.id, p.target);
+  expect(resumed.exitCode).toBe(0);
+  expect(JSON.parse(resumed.stdout.toString()).elapsedMs).toBeGreaterThan(
+    before + 60_000,
+  );
+  expect(p.integrate().code).toBe(1);
+  expect(p.posts()).toBe(2);
+}, 60000);
+
+test("an inconsistent stage, missing proof of closure or next action cannot report completion", () => {
+  const p = ready();
+  p.external();
+  expect(p.integrate().code).toBe(0);
+  using db = new Database(
+    join(
+      p.home,
+      "Library/Application Support/melian-loop/Antazx/melian/mission.sqlite",
+    ),
+  );
+  const { record } = z
+    .object({ record: z.string() })
+    .parse(
+      db
+        .query("SELECT record FROM execution ORDER BY rowid DESC LIMIT 1")
+        .get(),
+    );
+  const checkpoint = z
+    .looseObject({ integration: z.looseObject({}) })
+    .parse(JSON.parse(record));
+  for (const change of [
+    { integration: { stage: "done" } },
+    { integration: { ...checkpoint.integration, closedAt: undefined } },
+    { integration: { ...checkpoint.integration, comment: undefined } },
+    { next: "verify-integration" },
+  ]) {
+    const malformed = JSON.stringify({ ...checkpoint, ...change });
+    const proof = new Bun.CryptoHasher("sha256")
+      .update(malformed)
+      .digest("hex");
+    db.run("INSERT INTO execution(record,proof) VALUES (?,?)", [
+      malformed,
+      proof,
+    ]);
+    expect(p.run("status").code).toBe(1);
+  }
 }, 60000);
