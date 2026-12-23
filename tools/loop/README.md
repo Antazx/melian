@@ -1,4 +1,4 @@
-# Supervised mission through local implementation (#24–26)
+# Supervised mission and emergency controls (#24–27)
 
 Use a trusted runner checkout separate from the target clone. Run commands
 from this directory with a trusted PATH, HOME, Git configuration and gh
@@ -149,18 +149,22 @@ time between invocations are outside that timer. The approved policy, runner
 and skill contents are fingerprinted. A changed scope stops work. Do not
 change the policy under an active mission.
 
-**Supervision is required.** Only run with an authorized Codex session,
-trusted PATH, Git hooks and configuration in a controlled environment
-where candidate commands cannot access secrets, protected state, privileged
-tools or remote writes. Inspect project configuration first. The runner
-requests ephemeral Codex with apps, web search, nested agents and sandbox
-network disabled. The CLI receives HOME, a restricted command search path,
-the base SHA and a denial of Git transports. The runner puts its own
-`worker-bin` first on PATH to deny gh and allow only observational Git
-commands. These guards do not cover absolute executable paths, shell
-overrides or alternate clients. They cannot prove OS isolation, block
-access to every file under HOME or verify termination of descendants. Keep unattended operation disabled. Use only disposable
-synthetic targets until the environment has been independently verified.
+**Supervision is required.** The macOS runner launches the entire worker
+under `/usr/bin/sandbox-exec` with a deny-by-default profile. It supplies
+a separate scratch HOME next to the worktree and a fixed PATH. It permits
+reads of the candidate, approved executable, runner dependencies, guards
+and system libraries and tools. Only the scratch directory and exact
+approved files in existing directories are writable. Diagnosis has scratch
+access only. Do not put credentials in any of these locations. Git metadata
+in the main clone, the operator's HOME, network and credential services
+are outside the grant. The runner independently stages and checks the tree.
+The worker cannot rely on Git commands needing the main clone.
+
+Use only disposable synthetic targets and a trusted runner, PATH, clone,
+hooks, Git configuration and gh session. No fallback runs the worker if
+the native profile cannot be applied. A networked, authenticated Codex
+session is **not supported** under this profile. The tests exercise a local
+process substitute. Unattended execution remains disabled.
 
 After claim, check the UUID, worktree and base. Each command runs once.
 
@@ -206,6 +210,62 @@ monetary cost are unavailable. Status is a local checkpoint.
 ./loop implement MISSION_UUID /absolute/path/to/clone --supervised diagnose
 ./loop implement MISSION_UUID /absolute/path/to/clone --supervised correct CANDIDATE_SHA 'Sanitized finding'
 ```
+
+## Authorization and incidents
+
+The private directory and policy must belong to the runner user and exclude
+group and other access. Optional `permissions` in policy.json narrows the
+existing supervised commands. For example, `["claim","implement"]` excludes
+diagnosis and commit. An empty list denies all four. An implementation grant
+is still required for every operation after preparation. Set
+`MELIAN_LOOP_READ_ONLY=1` to veto mission work at runtime. Supplying any
+value denies these operations. The operator can always stop the runner.
+
+```sh
+./loop emergency-stop
+./loop status
+./loop audit
+./loop reactivate INCIDENT_UUID --resolved
+```
+
+Emergency stop persists in the project's private `control.sqlite` even
+before start. It does not need the mission lock or the worker's cooperation.
+An independent local supervisor checks for a stop or loss of the CLI
+every 50 ms during execution and kills the controlled process group.
+The supervisor bounds report size to 64 KiB and stops waiting for output
+250 ms after the worker exits. The OS profile still applies to descendants.
+Termination of processes that leave the group is unverified. Keep unattended
+work disabled and inspect the environment before resuming.
+A stop blocks subsequent dispatch, remote writes and Git mutations. An
+already submitted request can still land. Inspect status and reconcile the
+last intent before continuing. Inspect preserved edits and verify the
+original policy. Treat a suspected disclosure as an incident and resolve
+it outside the runner before attesting resolution with the exact current
+incident ID. For an existing mission, reactivation takes the mission lock
+and commits the state change and audit decision together. It never restarts work.
+A blocked checkpoint still needs inspection. An interrupted implementation
+with verifiable edits can resume from a supervised handoff.
+
+Audit returns validated decisions and outcomes in order. An allowed command
+can still fail or wait for a provider. Reconcile pending or unconfirmed
+outcomes before taking further action.
+Reports can signal an incident with a strict object such as
+`{"kind":"incident","reason":"secret-exposure"}`. Other codes are
+`tampering` and `unauthorized-effect`. Invalid worker reports suspend work.
+No command authorizes publication or accepts shell instructions as grants.
+
+### Delivery review (#27)
+
+Run the provision and test commands above on macOS ARM64 outside any
+sandbox that prevents applying the native worker profile. Run the same Bun
+binary with `test authority.test.ts` to exercise live process interruption,
+injected instructions, alternate paths, identity drift, policy changes,
+loss of the CLI, audit failure and redaction. The simulated worker runs
+the pinned TypeScript compiler with Bun's JIT disabled inside the profile.
+No real account, mail, hosted CI, provider usage or cost was measured.
+One supervised consumer still needs the internal serial runner. Revisit
+[ADR 0009](../../docs/adr/0009-keep-development-tools-extractable.md) at the
+next delivery. Verify a separate provider boundary before any live pilot.
 
 ### Delivery review (#26)
 

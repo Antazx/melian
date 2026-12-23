@@ -1,13 +1,8 @@
 import type { Database } from "bun:sqlite";
-import { destination, git, verifyTree } from "./worktree";
+import { destination, git, writeGit, verifyTree } from "./worktree";
+import { guard, suspended, rejectIncident, Denied } from "./authority";
 import { z } from "zod";
-import {
-  accessSync,
-  constants,
-  readFileSync,
-  lstatSync,
-  realpathSync,
-} from "node:fs";
+import { readFileSync, lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
 const primarySkills = [
@@ -34,7 +29,7 @@ export const implementationPolicy = z.strictObject({
       z
         .string()
         .regex(
-          /^(?!.*(?:^|\/)\.git(?:\/|$))(?!.*(?:^|\/)\.{1,2}(?:\/|$))[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/,
+          /^(?!.*(?:^|\/)\.git(?:\/|$))(?!.*(?:^|\/)\.{1,2}(?:\/|$))[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/i,
         ),
     )
     .min(1)
@@ -218,17 +213,27 @@ export function progress(db: Database): Checkpoint | undefined {
   )
     return;
   const row = db
-    .query("SELECT record FROM execution ORDER BY rowid DESC LIMIT 1")
+    .query("SELECT * FROM execution ORDER BY rowid DESC LIMIT 1")
     .get();
   if (!row) return;
-  return checkpoint.parse(
-    JSON.parse(z.strictObject({ record: z.string() }).parse(row).record),
-  );
+  const saved = z
+    .strictObject({
+      record: z.string(),
+      recorded_at: z.number(),
+      proof: z.string().optional(),
+    })
+    .parse(row);
+  // Earlier snapshots remain readable. Their frozen policy cannot authorize writes.
+  if (saved.proof !== undefined && saved.proof !== fingerprint(saved.record))
+    rejectIncident("tampering");
+  return checkpoint.parse(JSON.parse(saved.record));
 }
 
 function save(db: Database, current: Checkpoint): Checkpoint {
-  db.run("INSERT INTO execution(record) VALUES (?)", [
-    JSON.stringify(checkpoint.parse(current)),
+  const record = JSON.stringify(checkpoint.parse(current));
+  db.run("INSERT INTO execution(record,proof) VALUES (?,?)", [
+    record,
+    fingerprint(record),
   ]);
   return current;
 }
@@ -240,61 +245,49 @@ function invoke(
   timeout: number,
   diagnose: boolean,
   base: string,
+  files: string[],
 ) {
-  const guards = join(import.meta.dir, "worker-bin");
-  for (const name of ["git", "gh"]) {
-    const command = join(guards, name);
-    if (!lstatSync(command).isFile()) throw Error();
-    accessSync(command, constants.X_OK);
-  }
-  const workerPath = guards + ":" + process.env["PATH"];
-  const result = Bun.spawnSync(
-    [
-      "codex",
-      "exec",
-      "--ephemeral",
-      "--ignore-user-config",
-      "--no-subagents",
-      "--disable",
-      "multi_agent_v2",
-      "--disable",
-      "apps",
-      "-c",
-      'web_search="disabled"',
-      "--sandbox",
-      diagnose ? "read-only" : "workspace-write",
-      "-c",
-      "sandbox_workspace_write.network_access=false",
-      "-c",
-      'shell_environment_policy.inherit="none"',
-      "-c",
-      "shell_environment_policy.set.PATH=" + JSON.stringify(workerPath),
-      "-c",
-      "shell_environment_policy.set.MELIAN_BASE=" + JSON.stringify(base),
-      "-c",
-      'shell_environment_policy.set.GIT_ALLOW_PROTOCOL=""',
-      "-",
-    ],
+  guard();
+  const worker = Bun.spawnSync(
+    [process.execPath, "--no-install", join(import.meta.dir, "isolation.ts")],
     {
-      cwd: path,
-      env: {
-        HOME: process.env["HOME"],
-        PATH: workerPath,
-        MELIAN_BASE: base,
-        GIT_ALLOW_PROTOCOL: "",
-      },
-      stdin: Buffer.from(prompt),
+      stdin: Buffer.from(
+        JSON.stringify({
+          parent: process.pid,
+          path,
+          prompt,
+          timeout,
+          diagnose,
+          base,
+          files,
+        }),
+      ),
       stderr: "ignore",
-      timeout,
-      killSignal: "SIGKILL",
     },
   );
-  if (result.exitCode !== 0) return undefined;
-  return reply.parse(JSON.parse(result.stdout.toString()));
+  const output = worker.stdout.toString();
+  if (worker.exitCode !== 0 && !output) return;
+  let value: unknown;
+  try {
+    value = JSON.parse(output);
+  } catch {
+    rejectIncident("unauthorized-effect");
+  }
+  const warning = z
+    .strictObject({
+      kind: z.literal("incident"),
+      reason: z.enum(["secret-exposure", "tampering", "unauthorized-effect"]),
+    })
+    .safeParse(value);
+  if (warning.success) rejectIncident(warning.data.reason);
+  const parsed = reply.safeParse(value);
+  if (!parsed.success) rejectIncident("unauthorized-effect");
+  if (worker.exitCode === 0) return parsed.data;
+  return;
 }
 
 function pending(path: string, files: string[]) {
-  if (git(path, "diff", "--cached", "--name-only")) throw Error();
+  if (git(path, "diff", "--cached", "--name-only")) rejectIncident("tampering");
   const changed = git(
     path,
     "ls-files",
@@ -307,10 +300,14 @@ function pending(path: string, files: string[]) {
     .filter(Boolean);
   const hash = new Bun.CryptoHasher("sha256");
   for (const file of changed) {
-    if (!files.includes(file)) throw Error();
+    if (!files.includes(file)) rejectIncident("unauthorized-effect");
     const full = join(path, file);
     const info = lstatSync(full, { throwIfNoEntry: false });
-    if (info && (!info.isFile() || realpathSync(full) !== full)) throw Error();
+    if (
+      info &&
+      (!info.isFile() || info.nlink !== 1 || realpathSync(full) !== full)
+    )
+      rejectIncident("tampering");
     hash.update(JSON.stringify([file, info?.mode, info?.size]));
     if (info) hash.update(readFileSync(full));
   }
@@ -319,7 +316,7 @@ function pending(path: string, files: string[]) {
 
 function stage(path: string, files: string[], changed: string[]) {
   if (!changed.length) throw Error();
-  git(path, "--literal-pathspecs", "add", "--", ...changed);
+  writeGit(path, "--literal-pathspecs", "add", "--", ...changed);
   const staged = git(
     path,
     "diff",
@@ -332,7 +329,7 @@ function stage(path: string, files: string[], changed: string[]) {
     .filter(Boolean);
   if (!staged.length || staged.some((file) => !files.includes(file)))
     throw Error();
-  return git(path, "write-tree");
+  return writeGit(path, "write-tree");
 }
 
 function confirm(
@@ -342,18 +339,20 @@ function confirm(
   requested: string,
   record: Assignment,
   verify: (head: string) => void,
+  permit: (evidence: string) => void,
 ) {
   if (previous.tree !== requested || !previous.evidence) throw Error();
   if (previous.reason === "proposed") {
     verify(previous.candidate);
     if (
-      git(path, "write-tree") !== requested ||
+      writeGit(path, "write-tree") !== requested ||
       git(path, "diff", "--name-only") ||
       git(path, "ls-files", "--others", "--exclude-standard")
     )
-      throw Error();
+      rejectIncident("tampering");
+    permit(requested);
     save(db, { ...previous, reason: "committing", next: "reconcile-commit" });
-    git(
+    writeGit(
       path,
       "commit",
       "-m",
@@ -382,9 +381,13 @@ function confirm(
 function fingerprint(text: string) {
   return new Bun.CryptoHasher("sha256").update(text).digest("hex");
 }
-function authorize(args: string[], previous: Checkpoint | undefined) {
+function authorize(
+  args: string[],
+  previous: Checkpoint | undefined,
+  diagnose: boolean,
+) {
   if (args[0] !== "--supervised") throw Error();
-  if (args[1] === "diagnose") {
+  if (diagnose) {
     if (args.length !== 2 || previous?.next !== "independent-diagnosis")
       throw Error();
     return;
@@ -415,9 +418,10 @@ export function execute(
   db: Database,
   target: string,
   record: Assignment,
-  command: "implement" | "commit",
+  command: "implement" | "diagnose" | "commit",
   args: string[],
   checkScope: () => Scope,
+  permit: (evidence: string) => void,
 ): Checkpoint {
   const saved = progress(db);
   const previous = saved?.prior
@@ -426,14 +430,15 @@ export function execute(
   const { path, branch } = destination(record.id);
   const verify = (head: string) =>
     verifyTree(target, path, "refs/heads/" + branch, head);
-  const diagnose = args[1] === "diagnose";
+  const diagnose = command === "diagnose";
 
   const returnedFinding =
-    command === "implement" ? authorize(args, previous) : undefined;
+    command === "commit" ? undefined : authorize(args, previous, diagnose);
   let scope: Scope;
   try {
     scope = checkScope();
   } catch (error) {
+    if (error instanceof Denied) throw error;
     const current = previous ?? {
       candidate: record.revision,
       skills: [],
@@ -453,12 +458,21 @@ export function execute(
   const { policy, title, specification } = scope;
   if (command === "commit") {
     if (!previous || args.length !== 1) throw Error();
-    return confirm(db, path, previous, sha.parse(args[0]), record, verify);
+    return confirm(
+      db,
+      path,
+      previous,
+      sha.parse(args[0]),
+      record,
+      verify,
+      permit,
+    );
   }
 
   const candidate = previous?.candidate ?? record.revision;
   verify(candidate);
-  if (pending(path, policy.files).edits !== previous?.edits) throw Error();
+  if (pending(path, policy.files).edits !== previous?.edits)
+    rejectIncident("tampering");
   const acceptance = specification
     .split(/^## Acceptance criteria\s*$/m)[1]
     ?.split(/^## /m)[0]
@@ -485,7 +499,7 @@ export function execute(
     return save(db, { ...active, reason: "budget" });
   const task = diagnose
     ? 'Independent read-only diagnosis only. Never delegate, modify files, or contact services. Return only {"kind":"diagnosed","finding":"configuration"} with finding configuration, implementation, test or inconclusive.'
-    : "Follow $loop-implement. Its constraints and JSON response contract override supporting skill examples. Never delegate, use remote services or write Git metadata. Supply handoff as JSON only.";
+    : 'Follow $loop-implement. Its constraints and JSON response contract override supporting skill examples. Never delegate, use remote services or write Git metadata. The runner verifies HEAD and Git metadata independently. If a required check is inaccessible, report the gap. Return only JSON. Report suspected incidents as {"kind":"incident","reason":"secret-exposure"} with reason secret-exposure, tampering or unauthorized-effect.';
   const prompt =
     active.skills
       .map((name) => "$" + name + "\n" + instructions[name])
@@ -512,22 +526,39 @@ export function execute(
       },
       recovery: previous ?? null,
     });
+  permit(candidate);
   save(db, active);
   const start = performance.now();
   const elapsed = () => Math.ceil(performance.now() - start);
   try {
-    const result = invoke(path, prompt, remaining, diagnose, record.revision);
+    const result = invoke(
+      path,
+      prompt,
+      remaining,
+      diagnose,
+      record.revision,
+      policy.files,
+    );
     const duration = elapsed();
     const current = { ...active, elapsedMs: active.elapsedMs + duration };
     if (duration >= remaining)
       return save(db, { ...current, reason: "budget" });
     verify(candidate);
     const observed = pending(path, policy.files);
+    if (!diagnose && suspended()?.incident === "emergency-stop")
+      return save(db, {
+        ...current,
+        reason: "handoff",
+        next: "supervised-implementation",
+        resume: "verify",
+        edits: observed.edits,
+      });
     if ((diagnose && observed.edits !== previous?.edits) || !result)
       throw Error();
     try {
       checkScope();
     } catch (error) {
+      if (error instanceof Denied) throw error;
       return save(db, {
         ...current,
         reason: error instanceof TrackerUnavailable ? "connectivity" : "scope",
@@ -535,7 +566,7 @@ export function execute(
     }
     verify(candidate);
     const { changed, edits } = pending(path, policy.files);
-    if (edits !== observed.edits) throw Error();
+    if (edits !== observed.edits) rejectIncident("tampering");
     return resolveReport(db, current, result, {
       path,
       diagnose,
@@ -545,12 +576,13 @@ export function execute(
       criteria: acceptance.length,
       duration,
     });
-  } catch {
+  } catch (error) {
     save(db, {
       ...active,
       reason: "blocked",
       elapsedMs: active.elapsedMs + elapsed(),
     });
+    if (error instanceof Denied) throw error;
     throw Error();
   }
 }
@@ -628,7 +660,7 @@ function resolveReport(
       });
     }
     case "ready": {
-      if (result.acceptance.length !== criteria) throw Error();
+      if (result.acceptance.length !== criteria) rejectIncident("tampering");
       const tree = stage(path, policy.files, changed);
       return save(db, {
         ...current,
