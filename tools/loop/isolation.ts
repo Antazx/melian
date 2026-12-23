@@ -1,4 +1,4 @@
-import { guard } from "./authority";
+import { guard, workerLock } from "./authority";
 import { z } from "zod";
 import {
   accessSync,
@@ -95,6 +95,7 @@ async function supervise(): Promise<number> {
     accessSync(command, constants.X_OK);
   }
   const workerPath = guards + ":/usr/bin:/bin";
+  using lock = workerLock();
   const worker = isolatedWorker(path, files, diagnose);
   guard();
   if (process.ppid !== parent) throw Error();

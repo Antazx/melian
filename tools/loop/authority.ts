@@ -64,13 +64,51 @@ export function initializeControl(): void {
   guard();
 }
 
-export function guard(): void {
+export function workerLock(): Database {
+  const path = join(directory, "worker.lock.sqlite");
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (info && (!info.isFile() || info.nlink !== 1)) throw Error();
+  const lock = new Database(path, { create: true });
+  lock.run("BEGIN IMMEDIATE");
+  return lock;
+}
+
+export const missionFile = join(directory, "mission.sqlite");
+const hold = z.enum([
+  "paused",
+  "stopped",
+  "resumed",
+  "recovered",
+  "unverified",
+]);
+export function held(db: Database) {
+  if (
+    !db
+      .query(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='operator_control'",
+      )
+      .get()
+  )
+    return;
+  const row = db
+    .query("SELECT decision FROM operator_control ORDER BY rowid DESC LIMIT 1")
+    .get();
+  if (!row) return;
+  const { decision } = z.strictObject({ decision: hold }).parse(row);
+  return decision === "resumed" ? undefined : decision;
+}
+
+export function guard(ignoreHold = false): void {
   if (
     !lstatSync(file, { throwIfNoEntry: false }) &&
     lstatSync(join(directory, "mission.sqlite"), { throwIfNoEntry: false })
   )
     rejectIncident("tampering");
   if (suspended()) throw new Denied("suspended");
+  if (!ignoreHold && lstatSync(missionFile, { throwIfNoEntry: false })) {
+    using db = new Database(missionFile, { readonly: true });
+    if (held(db)) throw new Denied("suspended");
+  }
 }
 
 // Independent of both the claim writer lock and the candidate checkout.
@@ -140,6 +178,9 @@ const entry = z.strictObject({
     "unknown",
     "emergency-stop",
     "reactivate",
+    "pause",
+    "stop",
+    "resume",
   ]),
   policy: digest,
   revision: sha,
@@ -165,6 +206,8 @@ const entry = z.strictObject({
     "diagnosed",
     "handoff",
     "stopped",
+    "paused",
+    "resumed",
     "reactivated",
     "unconfirmed",
     "provider",
@@ -174,6 +217,7 @@ const entry = z.strictObject({
     "failed",
     "budget",
     "blocked",
+    "manual-changes",
   ]),
 });
 type Entry = z.infer<typeof entry>;
