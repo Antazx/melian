@@ -1,0 +1,19 @@
+version: 2
+# Keep security fixes independent of the weekly version batches.
+updates:
+  - package-ecosystem: npm
+    directories: ["/", "/tools/loop"]
+    schedule:
+      interval: weekly
+    groups:
+      routine:
+        applies-to: version-updates
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      routine:
+        applies-to: version-updates
+        patterns: ["*"]
