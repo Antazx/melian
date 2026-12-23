@@ -1,7 +1,11 @@
 import { api, githubFields, TrackerUnavailable } from "./github";
 import { report } from "./report";
 import { publish } from "./publication";
-import { integrate, reconcileIntegration } from "./integration";
+import {
+  integrate,
+  reconcileIntegration,
+  IntegrationBudgetExceeded,
+} from "./integration";
 import {
   git,
   verifyTree,
@@ -751,10 +755,10 @@ async function runOperation(db: Database, args: string[]) {
       ? "validated"
       : "invalid";
     if (error instanceof Denied) reason = error.reason;
-    const outcome =
-      error instanceof TrackerUnavailable && !pendingRemoteWrite(db)
-        ? "connectivity"
-        : "unconfirmed";
+    let outcome: "budget" | "connectivity" | "unconfirmed" = "unconfirmed";
+    if (error instanceof IntegrationBudgetExceeded) outcome = "budget";
+    if (error instanceof TrackerUnavailable && !pendingRemoteWrite(db))
+      outcome = "connectivity";
     recordDecision(db, record, action, reason, outcome, evidence);
     throw error;
   }

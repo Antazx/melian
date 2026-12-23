@@ -318,6 +318,10 @@ test("interrupted checkouts charge elapsed time before retry", () => {
   );
   expect(p.integrate().code).toBe(1);
   expect(p.posts()).toBe(2);
+  expect(JSON.parse(p.run("report").out)).toMatchObject({
+    waits: [{ operation: "integrate", outcome: "budget" }],
+    failures: [],
+  });
 }, 60000);
 
 test("an inconsistent stage, missing proof of closure or next action cannot report completion", () => {
@@ -357,3 +361,39 @@ test("an inconsistent stage, missing proof of closure or next action cannot repo
     expect(p.run("status").code).toBe(1);
   }
 }, 60000);
+
+for (const [effect, stage] of [
+  ["merge", "merging"],
+  ["close", "closing"],
+] as const) {
+  test(
+    "direct recovery preserves failed CI after interrupted " + effect,
+    () => {
+      const p = ready();
+      p.signal("interrupt-" + effect);
+      p.approve();
+      p.signal("required");
+      p.signal("failed");
+      expect(p.run("resume", p.id, p.target).code).toBe(1);
+      expect(JSON.parse(p.run("status").out)).toMatchObject({
+        integration: { stage, ci: { result: "failed" } },
+      });
+      if (effect === "close") expect(p.integrate().code).toBe(1);
+      p.signal("disappeared");
+      expect(p.integrate().code).toBe(1);
+      expect(JSON.parse(p.run("status").out)).toMatchObject({
+        integration: { stage, ci: { result: "missing" } },
+      });
+      expect(JSON.parse(p.run("report").out).integration).toMatchObject({
+        stage,
+        outcome: "unconfirmed",
+      });
+      expect(p.calls().match(/PUT .*\/merge/g)).toHaveLength(1);
+      expect(p.posts()).toBe(effect === "merge" ? 2 : 3);
+      expect(p.calls().match(/PATCH .*\/issues\/3 /g) ?? []).toHaveLength(
+        effect === "merge" ? 0 : 1,
+      );
+    },
+    60000,
+  );
+}

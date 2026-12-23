@@ -22,6 +22,8 @@ import {
   writeGit,
 } from "./worktree";
 
+export class IntegrationBudgetExceeded extends Error {}
+
 type Context = {
   record: { id: string; revision: string; account: string };
   current: Checkpoint;
@@ -220,7 +222,7 @@ export function reconcileIntegration(
     }
     if (issue.closedAt) throw Error();
     if (prior.stage === "merging")
-      return { stage: "merged" as const, revision };
+      return { ...prior, stage: "merged" as const, revision };
     if (prior.stage === "commenting")
       return {
         ...prior,
@@ -252,6 +254,7 @@ export function reconcileIntegration(
     );
     ctx.save({ ...prior, ci: fresh });
     if (JSON.stringify(fresh) !== JSON.stringify(pr.ci)) throw Error();
+    return { ...verify(), ci: fresh };
   }
   return verify();
 }
@@ -267,7 +270,7 @@ async function verify(ctx: Context, previous: State) {
   const spent = ctx.save(running, start).elapsedMs;
   const remaining = () => ctx.seconds * 1000 - spent - (Date.now() - start);
   try {
-    if (remaining() <= 0) throw Error();
+    if (remaining() <= 0) throw new IntegrationBudgetExceeded();
     return await checkMerge(ctx, revision, recheck, remaining);
   } finally {
     ctx.save(previous);
@@ -302,7 +305,7 @@ async function checkMerge(
   clean();
   const checks = [];
   for (const check of ctx.policy.checks) {
-    if (remaining() <= 0) throw Error();
+    if (remaining() <= 0) throw new IntegrationBudgetExceeded();
     checks.push(
       await validate(
         { path, base: record.revision, candidate: revision },
@@ -312,7 +315,7 @@ async function checkMerge(
     );
   }
   clean();
-  if (remaining() <= 0) throw Error();
+  if (remaining() <= 0) throw new IntegrationBudgetExceeded();
   return checks;
 }
 
@@ -369,7 +372,8 @@ export async function integrate(ctx: Context) {
     const revision = pull(ctx, pr) ?? merge(ctx, pr);
     state = { stage: "merged", revision };
   }
-  const observed = reconcileIntegration(ctx, state, false);
+  // Direct recovery must respect the same previously observed obligations as resume.
+  const observed = reconcileIntegration(ctx, state);
   if (!observed) throw Error();
   state = observed;
   if (regression) {
@@ -403,8 +407,8 @@ export async function integrate(ctx: Context) {
     ctx.save(state);
     const checks = await verify(ctx, state);
     if (JSON.stringify(checks) !== JSON.stringify(current.review?.checks))
-      return ctx.save({ stage: "failed", revision, checks });
-    const checked: State = { stage: "commenting", revision, checks };
+      return ctx.save({ ...state, stage: "failed", revision, checks });
+    const checked: State = { ...state, stage: "commenting", revision, checks };
     reconcileIntegration(ctx, state);
     state = update(ctx, checked, "POST", "-f", "body=" + summary(pr, checked));
   }
