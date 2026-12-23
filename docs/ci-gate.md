@@ -92,3 +92,87 @@ reports. Ordinary local runs use one shard per suite and no service or
 diagnostic retry. [Runner tests](../tools/ci/full.test.ts) exercise two and
 four synthetic shards through the gate. [Gate tests](../tools/ci/gate.test.ts)
 also exercise startup and retry with synthetic evidence.
+
+## Coverage and mandatory safety evidence
+
+Run `check:full` as above. Inspect `manifest.json` for the targets, merge base
+and required safety case, then `tests.json` or the numbered shard reports
+for the observed results.
+The runner accepts the named case only once, in its registered file, with
+assertions and a passing JUnit result. A skipped, missing or renamed case
+cannot be replaced by more passing tests or high coverage. The gate rebuilds
+the obligations for each shard and checks the reported case IDs and threshold
+decision independently of the runner's exit status.
+
+Each selected root worker writes LCOV to its own private home and runs
+the same control. Only the shard owning the safety test reports its ID.
+After all root shards pass, the last finisher reports the combined coverage.
+A line counts once per file and is covered if any shard hit it. A coverage
+shortfall blocks dependent jobs. The gate rejects a missing or duplicate
+aggregate. A failed or excluded suite cannot claim a complete measurement.
+
+The current case `ci-forced-false-negative` injects a synthetic message and
+a forced legitimate prediction into a digest-matched job report. The real
+gate must reject it with a fixed error and no sentinel in its output. The
+test guards Bun subprocess creation, Bun writes and fetch. It rejects the
+marker even in arguments, environment or standard input to permitted Git
+commands and checks for the file requested by the message. These are
+observable CI effects only. There is no mailbox, model, agent, notification
+or browser in this test.
+
+### What Bun measures
+
+The root test process runs a [control](../tools/ci/coverage-probe.ts) with
+only the true path taken. Bun 1.3.14 on macOS ARM64 reports one function
+called, three executable lines, two hits and no branch records. Missing, malformed or inconsistent
+LCOV or a changed control result blocks the job. Raw LCOV stays in the
+temporary job home. The current policy uses the following measures.
+
+| Measure | Target | Current decision |
+| --- | --- | --- |
+| Changed lines | 90% | Compare hits with all measured changed executable lines, without rounding. A shortfall fails even with partial data. |
+| Changed branches | 85% | `unavailable`. Require a probe that distinguishes both outcomes and verify branch mapping before enforcing. |
+| Critical validator and policy lines | 95% | `never-introduced`. Register the real product sources and require complete line evidence when introduced. |
+
+For `check:full`, the default base is the merge base of HEAD and the local
+`refs/remotes/origin/develop`. No fetch occurs. For a different base, export
+`MELIAN_COVERAGE_BASE` as its full 40-character commit SHA for both commands.
+An invalid explicit base blocks the run. Without default history, changed
+lines are `unavailable-no-base`, including on a clean HEAD. A total of zero
+means there is no percentage to report.
+
+For `check:affected` and its gate replay, `candidate.coverageBase` always
+matches `impact.mergeBase`, even on a stack. The full-run override is ignored.
+Incomplete history leaves the base null and changed lines unavailable.
+An excluded root suite keeps the mandatory safety IDs in its obligation.
+Its `not_affected` report has null counts and omits both safety and coverage.
+
+The denominator intersects Bun line records with added or modified lines
+in TypeScript sources, including untracked files. Tests, declarations,
+generated output, skills and the control fixture are excluded. The runner
+requests plain text diffs without color. A changed file with no readable
+hunks counts as unmeasured. Coverage from subprocesses launched inside
+individual tests is unavailable.
+Changed sources without line records, including the separately executed
+`tools/loop` and commands tested only by subprocess, increment
+`unmeasuredFiles`. A nonzero count means partial evidence. A successful
+run does not certify coverage of these files or either product.
+
+### Activating real safety checks
+
+When a product arrives, replace its `never-introduced` exclusion in the
+same change. Register required commands and files, map each case ID to its
+owning file in `safetyCases`, and test that deleting or skipping any one
+case blocks the gate. Keep the CI case separate. Run product commands at
+their own boundaries without importing product code into development tools.
+
+- **Local filter** — Require the six synthetic scenarios in
+  [AGENTS.md](../AGENTS.md), invalid events and model responses, timeouts,
+  restart and deduplication. Repeat the forced false negative through the
+  actual adapter. Check alerts, logs, memory, tools and outbound attempts.
+  Measure all registered validator and policy lines, including uncovered
+  files. Keep stub predictions separate from verified offline Laya runs.
+- **Static demo** — Require escaped text, inert links and tracking content,
+  no payload persistence, keyboard and accessibility checks, plus individual,
+  bulk and reset flows offline after initial load. Observe attempted requests
+  with browser instrumentation. Keep preview alerts separate from delivery.

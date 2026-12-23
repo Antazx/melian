@@ -83,6 +83,7 @@ function run() {
   )
     throw Error();
   const schema = evidenceFor(plan.obligations);
+  const checks: Pick<z.infer<typeof schema>, "coverage" | "safety"> = {};
   const jobs = plan.obligations.map((item) => {
     const row = schema.parse(read(join(dir, item.artifact)));
     const shard =
@@ -103,6 +104,14 @@ function run() {
       sample.reason !== row.reason
     )
       throw Error();
+    // A readiness failure can stop the gate before it checks the reports.
+    if (
+      metrics.gate !== "invalid_evidence" &&
+      metrics.gate !== "infrastructure_failure"
+    ) {
+      if (row.coverage) checks.coverage = row.coverage;
+      if (row.safety) (checks.safety ??= []).push(...row.safety);
+    }
     return {
       job: item.job,
       shard: sample.shard,
@@ -129,8 +138,23 @@ function run() {
     durationMs: Math.round(performance.now() - start),
     tests,
     jobs,
+    ...checks,
     accepted,
   };
+  const summary: string[] = [];
+  if (checks.coverage) {
+    const { changedLines, changedBranches, criticalLines } = checks.coverage;
+    const lines =
+      typeof changedLines === "string"
+        ? changedLines
+        : `${changedLines.hit}/${changedLines.total} · unmeasured files ${changedLines.unmeasuredFiles}`;
+    summary.push(
+      "",
+      `Changed lines ${lines} · changed branches ${changedBranches} · critical lines ${criticalLines}`,
+    );
+  }
+  if (checks.safety)
+    summary.push("", "Safety cases passed · " + checks.safety.join(", "));
   const save = (name: string, data: string) =>
     writeFileSync(join(root, name), data + "\n", { flag: "wx", mode: 0o600 });
   save("melian-metrics.json", JSON.stringify(metrics));
@@ -141,6 +165,7 @@ function run() {
       "## Validation manifest",
       "",
       `Revision \`${head}\` against \`${base}\` · ${report.reason} · ${report.changedFiles} files · ${report.durationMs} ms · ${tests ?? "unknown"} tests`,
+      ...summary,
       "",
       "| Job | Selection | Outcome | Reason | Queue ms | Run ms | Tests |",
       "| --- | --- | --- | --- | ---: | ---: | ---: |",

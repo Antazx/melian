@@ -42,6 +42,7 @@ const jobMeasurement = jobResult({
     (row.queueMs !== 0 || row.cpuUs !== null || row.peakBytes !== null)
   )
     return false;
+  if (reason === "coverage-below-target" && row.job !== "tests") return false;
   const suite = row.job in testSuite;
   if (!suite && (reason === "empty-suite" || reason === "invalid-report"))
     return false;
@@ -114,6 +115,11 @@ export const measurement = z
       : cohort.fastJobs === undefined,
   )
   .refine(({ mode, gate, jobs, cohort }) => {
+    if (
+      mode === "fast" &&
+      jobs.some((row) => row.reason === "coverage-below-target")
+    )
+      return false;
     if (gate === undefined) return true;
     if (mode === "fast") return false;
     // The gate can reject its inputs or fail to start independently of job results.

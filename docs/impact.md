@@ -52,6 +52,12 @@ a target update. The printed `Metrics` path opens in the
 [offline report](ci-reports.md). Excluded jobs show zero queue time, and
 the metrics omit the changed paths and branch names.
 
+The [coverage comparison](ci-gate.md#coverage-and-mandatory-safety-evidence)
+uses this same merge base, including when a stack overrides the default.
+Neither affected checks nor their gate replay use `MELIAN_COVERAGE_BASE`.
+An excluded job retains its registered files and safety cases in the plan.
+Its record carries no execution, safety or coverage results.
+
 The runner writes a separate receipt and invokes [ci:gate](ci-gate.md)
 in another process, including after failed checks. The gate reconstructs
 the selection with the same base and run ID. It rejects a moved base,
