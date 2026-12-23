@@ -53,7 +53,10 @@ for (const { file, href } of links) {
     const [url = "", fragment] = href.split("#");
     const path = decodeURIComponent(url.split("?")[0] ?? "");
     if (!href) throw Error();
-    const target = path ? resolve(dirname(file), path) : resolve(file);
+    const base = path.startsWith("/") ? root : dirname(file);
+    const target = path
+      ? resolve(base, path.replace(/^\/+/, ""))
+      : resolve(file);
     const real = realpathSync(target);
     if (real !== root && !real.startsWith(root + sep)) throw Error();
     if (

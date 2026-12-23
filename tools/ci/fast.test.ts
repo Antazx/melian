@@ -31,10 +31,19 @@ test("docs check heading structure, formatting and local anchors without touchin
     );
     expect(inspect().exitCode).toBe(0);
     expect(readFileSync(example, "utf8")).toBe("[sample](absent)");
+    mkdirSync(join(project, "docs"));
+    writeFileSync(
+      join(project, "docs/guide.md"),
+      "# Guide\n\n[Home](/README.md#test)\n\n[Other](../local%20guide.md)\n",
+    );
+    expect(inspect().exitCode).toBe(0);
     for (const invalid of [
       "### Gap\n",
       "# Second title\n",
       "[Guide](#absent)\n",
+      "[Guide](../)\n",
+      "[Guide](local%20guide.md#missing)\n",
+      "![Image](absent.png)\n",
       "No newline",
       "Trailing space \n",
     ]) {
@@ -69,8 +78,8 @@ test("check:fast reports type, lint, dependency and architecture failures in a d
       recursive: true,
     });
     writeFileSync(
-      join(project, "tools/ci/fixture.test.ts"),
-      'import { test } from "bun:test";\ntest("fixture", () => {});\n',
+      join(project, "unknown.test.ts"),
+      'import { test } from "bun:test";\ntest("fixture", () => { throw Error("synthetic-test-failure"); });\n',
     );
     writeFileSync(
       join(project, "README.md"),
@@ -104,7 +113,8 @@ test("check:fast reports type, lint, dependency and architecture failures in a d
     expect(output).toContain("@typescript-eslint/no-floating-promises");
     expect(output).toContain("tool-import-outside-boundary");
     expect(output).toContain("Unused files");
-    expect(output).toContain("PASS tests");
+    expect(output).toContain("FAIL tests");
+    expect(output).toContain("synthetic-test-failure");
   } finally {
     rmSync(project, { recursive: true, force: true });
   }

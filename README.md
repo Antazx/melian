@@ -24,7 +24,7 @@ existing installation without replacing it. If it differs, keep your files
 and use a clean clone.
 
 For offline installation, set `MELIAN_ARCHIVES` to an absolute directory
-containing the 149 registry archives for macOS ARM64 named
+containing the 148 registry archives for macOS ARM64 named
 `<lowercase SHA-512 hex>.tgz`. Convert the lockfile's base64 integrity
 values to hex. Omit packages whose `os` or `cpu` list excludes this platform.
 Without that directory each installation downloads the pinned archives again.
