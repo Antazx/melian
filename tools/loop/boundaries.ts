@@ -30,16 +30,22 @@ function checkPath(resolved: string) {
     throw Error();
 }
 
-function isLoader(expression: ts.Expression) {
-  if (expression.kind === ts.SyntaxKind.ImportKeyword) return true;
-  if (ts.isIdentifier(expression)) return expression.text === "require";
-  if (ts.isPropertyAccessExpression(expression))
-    return expression.name.text === "require";
-  return (
-    ts.isElementAccessExpression(expression) &&
-    ts.isStringLiteralLike(expression.argumentExpression) &&
-    expression.argumentExpression.text === "require"
-  );
+function requireArgument(node: ts.Node) {
+  let loader = node;
+  if (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)
+    loader = node.parent;
+  while (
+    ts.isParenthesizedExpression(loader.parent) ||
+    ts.isNonNullExpression(loader.parent) ||
+    ts.isAsExpression(loader.parent) ||
+    ts.isTypeAssertionExpression(loader.parent) ||
+    ts.isSatisfiesExpression(loader.parent)
+  )
+    loader = loader.parent;
+  // Aliasing a loader loses the link between the import and its argument.
+  const call = loader.parent;
+  if (!ts.isCallExpression(call) || call.expression !== loader) throw Error();
+  return call.arguments[0];
 }
 
 function checkSource(file: string) {
@@ -48,6 +54,7 @@ function checkSource(file: string) {
     file,
     readFileSync(file, "utf8"),
     ts.ScriptTarget.Latest,
+    true,
   );
   for (const reference of source.referencedFiles) {
     checkImport(file, join(dirname(file), reference.fileName));
@@ -70,8 +77,18 @@ function checkSource(file: string) {
     } else if (ts.isImportTypeNode(node)) {
       if (!ts.isLiteralTypeNode(node.argument)) throw Error();
       literal(node.argument.literal);
-    } else if (ts.isCallExpression(node) && isLoader(node.expression)) {
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword
+    ) {
       literal(node.arguments[0]);
+    } else if (
+      (ts.isIdentifier(node) && node.text === "require") ||
+      (ts.isElementAccessExpression(node) &&
+        ts.isStringLiteralLike(node.argumentExpression) &&
+        node.argumentExpression.text === "require")
+    ) {
+      literal(requireArgument(node));
     }
     ts.forEachChild(node, visit);
   }

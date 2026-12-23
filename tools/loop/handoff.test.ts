@@ -358,8 +358,15 @@ test("a provider delay charges active dispatch time without consuming a function
   const [dir] = z.tuple([z.string()]).parse(await requests(p.tree));
   reply(dir, { kind: "wait", reason: "provider", retryAfterSeconds: 90 });
   expect(await worker.exited).toBe(1);
-  const status = JSON.parse(p.run("status").out);
-  expect(status).toMatchObject({ reason: "provider", attempts: 0, waits: 1 });
+  const status = z
+    .object({
+      reason: z.literal("provider"),
+      attempts: z.literal(0),
+      waits: z.literal(1),
+      elapsedMs: z.int(),
+      retryAt: z.int(),
+    })
+    .parse(JSON.parse(p.run("status").out));
   expect(status.elapsedMs).toBeGreaterThan(0);
   expect(status.retryAt).toBeGreaterThan(Date.now() + 30000);
   expect(p.run("implement", p.id, p.target, "--supervised").code).toBe(1);

@@ -64,8 +64,17 @@ test("reject a tool importing the filter directly or the demo through a helper",
     expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
     writeFileSync(shared, "const load = (name: string) => require(name);");
     expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
-    writeFileSync(shared, 'import.meta.require("../demo");');
-    expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
+    for (const load of [
+      'import.meta.require("../demo");',
+      '(require)("../demo");',
+      '(import.meta.require)("../demo");',
+      '(require as Function)("../demo");',
+      'const load = require; load("../demo");',
+      'const load = import.meta["require"]; load("../demo");',
+    ]) {
+      writeFileSync(shared, load);
+      expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
+    }
     writeFileSync(shared, '/// <reference path="../filter.ts" />');
     expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
     writeFileSync(shared, 'import.meta["require"]("../demo");');
@@ -73,7 +82,7 @@ test("reject a tool importing the filter directly or the demo through a helper",
     writeFileSync(join(root, "filter.d.ts"), "export type Verdict = string;");
     writeFileSync(shared, '/// <reference types="../filter" />');
     expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
-    writeFileSync(shared, "export const preview = true;");
+    writeFileSync(shared, '(require)("node:path");');
     expect(inspect(tools)).toEqual([0, ""]);
   } finally {
     rmSync(root, { recursive: true });
