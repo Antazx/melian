@@ -297,7 +297,9 @@ not authorize remote operations or satisfy any GitHub review requirement.
 A paused or interrupted review requires manual resume. The CLI waits for
 exclusive access to the worker lock during reconciliation. Run resume
 again if the supervisors are still exiting. The runner verifies the exact
-candidate, retains unresolved findings and requires fresh reports. Never
+candidate, retains unresolved findings and requires fresh reports. Each
+validated rejection is recorded immediately, even while another reviewer
+is running. A rejection survives a CLI crash and requires correction. Never
 use `--reviewed-edits` for a review. For abrupt CLI loss, the budget includes
 downtime until reconciliation. Honor `retryAt` after transport failures.
 

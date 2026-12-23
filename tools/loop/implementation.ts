@@ -525,14 +525,24 @@ export function reconcileExecution(
     const interrupted =
       current.startedAt === undefined ? 0 : Date.now() - current.startedAt;
     if (interrupted < 0) throw Error();
-    save(db, {
+    const resumed = {
       ...current,
       startedAt: undefined,
       elapsedMs: current.elapsedMs + interrupted,
-      review: undefined,
-      reason: "implemented",
-      next: "independent-review",
-    });
+    };
+    if (current.review?.result === "rejected") {
+      save(db, {
+        ...resumed,
+        ...reviewDecision(current.review, current.feedback),
+      });
+    } else {
+      save(db, {
+        ...resumed,
+        review: undefined,
+        reason: "implemented",
+        next: "independent-review",
+      });
+    }
   } else if (current && saved?.prior) save(db, current);
   return true;
 }
@@ -716,7 +726,7 @@ export async function execute(
         next: "operator-review",
         elapsedMs: elapsed(),
       });
-    save(db, {
+    const reviewing = save(db, {
       ...current,
       reason: "reviewing",
       startedAt: Date.now(),
@@ -743,6 +753,7 @@ export async function execute(
         remaining,
         approvedControls,
         z.string().parse(instructions["ponytail"]),
+        (rejection) => save(db, { ...reviewing, review: rejection }),
       );
       current.reviewTrace = {
         selection: review.selection,

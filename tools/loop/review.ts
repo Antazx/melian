@@ -227,6 +227,7 @@ export async function assess(
   remaining: () => number,
   approvedControls: boolean,
   ponytail: string,
+  onRejection: (evidence: Evidence) => void,
 ): Promise<Evidence> {
   const { path, base, candidate, acceptance } = ctx;
   const evidence: Evidence = {
@@ -276,6 +277,7 @@ export async function assess(
   const count = Math.max(policy.minimumReviewers, sensitive ? 2 : 1);
   evidence.selection = sensitive ? "sensitive" : "ordinary";
   if (count > (sensitive ? 2 : 1)) evidence.selection = "repository-minimum";
+  const rejected: Evidence["reports"] = [];
   const reviews = await Promise.allSettled(
     Array.from({ length: count }, (_, index) => {
       let axes: readonly z.infer<typeof axis>[] = axis.options;
@@ -297,9 +299,18 @@ export async function assess(
         axes,
         count > 1,
         remaining(),
-      ).finally(() => {
-        assignment.elapsedMs = Math.ceil(performance.now() - start);
-      });
+      )
+        .finally(() => {
+          assignment.elapsedMs = Math.ceil(performance.now() - start);
+        })
+        .then((reports) => {
+          // A slower peer must never delay recording a validated rejection.
+          if (reports?.some((r) => r.verdict === "reject")) {
+            rejected.push(...reports.filter((r) => r.verdict === "reject"));
+            onRejection({ ...evidence, result: "rejected", reports: rejected });
+          }
+          return reports;
+        });
     }),
   );
   for (const review of reviews) {

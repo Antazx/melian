@@ -377,6 +377,12 @@ test("an outage cannot erase a rejection received before the final scope check",
   expect(p.review().code).toBe(1);
   p.reviewer();
   expect(p.review().code).toBe(1);
+  const deadline = z
+    .object({ retryAt: z.number() })
+    .parse(JSON.parse(p.run("status").out)).retryAt;
+  expect(
+    runAt(p, deadline, "review", p.id, p.target, "--supervised").exitCode,
+  ).toBe(1);
   expect(p.requests()).toHaveLength(1);
   expect(p.run("status").out).toContain("missing-test");
 }, 20000);
@@ -480,4 +486,40 @@ test("a protected review can be paused and resumed but cannot reuse an approval"
   expect(p.run("pause", p.id).code).toBe(0);
   expect(p.run("resume", p.id, p.target).code).toBe(0);
   expect(p.run("status").out).not.toContain('"review":');
+}, 25000);
+
+test("an early rejection survives loss of the CLI while the other reviewer is still running", async () => {
+  const p = candidate({ risk: "security" });
+  p.reviewer(`if(axes[0]==="standards") await Bun.sleep(12000);
+ report.reports[0]={axis:axes[0],verdict:"reject",findings:[{code:"missing-test",criterion:1}]};`);
+  const proc = Bun.spawn(["./loop", "review", p.id, p.target, "--supervised"], {
+    env: p.env,
+    stderr: "ignore",
+  });
+  try {
+    for (
+      let i = 0;
+      i < 16 && !p.run("status").out.includes("missing-test");
+      i++
+    )
+      await Bun.sleep(40);
+    expect(p.run("status").out).toContain("missing-test");
+    proc.kill("SIGKILL");
+    await proc.exited;
+    await Bun.sleep(200);
+    expect(p.run("resume", p.id, p.target).code).toBe(0);
+    expect(JSON.parse(p.run("status").out)).toMatchObject({
+      next: "supervised-implementation",
+      feedback: [{ code: "missing-test" }],
+    });
+    p.reviewer();
+    expect(p.review().code).toBe(1);
+    expect(p.requests()).toHaveLength(2);
+  } finally {
+    if (proc.exitCode === null) {
+      proc.kill();
+      await proc.exited;
+      await Bun.sleep(200);
+    }
+  }
 }, 25000);
