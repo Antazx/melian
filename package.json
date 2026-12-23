@@ -16,6 +16,7 @@
   },
   "scripts": {
     "check:fast": "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install ./tools/ci/fast.ts",
-    "check:full": "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install ./tools/ci/full.ts"
+    "check:full": "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install ./tools/ci/full.ts",
+    "ci:report": "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install ./tools/ci/report.ts"
   }
 }

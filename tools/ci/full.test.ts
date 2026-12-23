@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import {
   copyFileSync,
+  existsSync,
+  readdirSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -11,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { measurement } from "./metrics";
 import { parseJUnit } from "./junit";
 import { manifest, evidence } from "./manifest";
 
@@ -19,7 +22,7 @@ afterEach(() => {
   for (const cwd of fixtures.splice(0)) rmSync(cwd, { recursive: true });
 });
 
-function project() {
+function project(home?: string, hosted = false) {
   const cwd = mkdtempSync(join(tmpdir(), "melian-full-"));
   fixtures.push(cwd);
   const file = (path: string) => join(cwd, path);
@@ -27,7 +30,8 @@ function project() {
     Bun.spawnSync(args, {
       cwd,
       env: {
-        HOME: cwd,
+        HOME: home ?? cwd,
+        GITHUB_ACTIONS: hosted ? "true" : "false",
         TMPDIR: cwd + "/tmp",
         PATH: "/usr/bin:/bin",
         GH_TOKEN: "synthetic-secret",
@@ -39,6 +43,7 @@ function project() {
     "package.json",
     "tools/ci/full.ts",
     "tools/ci/manifest.ts",
+    "tools/ci/metrics.ts",
     "tools/ci/junit.ts",
     "tools/ci/commands.ts",
   ])
@@ -89,7 +94,7 @@ test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeG
     const report = (job: string) =>
       evidence.parse(JSON.parse(raw(job + ".json")));
     const plan = manifest.parse(JSON.parse(raw("manifest.json")));
-    return { result, plan, report, raw };
+    return { result, plan, report, raw, directory };
   }
   return {
     file,
@@ -329,4 +334,42 @@ test("child jobs get a temporary home without inherited or dotenv credentials", 
  });`,
   );
   expect(check().report("tests").outcome).toBe("passed");
+});
+
+test("failed full validation still publishes private job measurements outside the evidence directory", () => {
+  const { directory, plan } = project().check();
+  const raw = readFileSync(directory + ".metrics.json", "utf8");
+  expect(raw).not.toContain("synthetic-secret");
+  expect(raw).not.toContain(directory);
+  const sample = measurement.parse(JSON.parse(raw));
+  expect(sample).toMatchObject({ run: plan.run, mode: "full" });
+  const tests = sample.jobs.find((row) => row.job === "tests");
+  expect(tests?.outcome).toBe("passed");
+  expect(tests?.cpuUs).toBeGreaterThan(0);
+  expect(tests?.peakBytes).toBeGreaterThan(0);
+  expect(tests?.queueMs).toBeGreaterThanOrEqual(0);
+  expect(sample.jobs.find((row) => row.job === "lint")).toMatchObject({
+    outcome: "infrastructure_failure",
+    cpuUs: null,
+    peakBytes: null,
+  });
+});
+
+test("historical measurements stay outside the checkout and hosted runs produce only an artifact", () => {
+  const home = mkdtempSync(join(tmpdir(), "melian-history-"));
+  fixtures.push(home);
+  const local = project(home).check();
+  const path = join(home, ".local/state/melian/ci");
+  expect(readdirSync(path)).toEqual([local.plan.run + ".json"]);
+  expect(readFileSync(join(path, local.plan.run + ".json"), "utf8")).toEqual(
+    readFileSync(local.directory + ".metrics.json", "utf8"),
+  );
+  const hosted = project(home, true).check();
+  expect(
+    JSON.parse(readFileSync(hosted.directory + ".metrics.json", "utf8")),
+  ).toMatchObject({ cohort: { location: "hosted" } });
+  expect(readdirSync(path)).toHaveLength(1);
+  const inside = project();
+  inside.check();
+  expect(existsSync(inside.file(".local"))).toBe(false);
 });
