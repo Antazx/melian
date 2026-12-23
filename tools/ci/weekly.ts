@@ -52,12 +52,15 @@ function securityChecks(head: string) {
         timeout: 120000,
         env: {
           PATH: "/usr/bin:/bin",
+          TMPDIR: tmpdir(),
+          GIT_NO_REPLACE_OBJECTS: "1",
           GIT_NO_LAZY_FETCH: "1",
           GITLEAKS_CONFIG_TOML: "[extend]\nuseDefault = true",
         },
         stdout: "ignore",
-        stderr: "ignore",
+        stderr: "pipe",
       });
+      if (result.stderr.length) return "unavailable";
       return result.success ? "passed" : "failed";
     } catch {
       return "unavailable";
@@ -71,6 +74,8 @@ function securityChecks(head: string) {
       "--ignore-gitleaks-allow",
       "--redact",
       "--no-banner",
+      "--log-level=error",
+      "--no-color",
       "--log-opts=" + head,
       ".",
     ]);

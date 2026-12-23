@@ -380,6 +380,33 @@ test("weekly runs only on schedule with a credential-free checkout and retains f
   );
   expect(script).toContain('--log-opts="$GITHUB_SHA"');
   expect(script).not.toContain("--all");
+  const scan = script.slice(
+    script.indexOf("errors=$("),
+    script.indexOf("\nCHECK"),
+  );
+  expect(scan).toContain("--log-level=error");
+  const approved = mkdtempSync(join(tmpdir(), "melian-scanner-"));
+  try {
+    mkdirSync(join(approved, ".melian-tools"));
+    const scanner = join(approved, ".melian-tools/gitleaks");
+    writeFileSync(
+      scanner,
+      '#!/bin/sh\ntest "$3" = --ignore-gitleaks-allow || exit 2\nif test "$BAD" = yes; then echo PRIVATE-SENTINEL >&2; fi\nexit 0\n',
+      { mode: 0o700 },
+    );
+    for (const bad of ["no", "yes"]) {
+      const result = Bun.spawnSync(["/bin/bash", "-euc", scan], {
+        env: { APPROVED: approved, GITHUB_SHA: "a".repeat(40), BAD: bad },
+      });
+      expect(result.success).toBe(bad === "no");
+      expect(result.stdout.toString() + result.stderr.toString()).not.toContain(
+        "PRIVATE-SENTINEL",
+      );
+    }
+  } finally {
+    rmSync(approved, { recursive: true, force: true });
+  }
+
   expect(raw).toContain("needs.integrity.outputs.checked");
   expect(raw).not.toContain("secrets.");
   expect(raw).toContain("ci:weekly --base");
