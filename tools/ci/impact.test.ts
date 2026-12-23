@@ -700,3 +700,23 @@ test("affected checks and their gate replay reject the full runner's local cache
   );
   expect(replay.exitCode).toBe(4);
 });
+
+test("holds cover every affected component even when another change takes precedence", () => {
+  const { put, preview } = project();
+  put(".git/melian-audit-documentation", "");
+  put("tools/loop/mission.ts", "export const work = 1;\n");
+  expect(preview().impact.reason).toBe("loop");
+  put("README.md", "# Edited\n");
+  expect(preview().impact.reason).toBe("audit-hold");
+  expect(
+    preview().obligations.find((row) => row.job === "lint")?.required,
+  ).toBe(true);
+  put("src/alpha/index.ts", "export const x = 1;\n");
+  expect(preview().impact.reason).toBe("audit-hold");
+  const other = project();
+  other.put(".git/melian-audit-loop", "");
+  other.put("src/alpha/index.ts", "export const x = 1;\n");
+  expect(other.preview().impact.reason).toBe("functional");
+  other.put("tools/loop/mission.ts", "export const work = 1;\n");
+  expect(other.preview().impact.reason).toBe("audit-hold");
+}, 15000);

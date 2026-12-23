@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { join, dirname } from "node:path";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   mkdtempSync,
@@ -10,96 +10,42 @@ import {
   mkdirSync,
 } from "node:fs";
 import { z } from "zod";
-import { affectedPlan, holdFile } from "./impact";
-import { currentCandidate, fullPlan, git, evidenceFor } from "./manifest";
-import { gateDecisions, measurement } from "./metrics";
+import { affectedPlan, auditScopes, holdFile } from "./impact";
+import { currentCandidate, fullPlan, git, jobName } from "./manifest";
+import { measurement, type Measurement } from "./metrics";
+import { verifiedScanner } from "./gitleaks";
 import { combine } from "./weekly-history";
-import { readEvidence } from "./gate";
+import { runValidation } from "./validation";
 
 const bun = [process.execPath, "--no-install", "--no-env-file"];
-function validate(
-  plan: ReturnType<typeof affectedPlan> | ReturnType<typeof fullPlan>,
+async function validate(
+  expected: ReturnType<typeof affectedPlan> | ReturnType<typeof fullPlan>,
   base: string,
   root: string,
 ) {
-  const affected = "impact" in plan;
-  const env = {
-    HOME: process.env["HOME"],
-    PATH: "/usr/bin:/bin",
-    TMPDIR: root,
-    GITHUB_ACTIONS: process.env["GITHUB_ACTIONS"],
-    MELIAN_EXECUTION: process.env["MELIAN_EXECUTION"],
-    MELIAN_COVERAGE_BASE: base,
-    MELIAN_FULL_JOBS: "1",
-  };
-  const command = affected
-    ? ["check:affected", "--base", base]
-    : ["check:full"];
-  const child = Bun.spawnSync([...bun, "run", ...command], {
-    env,
-    timeout: 1800000,
+  const result = await runValidation({
+    command: "impact" in expected ? "check:affected" : "check:full",
+    base,
+    root,
+    hosted: process.env["GITHUB_ACTIONS"] === "true",
+    serial: true,
   });
-  const paths = [...child.stdout.toString().matchAll(/^Evidence: (.+)$/gm)];
-  const dir = paths[0]?.[1];
-  if (
-    paths.length !== 1 ||
-    !dir ||
-    !lstatSync(dir).isDirectory() ||
-    dirname(realpathSync(dir)) !== root
-  )
+  if (!isDeepStrictEqual(result.plan, { ...expected, run: result.plan.run }))
     throw Error();
-  const raw = readEvidence(join(dir, "manifest.json"));
-  const run = z.object({ run: z.uuid() }).parse(raw).run;
-  if (!isDeepStrictEqual(raw, { ...plan, run })) throw Error();
-  const gate = Bun.spawnSync(
-    [...bun, "tools/ci/gate.ts", dir, dir + ".receipt.json"],
-    { env, timeout: 15000 },
-  );
-  const decision = gateDecisions[gate.exitCode];
-  const metrics = measurement.parse(readEvidence(dir + ".metrics.json"));
-  if (
-    !decision ||
-    decision === "invalid_evidence" ||
-    child.signalCode ||
-    gate.signalCode ||
-    child.exitCode !== (gate.success ? 0 : 1) ||
-    metrics.gate !== decision ||
-    metrics.run !== run ||
-    metrics.cohort.bun !== Bun.version ||
-    metrics.cohort.os !== process.platform ||
-    metrics.cohort.arch !== process.arch ||
-    metrics.cohort.location !==
-      (env.GITHUB_ACTIONS === "true" ? "hosted" : "local") ||
-    metrics.jobs.length !== plan.obligations.length ||
-    metrics.mode !== (affected ? "affected" : "full") ||
-    metrics.candidate !== Bun.SHA256.hash(JSON.stringify(plan.candidate), "hex")
-  )
-    throw Error();
-  const records = plan.obligations.map((item) =>
-    evidenceFor([item]).parse(readEvidence(join(dir, item.artifact))),
-  );
-  for (const row of records) {
-    const shard =
-      row.job === "tests" && metrics.testShards ? row.shard : undefined;
-    const job = metrics.jobs.find(
-      (item) => item.job === row.job && item.shard === shard,
-    );
-    if (
-      !job ||
-      job.outcome !== row.outcome ||
-      job.reason !== row.reason ||
-      job.executed !==
-        (row.counts ? row.counts.passed + row.counts.failed : null) ||
-      job.skipped !== (row.counts?.skipped ?? null) ||
-      job.durationMs !== row.durationMs ||
-      job.queueMs !== row.queueMs
-    )
-      throw Error();
-  }
-  return { metrics, records, decision };
+  return { ...result, records: result.jobs.map((job) => job.row) };
 }
 
 function securityChecks(head: string) {
+  if (process.env["GITHUB_ACTIONS"] === "true") {
+    const state =
+      process.env["MELIAN_INTEGRITY_SHA"] === head ? "passed" : "unavailable";
+    return {
+      source: "provider",
+      inventory: state,
+      secrets: state,
+      advisories: "unavailable",
+    };
+  }
   function run(args: string[]) {
     try {
       const result = Bun.spawnSync(args, {
@@ -117,25 +63,62 @@ function securityChecks(head: string) {
       return "unavailable";
     }
   }
-  return {
-    inventory: run([...bun, "tools/ci/supply-chain.ts", "inventory", head]),
-    secrets: run([
-      "./.melian-tools/gitleaks",
+  let secrets;
+  try {
+    secrets = run([
+      verifiedScanner(),
       "git",
       "--ignore-gitleaks-allow",
       "--redact",
       "--no-banner",
-      "--log-opts=--all",
+      "--log-opts=" + head,
       ".",
-    ]),
+    ]);
+  } catch {
+    secrets = "unavailable";
+  }
+  return {
+    source: "local",
+    inventory: run([...bun, "tools/ci/supply-chain.ts", "inventory", head]),
+    secrets,
     advisories: "unavailable",
   };
 }
 
+const topic = z.string().regex(/^[a-z][a-zA-Z0-9-]*$/);
+const diagnosisReport = z.strictObject({
+  reviews: z.record(
+    topic,
+    z.strictObject({
+      status: z.enum(["scheduled", "warning", "escalated", "overdue"]),
+      since: z.iso.date(),
+    }),
+  ),
+  releaseBlocked: z.boolean(),
+  evidence: z.record(
+    topic,
+    z.enum(["waiting", "triggered", "below", "insufficient"]),
+  ),
+  readings: z.array(
+    z.strictObject({
+      metric: topic,
+      samples: z.int().positive(),
+      breaches: z.int().nonnegative(),
+      triggered: z.boolean(),
+      cohort: measurement.shape.cohort,
+      mode: measurement.shape.mode,
+      testShards: measurement.shape.testShards,
+      job: jobName.optional(),
+      p95Ms: z.int().nonnegative().optional(),
+    }),
+  ),
+  openings: z.array(topic),
+});
+
 function doctor(
   root: string,
-  affected: ReturnType<typeof validate>,
-  full: ReturnType<typeof validate>,
+  affected: Measurement,
+  full: Measurement,
   selectorMiss: boolean,
 ) {
   const pkg = z
@@ -145,11 +128,11 @@ function doctor(
   const history = join(root, "history");
   mkdirSync(history);
   const comparison = {
-    ...full.metrics,
+    ...full,
     run: crypto.randomUUID(),
     selectorMiss,
   };
-  for (const sample of [affected.metrics, comparison])
+  for (const sample of [affected, comparison])
     writeFileSync(join(history, sample.run + ".json"), JSON.stringify(sample), {
       flag: "wx",
       mode: 0o600,
@@ -159,17 +142,30 @@ function doctor(
     { timeout: 30000, env: { HOME: root, PATH: "/usr/bin:/bin" } },
   );
   if (!result.success) return "failed";
-  const status = z
-    .object({
-      evidence: z.object({
-        selectorMiss: z.enum(["triggered", "below", "insufficient"]),
-      }),
-    })
-    .parse(JSON.parse(result.stdout.toString()));
-  return status.evidence.selectorMiss;
+  const status = diagnosisReport.parse(JSON.parse(result.stdout.toString()));
+  const outcome = status.evidence["selectorMiss"];
+  if (full.gate === "infrastructure_failure")
+    return outcome === "insufficient" ? outcome : "failed";
+  const expected = selectorMiss ? "triggered" : "below";
+  const comparisons = status.readings.filter(
+    (row) => row.metric === "selectorMiss",
+  );
+  const [reading] = comparisons;
+  if (
+    outcome !== expected ||
+    comparisons.length !== 1 ||
+    !reading ||
+    reading.mode !== "full" ||
+    reading.samples !== 1 ||
+    reading.breaches !== Number(selectorMiss) ||
+    reading.triggered !== selectorMiss ||
+    !isDeepStrictEqual(reading.cohort, full.cohort)
+  )
+    return "failed";
+  return outcome;
 }
 
-function audit() {
+async function audit() {
   const [, ref] = z
     .tuple([z.literal("--base"), z.string()])
     .parse(process.argv.slice(2));
@@ -179,8 +175,8 @@ function audit() {
   process.env["MELIAN_COVERAGE_BASE"] = base;
   const expected = fullPlan();
   const root = realpathSync(mkdtempSync(join(tmpdir(), "melian-weekly-")));
-  const affected = validate(affectedPlan(base), base, root);
-  const full = validate(expected, base, root);
+  const affected = await validate(affectedPlan(base), base, root);
+  const full = await validate(expected, base, root);
   if (
     !isDeepStrictEqual(selected.candidate, currentCandidate()) ||
     !isDeepStrictEqual(affectedPlan(ref, selected.run), selected) ||
@@ -215,10 +211,9 @@ function audit() {
       unstable.add(row.job);
   }
   const scope = selected.impact.reason;
-  let hold = combine(
-    process.env["MELIAN_PREVIOUS_HOLDS"] ?? "none",
-    missed.size ? scope : undefined,
-  );
+  const suspended = missed.size ? auditScopes(selected.impact.components) : [];
+  let hold = combine(process.env["MELIAN_PREVIOUS_HOLDS"] ?? "none");
+  for (const category of suspended) hold = combine(hold, category);
   for (const category of [
     "all",
     "documentation",
@@ -231,7 +226,7 @@ function audit() {
   const security = securityChecks(expected.candidate.head);
   let diagnosis;
   try {
-    diagnosis = doctor(root, affected, full, missed.size > 0);
+    diagnosis = doctor(root, affected.metrics, full.metrics, missed.size > 0);
   } catch {
     diagnosis = "failed";
   }
@@ -252,10 +247,8 @@ function audit() {
     affectedMetrics: affected.metrics,
     fullMetrics: full.metrics,
   };
-  if (missed.size) {
-    if (scope !== "documentation" && scope !== "functional" && scope !== "loop")
-      throw Error();
-    writeFileSync(holdFile(scope), JSON.stringify(report) + "\n", {
+  for (const category of suspended) {
+    writeFileSync(holdFile(category), JSON.stringify(report) + "\n", {
       flag: "wx",
       mode: 0o600,
     });
@@ -275,7 +268,7 @@ function audit() {
     process.exitCode = 1;
 }
 try {
-  audit();
+  await audit();
 } catch {
   console.error(
     "ci:weekly infrastructure_failure: invalid candidate, invocation or evidence",

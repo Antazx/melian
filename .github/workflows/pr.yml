@@ -77,9 +77,9 @@ jobs:
           mkdir audit-history
           cd audit-history
           api="repos/$GITHUB_REPOSITORY/actions"
-          if gh api "$api/workflows/weekly.yml/runs?event=schedule&branch=main&per_page=2" --jq '.workflow_runs[0]' > run.json 2>/dev/null; then
+          if gh api "$api/workflows/weekly.yml/runs?event=schedule&branch=main&per_page=2" --jq '.workflow_runs[0] | {id, run_number, run_attempt, event, head_branch, path, status, conclusion, created_at}' > run.json 2>/dev/null; then
             id=$(jq -er '.id | select(type == "number")' run.json) || exit 0
-            gh api "$api/runs/$id/artifacts" > artifacts.json 2>/dev/null || echo '{}' > artifacts.json
+            gh api "$api/runs/$id/artifacts" --jq '{total_count, artifacts: [.artifacts[] | {name, expired, workflow_run: {id: .workflow_run.id}}]}' > artifacts.json 2>/dev/null || echo '{}' > artifacts.json
           fi
       - name: Reuse the PR's verified npm downloads
         if: github.event.pull_request.head.repo.full_name == github.repository

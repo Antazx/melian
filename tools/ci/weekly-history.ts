@@ -14,7 +14,7 @@ const held = z.enum([
   "functional-loop",
   "all",
 ]);
-const previousRun = z.object({
+const previousRun = z.strictObject({
   id: z.int().positive(),
   run_number: z.int().positive(),
   run_attempt: z.literal(1),
@@ -25,18 +25,18 @@ const previousRun = z.object({
   conclusion: z.enum(["success", "failure"]),
   created_at: z.iso.datetime(),
 });
-const inventory = z.object({
+const inventory = z.strictObject({
   total_count: z.literal(1),
   artifacts: z.tuple([
-    z.object({
+    z.strictObject({
       name: z.string(),
       expired: z.literal(false),
-      workflow_run: z.object({ id: z.int().positive() }),
+      workflow_run: z.strictObject({ id: z.int().positive() }),
     }),
   ]),
 });
 type Holds = z.infer<typeof held>;
-export function combine(prior: string, miss: string | undefined): Holds {
+export function combine(prior: string, miss?: string): Holds {
   const valid = held.parse(prior);
   if (!miss || valid === "all") return valid;
   const scopes = new Set(valid === "none" ? [] : valid.split("-"));
@@ -66,7 +66,7 @@ function history(root: string, number: number): Holds {
     )
       return "all";
     const value = held.parse(artifact.name.slice(prefix.length));
-    if ((run.conclusion === "success") !== (value === "none")) return "all";
+    if (run.conclusion === "success" && value !== "none") return "all";
     return value;
   } catch {
     return "all";

@@ -9,8 +9,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  audit:
+  integrity:
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    runs-on: macos-15
+    timeout-minutes: 15
+    outputs:
+      checked: ${{ steps.verify.outputs.checked }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan the event commit using the separately approved tools
+        id: verify
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/ci-home" "$RUNNER_TEMP/approved"
+          git archive e67c8723afcde4cc8118f07ee9379ac22658f562 | tar -xf - -C "$RUNNER_TEMP/approved"
+          env -i HOME="$RUNNER_TEMP/ci-home" PATH=/usr/bin:/bin GITHUB_SHA="$GITHUB_SHA" \
+            APPROVED="$RUNNER_TEMP/approved" /bin/bash -eu <<'CHECK'
+          objects=$(git rev-parse --absolute-git-dir)
+          cd "$APPROVED"
+          /bin/sh ./bootstrap.sh
+          /bin/sh tools/ci/setup-gitleaks.sh
+          cd "$objects"
+          bun="$APPROVED/node_modules/@oven/bun-darwin-aarch64/bin/bun"
+          "$bun" --no-install --no-env-file "$APPROVED/tools/ci/supply-chain.ts" inventory "$GITHUB_SHA" >/dev/null
+          "$APPROVED/.melian-tools/gitleaks" git --log-opts="$GITHUB_SHA" --ignore-gitleaks-allow --redact --no-banner . >/dev/null 2>&1
+          CHECK
+          echo "checked=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+  audit:
+    needs: integrity
+    if: always() && github.ref == 'refs/heads/main' && !cancelled()
     permissions:
       contents: read
       actions: read
@@ -30,9 +64,9 @@ jobs:
           mkdir audit-history
           cd audit-history
           api="repos/$GITHUB_REPOSITORY/actions"
-          if gh api "$api/workflows/weekly.yml/runs?event=schedule&branch=main&per_page=2" --jq '.workflow_runs[1]' > run.json 2>/dev/null; then
+          if gh api "$api/workflows/weekly.yml/runs?event=schedule&branch=main&per_page=2" --jq '.workflow_runs[1] | {id, run_number, run_attempt, event, head_branch, path, status, conclusion, created_at}' > run.json 2>/dev/null; then
             id=$(jq -er '.id | select(type == "number")' run.json) || exit 0
-            gh api "$api/runs/$id/artifacts" > artifacts.json 2>/dev/null || echo '{}' > artifacts.json
+            gh api "$api/runs/$id/artifacts" --jq '{total_count, artifacts: [.artifacts[] | {name, expired, workflow_run: {id: .workflow_run.id}}]}' > artifacts.json 2>/dev/null || echo '{}' > artifacts.json
           fi
       - name: Provision verified dependencies
         run: |
@@ -46,13 +80,15 @@ jobs:
           CHECK
       - name: Compare selected and exhaustive validation on the same revision
         id: audit
+        env:
+          CHECKED_SHA: ${{ needs.integrity.result == 'success' && needs.integrity.outputs.checked || '' }}
         run: |
           bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
           prior=$(env -i HOME="$RUNNER_TEMP/ci-home" PATH=/usr/bin:/bin "$bun" --no-install --no-env-file tools/ci/weekly-history.ts "$RUNNER_TEMP/audit-history" "$GITHUB_RUN_NUMBER")
           report="$RUNNER_TEMP/weekly.json"
           status=0
           env -i HOME="$RUNNER_TEMP/ci-home" PATH=/usr/bin:/bin TMPDIR="$RUNNER_TEMP" \
-            GITHUB_ACTIONS=true MELIAN_EXECUTION=native MELIAN_PREVIOUS_HOLDS="$prior" \
+            GITHUB_ACTIONS=true MELIAN_EXECUTION=native MELIAN_INTEGRITY_SHA="$CHECKED_SHA" MELIAN_PREVIOUS_HOLDS="$prior" \
             "$bun" --no-install --no-env-file run ci:weekly --base "$(git rev-parse HEAD^1)" > "$report" || status=$?
           test "$status" -le 1
           hold=$(jq -er '.hold' "$report")

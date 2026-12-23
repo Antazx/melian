@@ -165,20 +165,23 @@ function changes(base: string): z.infer<typeof scope> {
     };
   }
   const result = classify(local.files);
-  const reason = result.reason;
   if (
-    reason === "documentation" ||
-    reason === "loop" ||
-    reason === "functional"
+    (result.reason === "documentation" ||
+      result.reason === "loop" ||
+      result.reason === "functional") &&
+    ["all" as const, ...auditScopes(result.components)].some((name) =>
+      lstatSync(holdFile(name), { throwIfNoEntry: false }),
+    )
   ) {
-    if (
-      lstatSync(holdFile(reason), { throwIfNoEntry: false }) ||
-      lstatSync(holdFile("all"), { throwIfNoEntry: false })
-    ) {
-      return { ...local, components: result.components, reason: "audit-hold" };
-    }
+    return { ...local, components: result.components, reason: "audit-hold" };
   }
   return { ...local, ...result };
+}
+
+export function auditScopes(
+  components: string[],
+): Set<ReturnType<typeof componentScope>> {
+  return new Set(components.map((name) => componentScope([name])));
 }
 
 export function holdFile(

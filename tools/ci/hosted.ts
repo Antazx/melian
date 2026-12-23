@@ -1,15 +1,12 @@
-import { lstatSync, realpathSync, writeFileSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
-import { affectedManifest } from "./impact";
-import { evidenceFor, git } from "./manifest";
-import { gateDecisions, measurement } from "./metrics";
-
-import { readEvidence as read } from "./gate";
+import { git } from "./manifest";
+import { runValidation } from "./validation";
 
 const revision = z.string().regex(/^[a-f0-9]{40}$/);
 
-function run() {
+async function run() {
   const [command, head, base, output] = z
     .tuple([z.literal("check:affected"), revision, revision, z.string().min(1)])
     .parse(process.argv.slice(2));
@@ -21,88 +18,21 @@ function run() {
     throw Error();
   const root = realpathSync(output);
   const start = performance.now();
-  const result = Bun.spawnSync(
-    [
-      process.execPath,
-      "--no-install",
-      "--no-env-file",
-      "run",
-      command,
-      "--base",
-      base,
-    ],
-    {
-      timeout: 1_800_000,
-      env: {
-        TMPDIR: root,
-        HOME: process.env["HOME"],
-        PATH: "/usr/bin:/bin",
-        GITHUB_ACTIONS: "true",
-        MELIAN_EXECUTION: "native",
-      },
-    },
-  );
-  const paths = [...result.stdout.toString().matchAll(/^Evidence: (.+)$/gm)];
-  const dir = paths[0]?.[1];
+  const {
+    plan,
+    metrics,
+    jobs: verified,
+    decision,
+  } = await runValidation({ command, base, root, hosted: true });
   if (
-    paths.length !== 1 ||
-    !dir ||
-    !lstatSync(dir).isDirectory() ||
-    dirname(realpathSync(dir)) !== root
-  )
-    throw Error();
-  const plan = affectedManifest.parse(read(join(dir, "manifest.json")));
-  if (
+    !("impact" in plan) ||
     plan.candidate.head !== head ||
     plan.impact.base !== base ||
     plan.impact.baseHead !== base ||
     !plan.impact.mergeBase
   )
     throw Error();
-  const gate = Bun.spawnSync(
-    [
-      process.execPath,
-      "--no-install",
-      "--no-env-file",
-      "tools/ci/gate.ts",
-      dir,
-      dir + ".receipt.json",
-    ],
-    { timeout: 15000 },
-  );
-  const metrics = measurement.parse(read(dir + ".metrics.json"));
-  if (
-    metrics.run !== plan.run ||
-    metrics.mode !== "affected" ||
-    metrics.candidate !==
-      Bun.SHA256.hash(JSON.stringify(plan.candidate), "hex") ||
-    metrics.cohort.location !== "hosted" ||
-    metrics.gate === undefined ||
-    metrics.gate !== gateDecisions[gate.exitCode] ||
-    metrics.jobs.length !== plan.obligations.length
-  )
-    throw Error();
-  const schema = evidenceFor(plan.obligations);
-  const jobs = plan.obligations.map((item) => {
-    const row = schema.parse(read(join(dir, item.artifact)));
-    const shard =
-      item.job === "tests" && metrics.testShards ? item.shard : undefined;
-    const sample = metrics.jobs.find(
-      (job) => job.job === item.job && job.shard === shard,
-    );
-    if (
-      !sample ||
-      row.job !== item.job ||
-      row.shard !== item.shard ||
-      sample.queueMs !== row.queueMs ||
-      sample.executed !==
-        (row.counts ? row.counts.passed + row.counts.failed : null) ||
-      sample.skipped !== (row.counts?.skipped ?? null) ||
-      sample.outcome !== row.outcome ||
-      sample.durationMs !== row.durationMs ||
-      sample.reason !== row.reason
-    )
-      throw Error();
+  const jobs = verified.map(({ item, row, sample }) => {
     return {
       job: item.job,
       shard: sample.shard,
@@ -117,8 +47,7 @@ function run() {
   const tests = jobs.some((row) => row.tests === null)
     ? null
     : jobs.reduce((sum, item) => sum + (item.tests ?? 0), 0);
-  const accepted =
-    result.success && gate.success && !git("status", "--porcelain");
+  const accepted = decision === "passed" && !git("status", "--porcelain");
   const report = {
     head,
     base,
@@ -157,7 +86,7 @@ function run() {
   if (!accepted) process.exitCode = 1;
 }
 try {
-  run();
+  await run();
 } catch {
   console.error("Hosted validation failed to verify the candidate or evidence");
   process.exitCode = 2;

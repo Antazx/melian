@@ -39,7 +39,12 @@ both passes and applicable security checks to succeed.
   product platforms remain unverified. When registered, `ci:doctor` reads
   this pair with a separate UUID for the selector comparison.
 - The local security pass checks the committed dependency and action
-  inventory and scans reachable Git history with redacted Gitleaks output.
+  inventory and verifies the Gitleaks binary before scanning the candidate
+  and its ancestors. Unrelated refs are excluded. The hosted integrity job
+  stages the approved tools outside the checkout and runs them against the
+  object store on a separate runner. The comparison still runs after a
+  security failure so it can retain any simultaneous selector miss.
+  Only a successful integrity job for this SHA supplies security evidence.
   External advisory evidence remains unavailable under the
   [supply-chain policy](supply-chain.md). The full pass includes the hook
   integration tests. Absent products keep their declared exclusions.
@@ -49,9 +54,10 @@ both passes and applicable security checks to succeed.
 A local miss writes the first aggregate report to
 `$(git rev-parse --git-common-dir)/melian-audit-<scope>`, shared across
 linked worktrees. The [selector](impact.md) and its gate require the full
-plan for that class of changes (`documentation`, `functional` or `loop`).
-Later successes preserve the hold. Local metrics follow normal history
-retention. Fresh clones have independent local history. To resolve a local
+plan for every change touching the suspended class (`documentation`,
+`functional` or `loop`). For mixed changes the selector checks every
+component. Later successes preserve the hold. Local metrics follow normal
+history retention. Fresh clones have independent local history. To resolve a local
 hold, reproduce the miss in an isolated clean checkout, fix the selection,
 add a regression and compare again. After review, archive the corresponding
 marker outside the Git directory and rerun the comparison.
@@ -65,9 +71,11 @@ metadata using the built-in token with read-only Actions permission.
 Candidate commands run without that token. PR artifacts never supply audit
 state. No job writes branches, settings or issues.
 
-Only the first scheduled run can start without history. Missing, invalid,
+The first scheduled run can start without history. Missing, invalid,
 expired, rerun or older-than-nine-day evidence forces full selection across
-all scopes. So does a failed schedule without a reliable affected scope.
+all scopes. A failed security scan or shared test failure still fails the
+workflow. A valid artifact with no selector miss preserves normal selection
+unless there is an earlier unresolved hold.
 PRs use full selection until the first usable scheduled result. When a
 discrepancy appears, preserve the summary, affected scopes, run ID and
 candidate in the reviewed fix before the artifact expires. After resolving
