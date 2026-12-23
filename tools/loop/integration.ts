@@ -1,3 +1,4 @@
+import type { Handoff } from "./handoff";
 import { z } from "zod";
 import { lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -30,6 +31,7 @@ type Context = {
   target: string;
   args: string[];
   policy: z.infer<typeof reviewPolicy>;
+  handoff: Handoff | undefined;
   seconds: number;
   authorize: () => void;
   refresh: (state: Ready) => void;
@@ -314,7 +316,12 @@ async function checkMerge(
     if (remaining() <= 0) throw new IntegrationBudgetExceeded();
     checks.push(
       await validate(
-        { path, base: record.revision, candidate: revision },
+        {
+          path,
+          base: record.revision,
+          candidate: revision,
+          handoff: ctx.handoff,
+        },
         check,
         remaining,
       ),

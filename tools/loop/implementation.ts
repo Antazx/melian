@@ -1,3 +1,4 @@
+import { handoffPolicy, type Handoff } from "./handoff";
 import { TrackerUnavailable } from "./github";
 import { hosted } from "./hosted";
 import { publication, reconcilePublication } from "./publication";
@@ -49,6 +50,7 @@ export const instructions = Object.fromEntries(
   ]),
 );
 export const implementationPolicy = z.strictObject({
+  handoff: handoffPolicy.optional(),
   review: reviewPolicy.optional(),
   files: z
     .array(
@@ -513,12 +515,20 @@ async function invoke(
   diagnose: boolean,
   base: string,
   files: string[],
+  handoff: Handoff | undefined,
 ) {
-  const worker = await runIsolated(path, base, prompt, timeout, {
-    kind: "worker",
-    diagnose,
-    files,
-  });
+  const worker = await runIsolated(
+    path,
+    base,
+    prompt,
+    timeout,
+    {
+      kind: "worker",
+      diagnose,
+      files,
+    },
+    handoff,
+  );
   if (worker.exitCode !== 0 && worker.empty) return;
   const parsed = reply.safeParse(worker.value);
   if (!parsed.success) rejectIncident("unauthorized-effect");
@@ -959,6 +969,7 @@ export async function execute(
           acceptance,
           decisions: policy.decisions,
           openFindings: previous.feedback ?? [],
+          handoff: policy.handoff,
         },
         policy.review,
         remaining,
@@ -1104,6 +1115,7 @@ export async function execute(
       diagnose,
       record.revision,
       policy.files,
+      policy.handoff,
     );
     const duration = elapsed();
     const current = { ...active, elapsedMs: active.elapsedMs + duration };

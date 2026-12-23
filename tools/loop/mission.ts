@@ -240,6 +240,7 @@ function grants() {
       readFileSync(join(import.meta.dir, "hosted.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "authority.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "isolation.ts"), "utf8"),
+      readFileSync(join(import.meta.dir, "handoff.ts"), "utf8"),
       readFileSync(import.meta.path, "utf8"),
       readFileSync(join(import.meta.dir, "worktree.ts"), "utf8"),
     ]),
@@ -588,6 +589,7 @@ async function runOperation(db: Database, args: string[]) {
         target: root,
         args: rest,
         policy: grant.implementation.review,
+        handoff: grant.implementation.handoff,
         seconds: grant.implementation.seconds,
         authorize: () => {
           verifyIdentity(record.account);

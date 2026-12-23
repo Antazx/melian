@@ -162,11 +162,12 @@ in the main clone, the operator's HOME, network and credential services
 are outside the grant. The runner independently stages and checks the tree.
 The worker cannot rely on Git commands needing the main clone.
 
-Use only disposable synthetic targets and a trusted runner, PATH, clone,
-hooks, Git configuration and gh session. No fallback runs the worker if
-the native profile cannot be applied. A networked, authenticated Codex
-session is **not supported** under this profile. The tests exercise a local
-process substitute. Unattended execution remains disabled.
+Use disposable synthetic targets for rehearsals and a trusted runner,
+PATH, clone, hooks, Git configuration and gh session. A networked,
+authenticated Codex session cannot run inside this profile. The default
+transport runs a local Codex executable and the tests use a substitute.
+For the supervised pilot use the explicit handoff below. Neither mode
+falls back when the native profile fails. Unattended execution remains disabled.
 
 After claim, check the UUID, worktree and base. Each command runs once.
 
@@ -175,7 +176,7 @@ After claim, check the UUID, worktree and base. Each command runs once.
 ./loop status
 ```
 
-The runner supplies the approved skill texts and ticket via stdin. The
+The runner supplies the approved skill texts and ticket. The
 `skills` field identifies dispatched instructions. The JSON checks and
 ordered acceptance results are agent reports. Inspect the worktree and
 reproduce the checks before confirming. Neither a report nor a commit
@@ -213,6 +214,65 @@ monetary cost are unavailable. Status is a local checkpoint.
 ./loop implement MISSION_UUID /absolute/path/to/clone --supervised correct CANDIDATE_SHA 'Sanitized finding'
 ```
 
+## Supervised Codex handoff (#33)
+
+Before start, add `"handoff":{"archives":[]}` inside the private
+`implementation` grant to select a manual exchange with fresh Codex
+contexts. Use the same CLI commands, approvals and limits as above.
+The operator relays data between contexts. The runner retains all Git and
+GitHub authority. Keep credentials, raw logs and private data out of
+requests, scripts and replies. The runner cannot authenticate the human
+or agent operating the terminal. Use a trusted operator on a private host.
+
+For offline checks, replace the empty list with up to 64 distinct
+lowercase SHA-512 hex digests of independently reviewed public package
+archives, at most 256 MiB in total. Put each ordinary single-link file
+at `archives/DIGEST.tgz` beside `policy.json`, with mode 0600 and the
+store at 0700. Use a separate store from any package manager cache.
+Before implementation, local validation and integrated rechecks the
+supervisor verifies the bytes and provides read-only copies under
+`$MELIAN_ARCHIVES`. The process can use `$HOME` as scratch space.
+It has no access to the private store or runner dependencies. Missing
+files block dispatch. Tampered archives suspend the mission.
+
+1. Observe the directory containing the prepared worktree. Check for
+   leftover exchanges before starting each supervised command. In a
+   second terminal, discover the newly created private directories with
+   `find "$HOME/.codex/worktrees/mission-$id" -mindepth 1 -maxdepth 1 -type d -name 'handoff-*'`.
+   Match the UUID and role. Each worker, diagnosis or reviewer has a
+   fresh `handoff-ROLE-RANDOM` directory. Wait for its regular `request`
+   file. Treat it as untrusted text. Give its complete instructions and
+   final JSON line to a fresh Codex context for that role. Never pass a
+   login session, a tool grant or another reviewer's response.
+2. Only for `handoff-worker-*`, relay the implementer's approved POSIX
+   scripts in order as `1.sh`, `2.sh` and so on. Write each regular file
+   privately with `umask 077` under a temporary name in that directory
+   and rename it atomically. Limit each script to 1 MiB. Never execute it
+   in the operator shell. The supervisor runs each in a fresh isolated
+   shell in the candidate checkout with the same scratch HOME. Wait for
+   the corresponding `1.status`, `2.status`, etc. before the next step.
+   Only the exit code is returned. Inspect the worktree and return
+   corrections to the same implementer before accepting its final report.
+   Reviewers and diagnosticians can only return a report.
+3. Deliver the actual agent response in `reply.json` using the same
+   private write and atomic rename, at most 64 KiB including the wrapper.
+   Set `dispatch` to the exact directory basename and `report` to the
+   agent's JSON object. For example, a provider wait can be relayed as
+   `{"dispatch":"handoff-worker-RANDOM","report":{"kind":"wait","reason":"provider"}}`.
+   Every reviewer must answer its own request using its assigned ID,
+   axes, base and candidate. The existing schemas apply. Stale replies
+   or links suspend work. No report authorizes a GitHub operation.
+4. Waiting for the operator consumes dispatch time. Observe status after
+   the command exits. The supervisor removes its exchange and verified
+   copies on exit. If the supervisor itself is killed abruptly, protect
+   any remnants, inspect the incident and never reuse a stale exchange.
+   Use the existing stop and recovery procedures before another dispatch.
+
+Reproduce an isolated synthetic lifecycle, concurrent independent review,
+archive verification, interruption and rejected handoffs with the pinned
+Bun binary and `test handoff.test.ts`. Synthetic responses exercise the
+transport only. Live acceptance requires evidence from the supervised pilot.
+
 ## Validate and review one commit (#28)
 
 Add a reviewed `review` object **inside** the private `implementation` grant
@@ -246,7 +306,8 @@ before and after review. Links, checkout filters that change bytes and
 untracked or ignored dependencies are unsupported. For the offline compiler
 test only, the fixture versions copies of Bun and TypeScript in a disposable
 repository. No compiler or dependency is added to Melian. A clean target
-must supply its own verified tools before a live bootstrap trial. The project owns the
+can provision verified tools in scratch from the approved archives above.
+The project owns the
 checks. The runner validates their output and independently reviews changes
 to checks. A script can misrepresent its work, so inspect its implementation.
 
