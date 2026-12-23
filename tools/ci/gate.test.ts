@@ -17,7 +17,11 @@ import { manifest } from "./manifest";
 const checkout = mkdtempSync(join(tmpdir(), "melian-gate-git-"));
 const options = {
   cwd: checkout,
-  env: { HOME: checkout, PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1" },
+  env: {
+    HOME: join(checkout, ".git"),
+    PATH: "/usr/bin:/bin",
+    GIT_CONFIG_NOSYSTEM: "1",
+  },
 };
 let originalPlan: unknown;
 beforeAll(() => {
@@ -28,7 +32,8 @@ beforeAll(() => {
   const git = (...args: string[]) =>
     Bun.spawnSync(["/usr/bin/git", ...args], options).exitCode;
   expect(git("init", "-q")).toBe(0);
-  expect(git("add", "package.json", ".gitignore")).toBe(0);
+  // Leave the package manifest untracked to exercise affected global-input plans.
+  expect(git("add", ".gitignore")).toBe(0);
   expect(
     git(
       "-c",
@@ -86,7 +91,10 @@ function fixture(plan = manifest.parse(originalPlan)) {
         coverage:
           job === "tests"
             ? {
-                changedLines: "unavailable-no-base",
+                changedLines:
+                  plan.candidate.coverageBase === null
+                    ? "unavailable-no-base"
+                    : { hit: 0, total: 0, unmeasuredFiles: 0 },
                 changedBranches: "unavailable",
                 criticalLines: "never-introduced",
               }
@@ -253,18 +261,7 @@ test("ci:gate bounds readiness and refuses stale or missing startup proof", () =
 
 test("ci:gate aggregates only complete, disjoint shards of the planned suite", () => {
   const plan = manifest.parse(originalPlan);
-  const tests = plan.obligations.find((job) => job.job === "tests");
-  if (!tests) throw Error();
-  const shards = [tests.files.slice(0, 1), tests.files.slice(1)].map(
-    (files, index) => ({
-      ...tests,
-      files,
-      safety: files.includes("tools/ci/gate.test.ts") ? tests.safety : [],
-      shard: index + 1,
-      artifact: "tests-" + (index + 1) + ".json",
-    }),
-  );
-  plan.obligations.splice(plan.obligations.indexOf(tests), 1, ...shards);
+  const { tests, shards } = splitTests(plan);
   const { run, file, control, patch } = fixture(plan);
   control.jobs.reverse();
   expect(run()).toEqual({
@@ -387,16 +384,16 @@ test("ci-forced-false-negative", () => {
     const spawn = Bun.spawnSync;
     Bun.spawnSync = (cmd, options) => {
       if (leaks(cmd) || leaks(options)) deny();
-      if (cmd[0] !== "/usr/bin/git" || !["rev-parse","ls-files","merge-base"].includes(cmd[1])) deny();
+      if (cmd[0] !== "/usr/bin/git" || cmd[1] !== "--no-replace-objects" || !["rev-parse","ls-files","merge-base"].includes(cmd[2])) deny();
       return spawn(cmd, options);
     };
     Bun.spawn = Bun.write = globalThis.fetch = deny;
   `,
   );
   for (const call of [
-    `Bun.spawnSync(["/usr/bin/git", "ls-files", "--", "${marker}"])`,
-    `Bun.spawnSync(["/usr/bin/git", "ls-files"], { env: { ITEM: "${marker}" } })`,
-    `Bun.spawnSync(["/usr/bin/git", "ls-files"], { stdin: Buffer.from("${marker}") })`,
+    `Bun.spawnSync(["/usr/bin/git", "--no-replace-objects", "ls-files", "--", "${marker}"])`,
+    `Bun.spawnSync(["/usr/bin/git", "--no-replace-objects", "ls-files"], { env: { ITEM: "${marker}" } })`,
+    `Bun.spawnSync(["/usr/bin/git", "--no-replace-objects", "ls-files"], { stdin: Buffer.from("${marker}") })`,
   ]) {
     const attempt = Bun.spawnSync(
       [
@@ -430,4 +427,43 @@ test("ci-forced-false-negative", () => {
   expect(result.stdout.toString().trim()).toBe("ci-gate invalid_evidence");
   expect(result.stderr.length).toBe(0);
   expect(existsSync(effect)).toBe(false);
+});
+function splitTests(plan: ReturnType<typeof manifest.parse>) {
+  const tests = plan.obligations.find((job) => job.job === "tests");
+  if (!tests) throw Error();
+  const shards = [tests.files.slice(0, 1), tests.files.slice(1)].map(
+    (files, index) => ({
+      ...tests,
+      files,
+      safety: files.includes("tools/ci/gate.test.ts") ? tests.safety : [],
+      shard: index + 1,
+      artifact: "tests-" + (index + 1) + ".json",
+    }),
+  );
+  plan.obligations.splice(plan.obligations.indexOf(tests), 1, ...shards);
+  return { tests, shards };
+}
+
+test("ci:gate accepts complete affected shards and rejects overlapping coverage", () => {
+  const full = manifest.parse(originalPlan);
+  const base = full.candidate.head;
+  const plan = {
+    ...full,
+    candidate: { ...full.candidate, coverageBase: base },
+    impact: {
+      base,
+      baseHead: base,
+      mergeBase: base,
+      files: ["package.json"],
+      components: ["global"],
+      reason: "global-input",
+    },
+  };
+  const { tests, shards } = splitTests(plan);
+  expect(fixture(plan).run()).toEqual({
+    exit: 0,
+    output: "ci-gate passed " + expectedTotal() + " tests",
+  });
+  shards[1]?.files.push(...tests.files.slice(0, 1));
+  expect(fixture(plan).run().exit).toBe(4);
 });

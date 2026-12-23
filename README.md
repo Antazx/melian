@@ -103,11 +103,13 @@ git config --local core.hooksPath .githooks
   copy of the index and leaves partial edits, untracked files and the
   actual index alone. No automatic fixes or stashing.
 - Pre-push requires a clean checkout of the revision being pushed.
-  Until affected checks exist it runs all available local checks.
   [Offline validation](#offline-validation-on-macos-arm64) runs
   `check:fast` under network isolation. The hook then inspects the
   [dependency and action inventory](tools/ci/supply-chain.ts) of that
-  exact commit and runs [`check:full`](#full-local-validation).
+  exact commit and runs [`check:affected`](docs/impact.md). Fetch the
+  target before pushing. For a stacked PR use
+  `MELIAN_PUSH_BASE=origin/parent git push` with its real target.
+  Uncertain scope runs all jobs once through the affected runner.
   The inventory checks action pins locally. External advisory evidence
   remains unavailable.
 - Failures and missing tools block the operation. Hooks report the
@@ -160,16 +162,19 @@ a separate aggregate for additional files. Raw test output is excluded.
 Full checks report `passed`, `failed` or `infrastructure_failure`.
 The Local filter and Static demo are explicitly `intentionally_skipped`
 because neither has been introduced. The result schema also distinguishes
-`cached`, `not_affected` and `flaky` for future producers. Full runs always
-execute required work without a cache or retries. Exit 0 requires all
+`not_affected` and `flaky`. Full runs execute every required job by default.
+The [private format cache](docs/ci-cache.md) can report `cached` for loop
+formatting on trusted local runs. All tests still execute. Exit 0 requires all
 required jobs and the [independent gate](docs/ci-gate.md) to pass. The gate
 runs automatically after the runner writes the receipt, even on a job failure.
 Exit 1 indicates an unsuccessful job. Exit 2 indicates invalid invocation,
 candidate, plan or evidence, or a gate failure after successful jobs.
 
 The root suite records [coverage and mandatory safety evidence](docs/ci-gate.md#coverage-and-mandatory-safety-evidence).
-For a stacked change, set `MELIAN_COVERAGE_BASE` to the actual base commit SHA
-before validation and again when replaying the gate.
+For a stacked change with `check:full`, set `MELIAN_COVERAGE_BASE` to the
+actual base commit SHA before validation and again when replaying the gate.
+[check:affected](docs/impact.md) uses its own selected merge base for both
+coverage and gate replay.
 
 Register new commands in [commands.ts](tools/ci/commands.ts) and required
 test files in [manifest.ts](tools/ci/manifest.ts). Bun also discovers new

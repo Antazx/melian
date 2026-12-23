@@ -1,3 +1,4 @@
+import type { SelectedJob } from "./impact";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { z } from "zod";
@@ -12,6 +13,7 @@ const requiredFiles = {
     "tools/ci/full.test.ts",
     "tools/ci/gate.test.ts",
     "tools/ci/hooks.test.ts",
+    "tools/ci/impact.test.ts",
     "tools/ci/offline.test.ts",
     "tools/ci/supply-chain.test.ts",
   ],
@@ -58,7 +60,7 @@ function requiredSafety(files: string[]) {
     .map(({ id }) => id);
 }
 
-const obligation = z.strictObject({
+export const obligation = z.strictObject({
   ...identity,
   files: z.array(testFile),
   safety: z.array(safety),
@@ -66,7 +68,7 @@ const obligation = z.strictObject({
   required: z.boolean(),
   reason: z.enum(["full", "never-introduced"]),
 });
-const obligations: z.infer<typeof obligation>[] = [];
+export const obligations: z.infer<typeof obligation>[] = [];
 for (const [job, command] of fullCommands) {
   const suite = command === "test" ? testSuite[job] : null;
   obligations.push({
@@ -113,29 +115,36 @@ export const manifest = z.strictObject({
 });
 // A provider may partition a suite. Rebuild the expected identities from
 // the registry and require every registered file exactly once.
-export const gateManifest = manifest.extend({
-  obligations: z.array(obligation).refine((items) => {
-    const expected = obligations.flatMap((job) => {
-      const parts = items.filter((item) => item.job === job.job);
-      if (!job.suite || parts.length < 2) return [job];
-      if (
-        parts.some((part) => !part.files.length) ||
-        !isDeepStrictEqual(
-          parts.flatMap((part) => part.files).sort(),
-          [...job.files].sort(),
-        )
+export function matchesObligations(
+  items: readonly ExpectedJob[],
+  registry: readonly ExpectedJob[],
+): boolean {
+  const expected = registry.flatMap((job) => {
+    const parts = items.filter((item) => item.job === job.job);
+    if (!job.required || !job.suite || parts.length < 2) return [job];
+    if (
+      parts.some((part) => !part.files.length) ||
+      !isDeepStrictEqual(
+        parts.flatMap((part) => part.files).sort(),
+        [...job.files].sort(),
       )
-        return [job];
-      return parts.map(({ files }, index) => ({
-        ...job,
-        files,
-        safety: requiredSafety(files),
-        shard: index + 1,
-        artifact: job.job + "-" + (index + 1) + ".json",
-      }));
-    });
-    return isDeepStrictEqual(items, expected);
-  }),
+    )
+      return [job];
+    return parts.map(({ files }, index) => ({
+      ...job,
+      files,
+      safety: requiredSafety(files),
+      shard: index + 1,
+      artifact: job.job + "-" + (index + 1) + ".json",
+    }));
+  });
+  return isDeepStrictEqual(items, expected);
+}
+
+export const gateManifest = manifest.extend({
+  obligations: z
+    .array(obligation)
+    .refine((items) => matchesObligations(items, obligations)),
 });
 
 const count = z.int().nonnegative();
@@ -225,7 +234,9 @@ const report = z.discriminatedUnion("outcome", [
   }),
 ]);
 
-export function evidenceFor(expected: typeof obligations): typeof report {
+type ExpectedJob = z.infer<typeof obligation> | SelectedJob;
+
+export function evidenceFor(expected: readonly ExpectedJob[]): typeof report {
   return report.refine((record) => {
     const job = expected.find((item) => item.job === record.job);
     if (!job || job.suite !== record.suite || job.shard !== record.shard)
@@ -244,12 +255,18 @@ export function evidenceFor(expected: typeof obligations): typeof report {
     if ((outcome === "passed" || belowThreshold) && job.safety.length) {
       if (!isDeepStrictEqual(record.safety, job.safety)) return false;
     } else if (record.safety) return false;
+    if (job.reason === "outside-scope")
+      return !job.required && outcome === "not_affected" && observed === null;
     if (!job.required)
-      return outcome === "intentionally_skipped" && observed === null;
-    if (outcome === "intentionally_skipped") return false;
+      return (
+        job.reason === "never-introduced" &&
+        outcome === "intentionally_skipped" &&
+        observed === null
+      );
+    if (outcome === "intentionally_skipped" || outcome === "not_affected")
+      return false;
     if (
       outcome === "infrastructure_failure" ||
-      outcome === "not_affected" ||
       record.reason === "required-capability-missing"
     )
       return observed === null;
@@ -283,20 +300,37 @@ export function evidenceFor(expected: typeof obligations): typeof report {
 export const evidence = evidenceFor(obligations);
 
 export function git(...args: string[]): string {
-  const result = Bun.spawnSync(["/usr/bin/git", ...args], {
-    env: {
-      PATH: "/usr/bin:/bin",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
+  const result = Bun.spawnSync(
+    ["/usr/bin/git", "--no-replace-objects", ...args],
+    {
+      env: {
+        PATH: "/usr/bin:/bin",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
     },
-  });
+  );
   if (result.exitCode !== 0) throw Error();
   return new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(
     result.stdout,
   );
 }
 
-export function currentCandidate(): z.infer<typeof candidate> {
+function fullCoverageBase() {
+  const base = process.env["MELIAN_COVERAGE_BASE"];
+  try {
+    const ref =
+      base === undefined ? "refs/remotes/origin/develop" : revision.parse(base);
+    return git("merge-base", "HEAD", ref).trim();
+  } catch {
+    if (base !== undefined) throw Error();
+    return null;
+  }
+}
+
+export function currentCandidate(
+  coverageBase = fullCoverageBase(),
+): z.infer<typeof candidate> {
   const head = git("rev-parse", "--verify", "HEAD").trim();
   const files = git(
     "ls-files",
@@ -315,24 +349,18 @@ export function currentCandidate(): z.infer<typeof candidate> {
     const content = stat ? Bun.SHA256.hash(readFileSync(path), "hex") : null;
     hash.update(JSON.stringify([path, stat?.mode, content]));
   }
-  const base = process.env["MELIAN_COVERAGE_BASE"];
-  let coverageBase = null;
-  try {
-    const ref =
-      base === undefined ? "refs/remotes/origin/develop" : revision.parse(base);
-    coverageBase = git("merge-base", "HEAD", ref).trim();
-  } catch {
-    if (base !== undefined) throw Error();
-  }
   return candidate.parse({ head, coverageBase, files: hash.digest("hex") });
 }
 
-export function fullPlan(): z.infer<typeof manifest> {
+export function fullPlan(
+  run: string = randomUUID(),
+  coverageBase?: string | null,
+): z.infer<typeof manifest> {
   return manifest.parse({
     coverageTargets: targets,
     version: 1,
-    run: randomUUID(),
-    candidate: currentCandidate(),
+    run,
+    candidate: currentCandidate(coverageBase),
     obligations,
   });
 }

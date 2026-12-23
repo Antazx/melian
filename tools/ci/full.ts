@@ -7,14 +7,17 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import type { affectedPlan } from "./impact";
 import type { z } from "zod";
 import { fullCommands, commandDirectory } from "./commands";
+import { formatCache, cacheDirectory } from "./static-cache";
 import { parseJUnit } from "./junit";
 import { measureCoverage } from "./coverage";
 import {
   belowTarget,
   currentCandidate,
   evidence,
+  evidenceFor,
   fullPlan,
   products,
 } from "./manifest";
@@ -25,7 +28,7 @@ type Verdict<T extends Result = Result> = T extends Result
   : never;
 
 function execute(
-  { job, files }: ReturnType<typeof fullPlan>["obligations"][number],
+  { job, files }: Selection["obligations"][number],
   base: string | null,
   file: string,
   report: string,
@@ -146,27 +149,47 @@ function execute(
   }
 }
 
-function main(home: string) {
-  if (process.argv.length !== 2) throw Error();
-  const expected = fullPlan();
+type Selection = ReturnType<typeof fullPlan> | ReturnType<typeof affectedPlan>;
+
+function executePlan(expected: Selection, home: string) {
+  const cache =
+    "impact" in expected ? undefined : cacheDirectory(process.argv.slice(2));
   const dir = mkdtempSync(join(tmpdir(), "melian-full-"));
   const file = join(dir, "manifest.json");
   const content = JSON.stringify(expected, null, 2) + "\n";
   const plan = Bun.SHA256.hash(content, "hex");
   writeFileSync(file, content, { flag: "wx" });
   console.log("Evidence: " + dir);
+  let pendingFormat: ReturnType<typeof formatCache>;
   const jobs = [];
+  const jobEvidence = evidenceFor(expected.obligations);
   for (const obligation of expected.obligations) {
-    const { job, suite, shard, artifact, required, safety } = obligation;
+    const { job, suite, shard, artifact, required, reason, safety } =
+      obligation;
     const start = performance.now();
-    const verdict = execute(
-      obligation,
-      expected.candidate.coverageBase,
-      file,
-      join(dir, job + ".xml"),
-      home,
-    );
-    const record = evidence.parse({
+    const entry =
+      job === "loop-format" && cache
+        ? formatCache(cache, expected.candidate.files)
+        : undefined;
+    let verdict: Verdict;
+    if (reason === "outside-scope")
+      verdict = { outcome: "not_affected", reason, counts: null };
+    else if (entry?.hit)
+      verdict = { outcome: "cached", reason: "cache-hit", counts: null };
+    else
+      verdict = execute(
+        obligation,
+        expected.candidate.coverageBase,
+        file,
+        join(dir, job + ".xml"),
+        home,
+      );
+    if (entry && cache && verdict.outcome === "passed") {
+      if (formatCache(cache, expected.candidate.files)?.key !== entry.key)
+        throw Error();
+      pendingFormat = entry;
+    }
+    const record = jobEvidence.parse({
       version: 1,
       candidate: expected.candidate,
       plan,
@@ -185,6 +208,7 @@ function main(home: string) {
     jobs.push({
       artifact,
       outcome: verdict.outcome,
+      cacheKey: verdict.outcome === "cached" ? entry?.key : undefined,
       sha256: Bun.SHA256.hash(bytes, "hex"),
     });
     console.log(
@@ -196,10 +220,16 @@ function main(home: string) {
       record.safety ?? "",
       record.coverage ?? "",
     );
-    if (required && record.outcome !== "passed") process.exitCode = 1;
+    if (required && record.outcome !== "passed" && record.outcome !== "cached")
+      process.exitCode = 1;
   }
   if (
-    JSON.stringify(expected.candidate) !== JSON.stringify(currentCandidate()) ||
+    JSON.stringify(expected.candidate) !==
+      JSON.stringify(
+        currentCandidate(
+          "impact" in expected ? expected.impact.mergeBase : undefined,
+        ),
+      ) ||
     readFileSync(file, "utf8") !== content
   )
     throw Error();
@@ -217,6 +247,7 @@ function main(home: string) {
       "./tools/ci/gate.ts",
       dir,
       receipt,
+      ...(cache ? ["--local-cache", cache] : []),
     ],
     {
       env: {
@@ -230,17 +261,29 @@ function main(home: string) {
     },
   );
   if (!gate.success && !process.exitCode) process.exitCode = 2;
+  if (
+    gate.success &&
+    cache &&
+    pendingFormat &&
+    formatCache(cache, expected.candidate.files)?.key === pendingFormat.key
+  )
+    pendingFormat.save();
 }
-try {
+export function runPlan(expected: Selection): void {
   const home = mkdtempSync(join(tmpdir(), "melian-full-home-"));
   try {
-    main(home);
+    executePlan(expected, home);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
-} catch {
-  console.error(
-    "check:full infrastructure_failure: invalid invocation, candidate, plan or evidence",
-  );
-  process.exitCode = 2;
 }
+
+if (import.meta.main)
+  try {
+    runPlan(fullPlan());
+  } catch {
+    console.error(
+      "check:full infrastructure_failure: invalid invocation, candidate, plan or evidence",
+    );
+    process.exitCode = 2;
+  }
