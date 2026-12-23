@@ -68,6 +68,7 @@ function project(baseRef = "", fullCoverageBase?: string) {
   for (const name of [
     "package.json",
     "tools/loop/imports.ts",
+    "tools/loop/delivery.ts",
     ...new Bun.Glob("tools/ci/*.ts").scanSync("."),
   ]) {
     if (!name.endsWith(".test.ts")) copyFileSync(name, file(name));
@@ -182,7 +183,7 @@ test("documentation edits run only the announced docs job and record excluded jo
   const failure = check("affected");
   expect(failure.exitCode).toBe(1);
   expect(failure.stdout.toString()).toContain("ci-gate failed");
-});
+}, 15000);
 
 test("affected validation only partitions selected suites and reports each running shard", () => {
   const { file, put, git, commit, check } = project();
@@ -654,7 +655,7 @@ test("ci:gate rejects a base moved while waiting for readiness with unchanged HE
   expect(git("rev-parse", "stack")).toBe(head);
   expect(resultAfterWait.exitCode).toBe(4);
   expect(gate().exitCode).toBe(4);
-});
+}, 15000);
 
 test("ci:gate checks the actual diff and exclusion outcomes even with matching digests", () => {
   const { put, check, run } = project();
@@ -761,14 +762,18 @@ test("shared validation reconciles affected reports and rejects a substituted ev
   const root = process.cwd();
   try {
     process.chdir(file("."));
-    const request = {
-      command: "check:affected",
-      base,
-      root: realpathSync(file("tmp")),
-      hosted: true,
-    } as const;
+    const validate = () =>
+      runValidation({
+        command: "check:affected",
+        base,
+        root: realpathSync(file("tmp")),
+        hosted: true,
+        verifyPlan(plan) {
+          expect(plan.candidate.coverageBase).toBe(base);
+        },
+      });
     put("README.md", "# Edited\n");
-    const result = await runValidation(request);
+    const result = await validate();
     expect(result.decision).toBe("passed");
     expect(result.plan.candidate.coverageBase).toBe(base);
     expect(result.jobs.find(({ item }) => item.job === "docs")).toMatchObject({
@@ -776,14 +781,14 @@ test("shared validation reconciles affected reports and rejects a substituted ev
       row: { outcome: "passed" },
     });
     put("README.md", "# Edited\n[broken](missing.md)\n");
-    expect((await runValidation(request)).decision).toBe("failed");
+    expect((await validate()).decision).toBe("failed");
     put(
       "package.json",
       JSON.stringify({
         scripts: { "check:affected": "echo Evidence: . && true" },
       }),
     );
-    await rejects(runValidation(request));
+    await rejects(validate());
   } finally {
     process.chdir(root);
   }

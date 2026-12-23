@@ -29,9 +29,11 @@ async function validate(
     root,
     hosted: process.env["GITHUB_ACTIONS"] === "true",
     serial: true,
+    verifyPlan(plan) {
+      if (!isDeepStrictEqual(plan, { ...expected, run: plan.run }))
+        throw Error();
+    },
   });
-  if (!isDeepStrictEqual(result.plan, { ...expected, run: result.plan.run }))
-    throw Error();
   return { ...result, records: result.jobs.map((job) => job.row) };
 }
 

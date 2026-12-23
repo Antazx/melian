@@ -6,7 +6,7 @@ import { git } from "./manifest";
 
 const source = /\.[cm]?tsx?$/;
 const globalInput =
-  /^(?:tools\/ci\/|tools\/loop\/(?:boundaries|imports)\.ts$|\.github\/|bootstrap\.sh$)|(?:^|\/)(?:package(?:-lock)?\.json|tsconfig\.json|migrations|events?|images|build|runtime)(?:[./]|$)|\.config\./;
+  /^(?:tools\/ci\/|tools\/loop\/(?:boundaries|imports|delivery)\.ts$|\.github\/|bootstrap\.sh$)|(?:^|\/)(?:package(?:-lock)?\.json|tsconfig\.json|migrations|events?|images|build|runtime)(?:[./]|$)|\.config\./;
 
 function owner(path: string) {
   if (

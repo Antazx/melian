@@ -2,17 +2,21 @@ name: Pull request validation
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
+  merge_group:
+    types: [checks_requested]
+    branches: [develop, main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-${{ github.event.pull_request.number }}
+  group: ${{ github.event_name }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha }}
   cancel-in-progress: true
 
 env:
-  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+  BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+  BASE_REF: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
 
 jobs:
   integrity:
@@ -21,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ env.HEAD_SHA }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify the event revisions
@@ -62,13 +66,36 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ env.HEAD_SHA }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify the event revisions
+      - name: Select validation for the exact candidate
+        id: candidate
         run: |
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
-          git merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          mode=check:full
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              test -n "$BASE_REF"
+              test "$(git show-ref --verify --hash "refs/remotes/origin/$BASE_REF")" = "$BASE_SHA"
+              if test "$BASE_REF" != develop && test "$BASE_REF" != main; then
+                mode=check:affected
+              fi
+              ;;
+            merge_group)
+              test "$GITHUB_SHA" = "$HEAD_SHA"
+              case "$BASE_REF" in refs/heads/develop|refs/heads/main) ;; *) exit 1 ;; esac
+              # The group parent may already include PRs ahead in the queue.
+              tip=$(git show-ref --verify --hash "refs/remotes/origin/${BASE_REF#refs/heads/}")
+              git merge-base --is-ancestor "$tip" "$BASE_SHA"
+              ;;
+            *) exit 1 ;;
+          esac
+          if test "$mode" = check:full; then
+            git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
           mkdir "$RUNNER_TEMP/ci-home"
       - name: Read weekly audit metadata without executing checkout code
         env:
@@ -89,8 +116,10 @@ jobs:
         with:
           path: ${{ runner.temp }}/npm/_cacache
           key: npm-${{ runner.os }}-${{ runner.arch }}-pr-${{ github.event.pull_request.number }}-${{ hashFiles('tools/loop/package-lock.json') }}
-      - name: Provision and run check:affected
+      - name: Provision and run the selected checks
         id: run
+        env:
+          MODE: ${{ steps.candidate.outputs.mode }}
         run: |
           env -i HOME="$RUNNER_TEMP/ci-home" PATH="$PATH" GITHUB_ACTIONS=true MELIAN_EXECUTION=native \
             HEAD_SHA="$HEAD_SHA" BASE_SHA="$BASE_SHA" TMPDIR="$RUNNER_TEMP" /bin/bash -eu <<'CHECK'
@@ -106,13 +135,13 @@ jobs:
           echo "Weekly selector hold · $hold" >> "$GITHUB_STEP_SUMMARY"
           status=0
           receipt=$(env -i HOME="$RUNNER_TEMP/ci-home" PATH=/usr/bin:/bin TMPDIR="$RUNNER_TEMP" \
-            "$bun" --no-install --no-env-file tools/ci/hosted.ts check:affected "$HEAD_SHA" "$BASE_SHA" "$RUNNER_TEMP") || status=$?
+            "$bun" --no-install --no-env-file tools/ci/hosted.ts "$MODE" "$HEAD_SHA" "$BASE_SHA" "$RUNNER_TEMP") || status=$?
           if test "$receipt" = verified && test "$status" -le 1; then
             echo "verified=true" >> "$GITHUB_OUTPUT"
           else
             exit 2
           fi
-          echo "checked=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          echo "checked=$HEAD_SHA:$BASE_SHA" >> "$GITHUB_OUTPUT"
           exit "$status"
       - name: Summarize selected work
         id: summary
@@ -166,6 +195,7 @@ jobs:
           test "$INTEGRITY" = success
           test "$VALIDATION" = success
           [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          test "$CHECKED_SHA" = "$HEAD_SHA"
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          test "$CHECKED_SHA" = "$HEAD_SHA:$BASE_SHA"
           [[ "$ARTIFACT" =~ ^[1-9][0-9]*$ ]] || exit 1
           [[ "$DIGEST" =~ ^(sha256:)?[0-9a-f]{64}$ ]] || exit 1

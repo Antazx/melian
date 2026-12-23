@@ -17,6 +17,7 @@ type Request = {
   root: string;
   hosted: boolean;
   serial?: boolean;
+  verifyPlan: (plan: Plan) => void;
 };
 
 type Plan = z.infer<typeof manifest> | z.infer<typeof affectedManifest>;
@@ -37,6 +38,7 @@ export async function runValidation({
   root,
   hosted,
   serial,
+  verifyPlan,
 }: Request): Promise<Validation> {
   const bun = [process.execPath, "--no-install", "--no-env-file"];
   const affected = command === "check:affected";
@@ -67,9 +69,13 @@ export async function runValidation({
   const plan = affected
     ? (await import("./impact")).affectedManifest.parse(raw)
     : manifest.parse(raw);
+  verifyPlan(plan);
   const gate = Bun.spawnSync(
     [...bun, "tools/ci/gate.ts", dir, dir + ".receipt.json"],
-    { env, timeout: 15000 },
+    {
+      env: { PATH: env.PATH, MELIAN_COVERAGE_BASE: env.MELIAN_COVERAGE_BASE },
+      timeout: 15000,
+    },
   );
   const decision = gateDecisions[gate.exitCode];
   const metrics = measurement.parse(readEvidence(dir + ".metrics.json"));

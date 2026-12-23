@@ -6,16 +6,50 @@ import { runValidation } from "./validation";
 
 const revision = z.string().regex(/^[a-f0-9]{40}$/);
 
+// Both products are still marked never-introduced. Require real jobs and
+// immutable build output evidence before accepting the first product change.
+function needsRegistration(commit: string): boolean {
+  const paths = git("ls-tree", "-r", "--name-only", "-z", commit).split("\0");
+  if (
+    paths.some(
+      (path) =>
+        /^src\/.*\.[cm]?tsx?$/s.test(path) ||
+        (!/^docs\/.+\.md$/s.test(path) &&
+          /(?:^|[/.])(?:e2e|migrations|playwright\.config)(?:[./]|$)/.test(
+            path,
+          )),
+    )
+  )
+    return true;
+  if (!paths.includes("package.json")) return false;
+  const { scripts } = z
+    .object({ scripts: z.record(z.string(), z.string()).optional() })
+    .parse(JSON.parse(git("show", commit + ":package.json")));
+  return Object.keys(scripts ?? {}).some((name) =>
+    /(?:^|:)(?:build|e2e|migrate|migrations)(?:$|:)/.test(name),
+  );
+}
+
 async function run() {
   const [command, head, base, output] = z
-    .tuple([z.literal("check:affected"), revision, revision, z.string().min(1)])
+    .tuple([
+      z.enum(["check:affected", "check:full"]),
+      revision,
+      revision,
+      z.string().min(1),
+    ])
     .parse(process.argv.slice(2));
-  if (
-    git("rev-parse", "HEAD").trim() !== head ||
-    git("status", "--porcelain") ||
-    !git("merge-base", head, base).trim()
-  )
+  if (git("rev-parse", "HEAD").trim() !== head || git("status", "--porcelain"))
     throw Error();
+  const full = command === "check:full";
+  const mergeBase = git("merge-base", "--all", head, base).trim();
+  if (full && mergeBase !== base) throw Error();
+  if (full && [base, head].some(needsRegistration)) {
+    console.error(
+      "Integration requires registered checks and immutable product evidence",
+    );
+    throw Error();
+  }
   const root = realpathSync(output);
   const start = performance.now();
   const {
@@ -23,15 +57,26 @@ async function run() {
     metrics,
     jobs: verified,
     decision,
-  } = await runValidation({ command, base, root, hosted: true });
-  if (
-    !("impact" in plan) ||
-    plan.candidate.head !== head ||
-    plan.impact.base !== base ||
-    plan.impact.baseHead !== base ||
-    !plan.impact.mergeBase
-  )
-    throw Error();
+  } = await runValidation({
+    command,
+    base,
+    root,
+    hosted: true,
+    verifyPlan(plan) {
+      if (full && plan.candidate.coverageBase !== base) {
+        console.error("Integration evidence uses a different base");
+        throw Error();
+      }
+      if (
+        plan.candidate.head !== head ||
+        ("impact" in plan &&
+          (plan.impact.base !== base ||
+            plan.impact.baseHead !== base ||
+            plan.impact.mergeBase !== mergeBase))
+      )
+        throw Error();
+    },
+  });
   const checks: Pick<z.infer<typeof evidence>, "coverage" | "safety"> = {};
   const jobs = verified.map(({ item, row, sample }) => {
     // Infrastructure failures can stop the gate before it checks the reports.
@@ -57,10 +102,15 @@ async function run() {
   const report = {
     head,
     base,
-    mergeBase: plan.impact.mergeBase,
+    mergeBase,
     run: plan.run,
-    reason: plan.impact.reason,
-    changedFiles: plan.impact.files.length,
+    reason: "impact" in plan ? plan.impact.reason : "full",
+    changedFiles:
+      "impact" in plan
+        ? plan.impact.files.length
+        : git("diff", "--name-only", "--no-renames", "-z", base, head, "--")
+            .split("\0")
+            .filter(Boolean).length,
     durationMs: Math.round(performance.now() - start),
     tests,
     jobs,

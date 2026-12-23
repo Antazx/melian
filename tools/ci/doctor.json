@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "thresholds": {
+    "window": 20,
+    "breaches": 5,
+    "suiteP95Ms": 60000,
+    "repeatMs": 30000,
+    "waitingMs": 30000,
+    "typesMs": 15000
+  },
+  "reviews": {
+    "mergeQueue": {
+      "opened": "2026-12-23",
+      "decision": "deferred",
+      "evaluated": "2026-12-23",
+      "reason": "GitHub limits merge queues to organization-owned repositories. This personal repository uses full validation of up-to-date branches. Recheck eligibility and protection settings before enabling a queue.",
+      "nextReview": "2026-12-30"
+    }
+  }
+}
