@@ -19,6 +19,11 @@ function read(path: string): Measurement {
 
 function comparable(current: Measurement, folder: string | undefined) {
   const runs = new Map<string, Measurement>();
+  // Full-run frequency spans all concurrency settings on this platform.
+  const platform = (row: Measurement) => ({
+    ...row.cohort,
+    fastJobs: undefined,
+  });
   if (!folder || !existsSync(folder)) return [];
   for (const name of readdirSync(folder)) {
     if (!name.endsWith(".json")) continue;
@@ -26,7 +31,7 @@ function comparable(current: Measurement, folder: string | undefined) {
     if (
       row.run === current.run ||
       Date.parse(row.recordedAt) > Date.parse(current.recordedAt) ||
-      !isDeepStrictEqual(row.cohort, current.cohort)
+      !isDeepStrictEqual(platform(row), platform(current))
     )
       continue;
     const previous = runs.get(row.run);
@@ -93,6 +98,7 @@ function report(current: Measurement, folder: string | undefined) {
       (row) =>
         row.mode === current.mode &&
         row.gate === current.gate &&
+        row.cohort.fastJobs === current.cohort.fastJobs &&
         isDeepStrictEqual(scope(row), scope(current)),
     )
     .map((row) => row.durationMs)
@@ -141,6 +147,9 @@ function lines({ current, history, summary }: Report) {
       bun,
       cpus,
       "CPUs",
+      ...(current.mode === "fast"
+        ? [current.cohort.fastJobs ?? "—", "workers"]
+        : []),
     ].join(" "),
     `Advisory target · ${summary.target} ${summary.targetMs} ms · deviation ${summary.deviationMs > 0 ? "+" : ""}${summary.deviationMs} ms`,
     `History ${history.state} · n=${history.samples} · p50 ${history.p50Ms ?? "—"} ms · p95 ${history.p95Ms ?? "—"} ms · full ${history.fullRuns}/${history.totalRuns}`,

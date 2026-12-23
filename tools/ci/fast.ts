@@ -73,14 +73,19 @@ try {
   await Promise.all(Array.from({ length: jobs }, worker));
   const durationMs = Math.round(performance.now() - start);
   console.log(`check:fast ${durationMs} ms (target <10 s)`);
-  recordMetrics(
-    directory,
-    crypto.randomUUID(),
-    candidate,
-    "fast",
-    durationMs,
-    measurements,
-  );
+  try {
+    recordMetrics(
+      directory,
+      crypto.randomUUID(),
+      candidate,
+      { mode: "fast", fastJobs: jobs },
+      durationMs,
+      measurements,
+    );
+  } catch {
+    console.error("check:fast infrastructure_failure: metrics unavailable");
+    if (!process.exitCode) process.exitCode = 2;
+  }
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

@@ -59,6 +59,63 @@ test("docs check heading structure, formatting and local anchors without touchin
   }
 });
 
+test("check:fast redacts invalid metrics and artifact write failures", () => {
+  const root = mkdtempSync(join(tmpdir(), "melian-redaction-SENTINEL-"));
+  try {
+    mkdirSync(join(root, "tools/ci"), { recursive: true });
+    symlinkSync(resolve("node_modules"), join(root, "node_modules"));
+    for (const file of [
+      "package.json",
+      "tools/ci/fast.ts",
+      "tools/ci/junit.ts",
+      "tools/ci/metrics.ts",
+      "tools/ci/manifest.ts",
+    ])
+      copyFileSync(file, join(root, file));
+    writeFileSync(
+      join(root, "tools/ci/commands.ts"),
+      `
+      export const commands = [["docs", "./tools/ci/docs.ts"]];
+      export const fullCommands = commands;
+      export function commandDirectory() { return "."; }
+    `,
+    );
+    // The disposable child reserves the artifact name to provoke a real write error.
+    writeFileSync(
+      join(root, "tools/ci/docs.ts"),
+      `
+        import { readdirSync, writeFileSync } from "node:fs";
+        if (process.env.MELIAN_EXECUTION === "native") {
+          const directory = readdirSync(".").find(name => name.startsWith("melian-fast-"));
+          writeFileSync(directory + ".metrics.json", "SENTINEL");
+        }
+      `,
+    );
+    for (const execution of ["SENTINEL", "native"]) {
+      const result = Bun.spawnSync(
+        [process.execPath, "--no-install", "./tools/ci/fast.ts"],
+        {
+          cwd: root,
+          env: {
+            HOME: root,
+            TMPDIR: root,
+            PATH: "/usr/bin:/bin",
+            MELIAN_EXECUTION: execution,
+          },
+        },
+      );
+      expect(result.stdout.toString()).toContain("PASS docs");
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr.toString().trim()).toBe(
+        "check:fast infrastructure_failure: metrics unavailable",
+      );
+      expect(result.stdout.toString()).not.toContain("SENTINEL");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("check:fast reports type, lint, dependency and architecture failures in a disposable project", () => {
   const home = mkdtempSync(join(tmpdir(), "melian-fast-home-"));
   const project = mkdtempSync(join(tmpdir(), "melian-fast-"));
@@ -114,7 +171,12 @@ test("check:fast reports type, lint, dependency and architecture failures in a d
       [process.execPath, "--no-install", "run", "check:fast"],
       {
         cwd: project,
-        env: { HOME: home, TMPDIR: home, PATH: "/usr/bin:/bin" },
+        env: {
+          HOME: home,
+          TMPDIR: home,
+          PATH: "/usr/bin:/bin",
+          MELIAN_FAST_JOBS: "4",
+        },
       },
     );
     const output = result.stdout.toString() + result.stderr.toString();
@@ -142,6 +204,7 @@ test("check:fast reports type, lint, dependency and architecture failures in a d
     expect(raw).not.toContain("unknown.test.ts");
     const sample = measurement.parse(JSON.parse(raw));
     expect(sample.mode).toBe("fast");
+    expect(sample.cohort.fastJobs).toBe(4);
     expect(sample.jobs.find((row) => row.job === "tests")).toMatchObject({
       outcome: "failed",
       discovered: 2,

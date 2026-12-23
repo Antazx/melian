@@ -225,6 +225,114 @@ test("reports the applicable advisory target and signed deviation without blocki
   }
 });
 
+test("a declared gate pass requires complete executed work and planned product exclusions", () => {
+  const f = fixture();
+  try {
+    const job = {
+      ...current.jobs[0],
+      discovered: null,
+      executed: null,
+      skipped: null,
+    };
+    const jobs = [
+      ...[
+        "format",
+        "lint",
+        "types",
+        "knip",
+        "docs",
+        "architecture",
+        "loop-format",
+        "loop-types",
+      ].map((name) => ({ ...job, job: name })),
+      ...["tests", "hooks-tests", "loop-tests"].map((name) => ({
+        ...current.jobs[0],
+        job: name,
+      })),
+      ...["local-filter", "static-demo"].map((name) => ({
+        ...job,
+        job: name,
+        outcome: "intentionally_skipped",
+        reason: "never-introduced",
+      })),
+    ];
+    f.save({ ...current, gate: "passed", jobs });
+    expect(f.run().exitCode).toBe(0);
+    for (const patch of [
+      { outcome: "cached", reason: "cache-hit" },
+      { outcome: "not_affected", reason: "outside-scope" },
+      { outcome: "failed", reason: "nonzero-exit" },
+      { outcome: "flaky", reason: "retry-passed" },
+      { outcome: "infrastructure_failure", reason: "interrupted" },
+    ]) {
+      const changed = jobs.map((row) =>
+        row.job === "lint" ? { ...row, ...patch } : row,
+      );
+      f.save({ ...current, gate: "passed", jobs: changed });
+      expect(f.run().exitCode).toBe(2);
+      f.save({ ...current, jobs: changed });
+      expect(f.run().exitCode).toBe(0);
+    }
+    f.save({ ...current, gate: "passed", jobs: jobs.slice(1) });
+    expect(f.run().exitCode).toBe(2);
+    f.save({ ...current, gate: "failed", jobs });
+    expect(f.run().exitCode).toBe(2);
+  } finally {
+    f.clean();
+  }
+});
+
+test("fast timings compare equal worker counts while full frequency spans the platform", () => {
+  const f = fixture();
+  try {
+    mkdirSync(f.history);
+    const fast = { ...current, mode: "fast" };
+    const single = {
+      ...fast,
+      durationMs: 480,
+      cohort: { ...current.cohort, fastJobs: 1 },
+    };
+    const parallel = {
+      ...fast,
+      durationMs: 180,
+      cohort: { ...current.cohort, fastJobs: 4 },
+    };
+    [single, parallel, fast, current].forEach((row, i) =>
+      writeFileSync(
+        join(f.history, i + ".json"),
+        JSON.stringify({
+          ...row,
+          run: crypto.randomUUID(),
+        }),
+      ),
+    );
+    for (const [row, expectedMs] of [
+      [single, 480],
+      [parallel, 180],
+      [fast, 100],
+    ] as const) {
+      f.save(row);
+      const result = f.run();
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout.toString())).toMatchObject({
+        history: {
+          samples: 1,
+          p50Ms: expectedMs,
+          p95Ms: expectedMs,
+          fullRuns: 1,
+          totalRuns: 4,
+        },
+      });
+    }
+    f.save(parallel);
+    expect(f.run("terminal").stdout.toString()).toContain("4 workers");
+    f.save({ ...current, cohort: single.cohort });
+    expect(f.run().exitCode).toBe(2);
+  } finally {
+    f.clean();
+  }
+});
+
 test("compares only matching execution cohorts, separates modes and counts avoidable work", () => {
   const f = fixture();
   try {

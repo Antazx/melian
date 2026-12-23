@@ -74,6 +74,7 @@ export const measurement = z
       arch: z.enum(["arm64", "x64"]),
       bun: z.string().regex(/^\d+\.\d+\.\d+$/),
       cpus: z.int().positive(),
+      fastJobs: z.int().min(1).max(4).optional(),
     }),
     mode: z.enum(["fast", "full", "affected"]),
     gate: z.enum(gateDecisions).optional(),
@@ -84,7 +85,29 @@ export const measurement = z
       .refine((rows) => new Set(rows.map((r) => r.job)).size === rows.length),
   })
   .refine((sample) => sample.mode === "fast" || sample.candidate !== null)
-  .refine((sample) => sample.mode === "full" || sample.gate === undefined);
+  .refine(
+    ({ mode, cohort }) => mode === "fast" || cohort.fastJobs === undefined,
+  )
+  .refine(({ mode, gate, jobs }) => {
+    if (gate === undefined) return true;
+    if (mode !== "full") return false;
+    // The gate can reject its inputs or fail to start independently of job results.
+    if (gate === "invalid_evidence" || gate === "infrastructure_failure")
+      return true;
+    if (jobs.length !== jobName.options.length) return false;
+    const outcomes = new Set(jobs.map((row) => row.outcome));
+    if (
+      outcomes.has("cached") ||
+      outcomes.has("not_affected") ||
+      outcomes.has("infrastructure_failure")
+    )
+      return false;
+    if (gate === "failed") return outcomes.has("failed");
+    // A diagnostic retry can turn an original failure into a flaky decision.
+    if (gate === "flaky")
+      return outcomes.has("flaky") || outcomes.has("failed");
+    return !outcomes.has("failed") && !outcomes.has("flaky");
+  });
 export type Measurement = z.infer<typeof measurement>;
 
 export function historyDirectory(): string | undefined {
@@ -130,10 +153,11 @@ export function recordMetrics(
   directory: string,
   run: string,
   revision: z.infer<typeof evidence>["candidate"] | null,
-  mode: Measurement["mode"],
+  validation:
+    | { mode: "fast"; fastJobs: number }
+    | { mode: "full"; gate: (typeof gateDecisions)[number] },
   durationMs: number,
   jobs: JobMeasurement[],
-  gate?: Measurement["gate"],
 ): void {
   const location =
     process.env["GITHUB_ACTIONS"] === "true" ? "hosted" : "local";
@@ -144,8 +168,8 @@ export function recordMetrics(
       ? Bun.SHA256.hash(JSON.stringify(revision), "hex")
       : null,
     recordedAt: new Date().toISOString(),
-    mode,
-    gate,
+    mode: validation.mode,
+    gate: validation.mode === "full" ? validation.gate : undefined,
     durationMs,
     jobs,
     cohort: {
@@ -155,6 +179,7 @@ export function recordMetrics(
       arch: process.arch,
       bun: Bun.version,
       cpus: availableParallelism(),
+      fastJobs: validation.mode === "fast" ? validation.fastJobs : undefined,
     },
   });
   const data = JSON.stringify(sample) + "\n";

@@ -7,8 +7,11 @@ the evidence directory. The metrics file is diagnostic.
 Full validation runs the [independent gate](ci-gate.md) before writing
 metrics. Its decision is recorded in `gate`. A rejection determines the
 report status even when every job passed. Earlier samples without a gate
-decision are read separately for timing comparisons. A metrics write
-failure preserves any prior failure code and otherwise returns exit 2.
+decision are read separately for timing comparisons. A declared pass requires
+all registered jobs to have run and passed, with only the planned product
+exclusions. Both validators give a fixed error if a metrics sample is invalid
+or cannot be written. They preserve any prior failure code and otherwise
+return exit 2.
 
 ```sh
 bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
@@ -53,7 +56,10 @@ A missing history is insufficient evidence for trends. It never clears
 
 - Compare prior runs with the same location, execution mode, OS, CPU
   architecture, available CPU count, Bun version, validation mode, selected
-  jobs and outcome per job. Cache hits stay separate from executed jobs.
+  jobs and outcome per job. Fast checks also match the worker count
+  (`cohort.fastJobs`, from `MELIAN_FAST_JOBS` or the default of 2).
+  Older fast runs with no worker count compare only with each other.
+  Cache hits stay separate from executed jobs.
   The p50 and p95 use nearest rank. Each run ID counts once. The full-run
   frequency includes fast and affected runs on the same platform.
 - The advisory targets are 10 seconds for fast checks, 30 for affected

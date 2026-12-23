@@ -195,12 +195,11 @@ function main(home: string) {
       dir,
       expected.run,
       expected.candidate,
-      "full",
+      { mode: "full", gate: decision ?? "infrastructure_failure" },
       Math.round(performance.now() - started),
       measurements.map(({ record, queueMs, usage }) =>
         observed(record, queueMs, usage),
       ),
-      decision ?? "infrastructure_failure",
     );
   } catch {
     console.error("check:full infrastructure_failure: metrics unavailable");
