@@ -1,4 +1,4 @@
-import { hosted, classicRule, observeCI, obligations } from "./hosted";
+import { hosted, observeCI } from "./hosted";
 import { z } from "zod";
 import { project, guard } from "./authority";
 import { destination, git, writeGit, verifyTree, runCommand } from "./worktree";
@@ -68,7 +68,6 @@ function checkBranchAccess(branch: string) {
     .strictObject({
       data: z.strictObject({
         repository: z.strictObject({
-          ref: z.strictObject({ branchProtectionRule: classicRule }),
           nameWithOwner: z.literal(project.repository),
           viewerPermission: z.enum(["ADMIN", "MAINTAIN", "WRITE"]),
           defaultBranchRef: z.strictObject({ name: z.string().min(1) }),
@@ -81,7 +80,6 @@ function checkBranchAccess(branch: string) {
     })
     .parse(
       graphql(`query { repository(owner:"${owner}",name:"${name}") {
-    ref(qualifiedName:"refs/heads/${project.base}") { branchProtectionRule { requiresStatusChecks requiredStatusChecks { context app { databaseId } } } }
     nameWithOwner viewerPermission defaultBranchRef { name }
     branchProtectionRules(first:100) { pageInfo { hasNextPage } nodes { pattern } }
   } }`),
@@ -97,7 +95,6 @@ function checkBranchAccess(branch: string) {
   z.array(z.array(z.never()))
     .min(1)
     .parse(api(repo + "/rules/branches/" + encodeURIComponent(branch), true));
-  return result.ref.branchProtectionRule;
 }
 
 const credentials = [
@@ -251,13 +248,12 @@ export function publish(ctx: Context): Checkpoint {
   function verify() {
     if (git(target, "for-each-ref", "--format=%(refname)", "refs/replace"))
       throw Error();
-    const classic = checkBranchAccess(branch);
+    checkBranchAccess(branch);
     authorize();
     verifyTree(target, path, "refs/heads/" + branch, candidate);
     verifyContents(path, candidate);
     if (git(path, "rev-parse", "HEAD^{tree}") !== tree) throw Error();
     guard();
-    return classic;
   }
   let state = current.publication;
   if (!state || state.candidate !== candidate) {
@@ -337,25 +333,20 @@ export function publish(ctx: Context): Checkpoint {
   if (state.stage !== "draft" && state.stage !== "ready") throw Error();
   // A prior successful poll is historical until every hosted read succeeds again.
   if (state.ci) save({ ...state, ci: { ...state.ci, result: "unverified" } });
-  const rules = obligations(checkBranchAccess(branch));
+  checkBranchAccess(branch);
   const pull = state;
   const ci = observeCI(
     path,
     branch,
     candidate,
     state.number,
-    rules,
+    verify,
     state.ci?.expected ?? state.previous?.expected ?? [],
     state.ci?.seen ?? [],
     (evidence) => save({ ...pull, previous: undefined, ci: evidence }),
   );
   state = { ...state, previous: undefined, ci };
   if (ci.result === "failed") return save(state);
-  const latest = obligations(verify());
-  if (JSON.stringify(latest.keys) !== JSON.stringify(rules.keys)) {
-    const expected = [...new Set([...ci.expected, ...latest.keys])];
-    return save({ ...state, ci: { ...ci, expected, result: "unverified" } });
-  }
   state = reconcilePublication(target, record, state);
   if (
     state.stage === "draft" &&

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { project } from "./authority";
-import { api, githubFields } from "./github";
+import { api, githubFields, graphql } from "./github";
 import { git } from "./worktree";
 
 const id = z.int().positive();
@@ -81,7 +81,7 @@ function requirements() {
   return { checks, workflows: rules.some((rule) => rule.type === "workflows") };
 }
 
-export const classicRule = z
+const classicRule = z
   .strictObject({
     requiresStatusChecks: z.boolean(),
     requiredStatusChecks: z
@@ -95,21 +95,44 @@ export const classicRule = z
   })
   .nullable();
 
-export function obligations(classic: z.infer<typeof classicRule>) {
-  const rules = requirements();
+function obligations(remember: (keys: string[]) => void) {
+  const [owner, name] = project.repository.split("/");
+  const classic = z
+    .strictObject({
+      data: z.strictObject({
+        repository: z.strictObject({
+          nameWithOwner: z.literal(project.repository),
+          ref: z.strictObject({ branchProtectionRule: classicRule }),
+        }),
+      }),
+    })
+    .parse(
+      graphql(`query BaseChecks { repository(owner:"${owner}",name:"${name}") {
+    nameWithOwner ref(qualifiedName:"refs/heads/${project.base}") {
+      branchProtectionRule { requiresStatusChecks requiredStatusChecks { context app { databaseId } } }
+    }
+  } }`),
+    ).data.repository.ref.branchProtectionRule;
+  const checks: z.infer<typeof required>[] = [];
   if (classic?.requiresStatusChecks) {
     if (!classic.requiredStatusChecks?.length) throw Error();
     for (const check of classic.requiredStatusChecks)
-      rules.checks.push({
+      checks.push({
         context: check.context,
         integration_id: check.app?.databaseId,
       });
+    remember(checks.map(requiredKey));
   }
-  const keys = rules.checks.map((check) =>
-    fingerprint(["required", check.context, check.integration_id]),
-  );
+  const rules = requirements();
+  checks.push(...rules.checks);
+  const keys = checks.map(requiredKey);
   if (rules.workflows) keys.push(fingerprint(["required-workflows"]));
-  return { ...rules, keys: keys.sort() };
+  remember(keys);
+  return { checks, workflows: rules.workflows, keys: keys.sort() };
+}
+
+function requiredKey(check: z.infer<typeof required>) {
+  return fingerprint(["required", check.context, check.integration_id]);
 }
 
 function fingerprint(fields: unknown[]) {
@@ -127,12 +150,12 @@ export function observeCI(
   branch: string,
   candidate: string,
   number: number,
-  rules: ReturnType<typeof obligations>,
+  verify: () => void,
   prior: string[],
   seen: string[],
   checkpoint: (evidence: z.infer<typeof hosted>) => void,
 ): z.infer<typeof hosted> {
-  const expected = [...rules.keys];
+  const expected: string[] = [];
   const observed: string[] = [];
   const inventory: z.infer<typeof hosted> = {
     result: "unverified",
@@ -148,7 +171,11 @@ export function observeCI(
     inventory.seen = [...new Set([...seen, ...observed])];
     checkpoint(inventory);
   }
-  remember();
+  function rememberRules(keys: string[]) {
+    expected.push(...keys);
+    remember();
+  }
+  const rules = obligations(rememberRules);
   const workflows = githubFields({
     total_count: count,
     workflows: z.array(
@@ -286,5 +313,11 @@ export function observeCI(
     if (!records.length && !statuses.statuses.length) return "unavailable";
     return "passed";
   }
-  return hosted.parse({ ...inventory, result: result() });
+  const decision = result();
+  if (decision === "failed") return { ...inventory, result: decision };
+  verify();
+  const latest = obligations(rememberRules);
+  if (JSON.stringify(latest.keys) !== JSON.stringify(rules.keys))
+    return inventory;
+  return { ...inventory, result: decision };
 }

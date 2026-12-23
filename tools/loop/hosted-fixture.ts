@@ -91,6 +91,13 @@ if (
   !marked("remove-obligation")
 )
   respond([[{ type: "workflows" }]]);
+if (
+  route === repo + "/rules/branches/develop" &&
+  marked("new-rule") &&
+  marked("rules-outage") &&
+  !marked("remove-obligation")
+)
+  process.exit(1);
 if (route === repo + "/rules/branches/develop")
   respond([
     required
@@ -166,7 +173,8 @@ if (
     ],
   });
 }
-if (marked("classic-drift")) writeFileSync(file("new-rule"), "");
+if (marked("classic-drift") || marked("rules-outage"))
+  writeFileSync(file("new-rule"), "");
 if (route === repo + "/commits/" + sha + "/check-runs?per_page=100")
   respond({
     total_count: Number(visible),

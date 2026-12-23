@@ -113,13 +113,15 @@ case "$*" in
     if test -f "$marker"; then echo manual > "$(dirname "$marker")/../melian/value.ts"; fi
   done
   cat "$HOME/reply-0";;
-"api --hostname github.com graphql -f query=query "*)
+"api --hostname github.com graphql -f query=query { "*)
   if test -f "$HOME/final-read-error" && test ! -f "$HOME/remove-obligation"; then exit 1; fi
+  echo '{"data":{"repository":{"nameWithOwner":"Antazx/melian","viewerPermission":"WRITE","defaultBranchRef":{"name":"main"},"branchProtectionRules":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}';;
+"api --hostname github.com graphql -f query=query BaseChecks "*)
   if test -f "$HOME/new-rule" && test ! -f "$HOME/remove-obligation"; then
-    echo '{"data":{"repository":{"ref":{"branchProtectionRule":{"requiresStatusChecks":true,"requiredStatusChecks":[{"context":"gate","app":null}]}},"nameWithOwner":"Antazx/melian","viewerPermission":"WRITE","defaultBranchRef":{"name":"main"},"branchProtectionRules":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}'
-    exit 0
-  fi
-  echo '{"data":{"repository":{"ref":{"branchProtectionRule":null},"nameWithOwner":"Antazx/melian","viewerPermission":"WRITE","defaultBranchRef":{"name":"main"},"branchProtectionRules":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}';;
+    echo '{"data":{"repository":{"ref":{"branchProtectionRule":{"requiresStatusChecks":true,"requiredStatusChecks":[{"context":"gate","app":null}]}},"nameWithOwner":"Antazx/melian"}}}'
+  else
+    echo '{"data":{"repository":{"ref":{"branchProtectionRule":null},"nameWithOwner":"Antazx/melian"}}}'
+  fi;;
 "api --hostname github.com --method GET ${repo}/rules/branches/codex%2Fmission-"*)
   if test -f "$HOME/protected"; then echo '[[{"type":"creation"}]]'; else echo '[[]]'; fi;;
 "api --hostname github.com graphql -f query=mutation "*)

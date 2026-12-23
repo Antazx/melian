@@ -288,6 +288,7 @@ test("ready intent is reconciled after process loss with no second mutation", ()
 for (const scenario of [
   "lost-response",
   "classic-drift",
+  "rules-outage",
   "workflow-rule",
   "wrong-pr",
   "duplicate-check",
@@ -308,7 +309,8 @@ for (const scenario of [
       }
       const first = p.publish();
       expect(first.code).toBe(1);
-      if (scenario === "lost-response") expect(first.out).toBe("");
+      if (scenario === "lost-response" || scenario === "rules-outage")
+        expect(first.out).toBe("");
       p.signal("remove-obligation");
       const second = p.publish();
       expect(second.code).toBe(1);
