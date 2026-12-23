@@ -12,27 +12,62 @@ import {
 } from "node:fs";
 import { z } from "zod";
 
-const stepSchema = z.object({
+const stepSchema = z.strictObject({
+  id: z.string().optional(),
+  name: z.string().optional(),
+  env: z.record(z.string(), z.string()).optional(),
   uses: z.string().optional(),
   run: z.string().optional(),
   if: z.string().optional(),
   with: z.unknown().optional(),
 });
-const workflow = z.object({
-  on: z.strictObject({ pull_request: z.null() }),
+const provider = {
+  "runs-on": z.literal("macos-15"),
+  "timeout-minutes": z.int().positive(),
+  steps: z.array(stepSchema),
+};
+const workflow = z.strictObject({
+  name: z.string(),
+  env: z.strictObject({ HEAD_SHA: z.string(), BASE_SHA: z.string() }),
+  on: z.strictObject({
+    pull_request: z.strictObject({
+      types: z.tuple([
+        z.literal("opened"),
+        z.literal("synchronize"),
+        z.literal("reopened"),
+        z.literal("edited"),
+      ]),
+    }),
+  }),
   permissions: z.strictObject({ contents: z.literal("read") }),
   concurrency: z.strictObject({
     group: z.literal("pr-${{ github.event.pull_request.number }}"),
     "cancel-in-progress": z.literal(true),
   }),
   jobs: z.strictObject({
-    integrity: z.object({ steps: z.array(stepSchema) }),
-    validate: z.object({ steps: z.array(stepSchema) }),
-    "ci-gate": z.object({
+    integrity: z.strictObject(provider),
+    validate: z.strictObject({
+      ...provider,
+      outputs: z.strictObject({
+        checked: z.string(),
+        artifact: z.string(),
+        digest: z.string(),
+      }),
+    }),
+    "ci-gate": z.strictObject({
+      "runs-on": z.literal("ubuntu-latest"),
+      "timeout-minutes": z.int().positive(),
       if: z.literal("always()"),
       needs: z.tuple([z.literal("integrity"), z.literal("validate")]),
       permissions: z.strictObject({}),
-      steps: z.tuple([z.object({ run: z.string() })]),
+      steps: z.tuple([
+        z.strictObject({
+          name: z.string(),
+          shell: z.literal("bash"),
+          env: z.record(z.string(), z.string()),
+          run: z.string(),
+        }),
+      ]),
     }),
   }),
 });
@@ -56,10 +91,31 @@ test("a single unprivileged pull request trigger runs independent jobs and a fix
   expect(raw).toContain("if-no-files-found: error");
   expect(raw).toContain("${{ runner.temp }}/melian-metrics.json");
   expect(raw).toContain("Sensitive CI inputs changed");
+  expect(raw).toContain("tools/loop/imports.ts");
+  expect(raw).toContain("tools/bootstrap.ts");
+  expect(raw).toContain("git archive");
+  expect(jobs.validate.steps.find((step) => step.id === "upload")?.if).toBe(
+    "always() && steps.summary.outcome == 'success'",
+  );
+  for (const name of ["integrity", "validate", "ci-gate"]) {
+    expect(
+      workflow.safeParse(
+        Bun.YAML.parse(
+          name === "ci-gate"
+            ? raw.replace("permissions: {}", "permissions: write-all")
+            : raw.replace(
+                "  " + name + ":\n",
+                "  " + name + ":\n    permissions: write-all\n",
+              ),
+        ),
+      ).success,
+    ).toBe(false);
+  }
   expect(
     jobs.validate.steps.some(
       (step) =>
-        step.if === "always()" && step.run?.includes("melian-summary.md"),
+        step.if === "always() && steps.run.outputs.verified == 'true'" &&
+        step.run?.includes("melian-summary.md"),
     ),
   ).toBe(true);
   for (const step of [...jobs.integrity.steps, ...jobs.validate.steps]) {
@@ -79,7 +135,7 @@ test("a single unprivileged pull request trigger runs independent jobs and a fix
   ).toBe(true);
   expect(
     jobs.integrity.steps.some((step) =>
-      step.run?.includes("supply-chain.ts inventory"),
+      step.run?.includes('"$APPROVED/tools/ci/supply-chain.ts" inventory'),
     ),
   ).toBe(true);
   const cache = jobs.validate.steps.find((step) =>
@@ -88,6 +144,69 @@ test("a single unprivileged pull request trigger runs independent jobs and a fix
   expect(cache?.if).toBe(
     "github.event.pull_request.head.repo.full_name == github.repository",
   );
+});
+
+test("fork, same-repository and retargeted events bind the checked revisions and provider outputs", () => {
+  const { jobs, env, concurrency } = pipeline();
+  const head = "b".repeat(40);
+  const local = "Antazx/melian";
+  const cache = jobs.validate.steps.find((step) => step.id === "npm-cache");
+  for (const [repo, base, number, reusable] of [
+    [local, "c".repeat(40), 5, true],
+    ["fork/melian", "d".repeat(40), 6, false],
+    [local, "e".repeat(40), 5, true],
+  ] as const) {
+    const event = {
+      pull_request: {
+        number,
+        head: { sha: head, repo: { full_name: repo } },
+        base: { sha: base },
+      },
+    };
+    const values = new Map([
+      ["github.event.pull_request.head.sha", event.pull_request.head.sha],
+      ["github.event.pull_request.base.sha", event.pull_request.base.sha],
+      ["github.event.pull_request.number", String(event.pull_request.number)],
+      [
+        "github.event.pull_request.head.repo.full_name",
+        event.pull_request.head.repo.full_name,
+      ],
+      ["github.repository", local],
+      ["steps.run.outputs.checked", head],
+      ["steps.upload.outputs.artifact-id", "123"],
+      ["steps.upload.outputs.artifact-digest", "a".repeat(64)],
+      ["needs.integrity.result", "success"],
+      ["needs.validate.result", "success"],
+    ]);
+    const resolveBinding = (text: string) =>
+      text.replace(/\$\{\{ ([\w.-]+) \}\}/g, (_, key: string) =>
+        z.string().parse(values.get(key)),
+      );
+    expect(resolveBinding(env.HEAD_SHA)).toBe(head);
+    expect(resolveBinding(env.BASE_SHA)).toBe(base);
+    expect(resolveBinding(concurrency.group)).toBe("pr-" + number);
+    const [left, right] = z
+      .tuple([z.string(), z.string()])
+      .parse(cache?.if?.split(" == "));
+    expect(
+      z.string().parse(values.get(left)) ===
+        z.string().parse(values.get(right)),
+    ).toBe(reusable);
+    for (const [key, value] of Object.entries(jobs.validate.outputs))
+      values.set("needs.validate.outputs." + key, resolveBinding(value));
+    const gate = jobs["ci-gate"].steps[0];
+    const bound = Object.fromEntries(
+      Object.entries(gate.env).map(([key, value]) => [
+        key,
+        resolveBinding(value),
+      ]),
+    );
+    expect(
+      Bun.spawnSync(["/bin/bash", "-euc", gate.run], {
+        env: { ...bound, HEAD_SHA: head },
+      }).exitCode,
+    ).toBe(0);
+  }
 });
 
 test("the actual final step rejects missing, failed, skipped or cancelled work and absent artifact evidence", () => {
@@ -164,7 +283,15 @@ test("the PR runner binds an actual docs-only stack to its base and exports safe
       );
     expect(run(base, head).exitCode).not.toBe(0);
     expect(run(head, "--help").exitCode).not.toBe(0);
-    expect(run(head, base).exitCode).toBe(0);
+    const stale = join(root, "stale");
+    mkdirSync(stale);
+    writeFileSync(join(stale, "melian-summary.md"), "PRIVATE-SENTINEL");
+    const rejected = run(head, base, stale);
+    expect(rejected.exitCode).toBe(2);
+    expect(rejected.stdout.toString()).toBe("");
+    const passed = run(head, base);
+    expect(passed.exitCode).toBe(0);
+    expect(passed.stdout.toString().trim()).toBe("verified");
     const report = readFileSync(join(root, "melian-evidence.json"), "utf8");
     const summary = readFileSync(join(root, "melian-summary.md"), "utf8");
     const metrics = readFileSync(join(root, "melian-metrics.json"), "utf8");
@@ -192,7 +319,9 @@ test("the PR runner binds an actual docs-only stack to its base and exports safe
     );
     git("commit", "-qam", "broken link");
     const broken = git("rev-parse", "HEAD");
-    expect(run(broken, head, failed).exitCode).toBe(1);
+    const failure = run(broken, head, failed);
+    expect(failure.exitCode).toBe(1);
+    expect(failure.stdout.toString().trim()).toBe("verified");
     const failedMetrics = readFileSync(
       join(failed, "melian-metrics.json"),
       "utf8",

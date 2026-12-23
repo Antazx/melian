@@ -1,8 +1,9 @@
 # Pull request validation
 
 [The PR workflow](../.github/workflows/pr.yml) listens to pull requests
-against any base, including stacked branches. Opening, reopening or pushing
-to the PR starts a run. A newer run cancels only runs for that PR. No
+against any base, including stacked branches. Opening, reopening, editing or pushing
+to the PR starts a run. Edits include changes to the target branch. A title
+or description edit also rechecks the PR. A newer run cancels only runs for that PR. No
 additional push trigger runs the same plan. A conflict can prevent GitHub
 from starting the workflow. Treat a missing check as pending.
 
@@ -37,14 +38,19 @@ results out of performance history.
 ## Evidence and permissions
 
 Two fresh hosted macOS ARM64 runners check out the event head by SHA and
-verify the base. The integrity job checks the committed dependency and
+verify the base. The integrity job extracts an approved tooling revision
+by full SHA into a separate directory and runs it against the Git object
+store. Review the pinned commit before updating the archive reference.
+The candidate supplies only data to this job. It checks the committed dependency and
 action inventory and scans the commit range with redacted Gitleaks output.
 An inventory alone gives no current advisory verdict. See the separate
 [supply-chain policy](supply-chain.md) for required external evidence.
 The validation job selects the local plan, reruns the [gate](ci-gate.md)
 against the original receipt and reports the job manifest, selection
 reasons, outcomes, timings, tests and cache hits. Provisioning and early
-validation errors can leave no report. They block the PR.
+validation errors can leave no report. They block the PR. Only a completed
+adapter write enables the summary. Upload requires the summary step to
+verify both regular files. Failed jobs can still produce diagnostic evidence.
 
 Each runner has read-only contents access. Checkout discards credentials
 and the shell starts the project commands with an explicit environment.

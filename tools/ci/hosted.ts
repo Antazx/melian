@@ -1,15 +1,11 @@
-import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, realpathSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { z } from "zod";
 import { affectedManifest } from "./impact";
 import { evidenceFor, git } from "./manifest";
 import { gateDecisions, measurement } from "./metrics";
 
-function read(path: string): unknown {
-  const stat = lstatSync(path);
-  if (!stat.isFile() || stat.size > 1_048_576) throw Error();
-  return JSON.parse(readFileSync(path, "utf8"));
-}
+import { readEvidence as read } from "./gate";
 
 const revision = z.string().regex(/^[a-f0-9]{40}$/);
 
@@ -149,6 +145,7 @@ function run() {
         jobs.filter((job) => job.outcome === "cached").length,
     ].join("\n"),
   );
+  console.log("verified");
   if (!accepted) process.exitCode = 1;
 }
 try {
