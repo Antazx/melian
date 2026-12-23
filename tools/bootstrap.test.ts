@@ -13,7 +13,10 @@ test("bootstrap rejects manifest drift before fetching packages", () => {
       ...manifest,
       devDependencies: { ...manifest.devDependencies, typescript: "5.9.2" },
     };
-    writeFileSync(join(project, "package.json"), JSON.stringify(changed, null, 2) + "\n");
+    writeFileSync(
+      join(project, "package.json"),
+      JSON.stringify(changed, null, 2) + "\n",
+    );
     const result = Bun.spawnSync(["/bin/sh", "./bootstrap.sh"], {
       cwd: project,
       env: { HOME: project, MELIAN_ARCHIVES: project },

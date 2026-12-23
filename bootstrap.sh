@@ -1,12 +1,12 @@
 #!/bin/sh
 set -eu
 
-manifest=14417fc8bc3939d8684318545e93a02af35f5bab3d6f852b18f378c751876980
+manifest=3b0ff2242c382702c34b344e92728795b3587e1e93c511eb21be59652091bc60
 if [ "$(/usr/bin/shasum -a 256 package.json | cut -d ' ' -f 1)" != "$manifest" ]; then
   echo 'Frozen manifest mismatch' >&2
   exit 10
 fi
-lock=aeba34afc3ca509803b6a14286be313d3357f304df37803e4c27bafa2380b506
+lock=2055beceb2ca61e6ec5c4df312cff2a9741b134ae85ed0cd7cd8f3ff41631b30
 if [ "$(/usr/bin/shasum -a 256 package-lock.json | cut -d ' ' -f 1)" != "$lock" ]; then
   echo 'Frozen lockfile mismatch' >&2
   exit 11

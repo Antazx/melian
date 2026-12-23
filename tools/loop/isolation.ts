@@ -1,3 +1,4 @@
+import { exchange, handoffPolicy, packages, type Handoff } from "./handoff";
 import { guard, rejectIncident, workerLock } from "./authority";
 import { z } from "zod";
 import {
@@ -31,6 +32,7 @@ export async function runIsolated(
   prompt: string,
   timeout: number,
   job: Dispatch,
+  handoff?: Handoff,
 ) {
   guard();
   const child = Bun.spawn(
@@ -44,6 +46,7 @@ export async function runIsolated(
           prompt,
           timeout,
           job,
+          handoff,
         }),
       ),
       stderr: "ignore",
@@ -71,12 +74,13 @@ export async function runIsolated(
   return { exitCode, value, empty: !stdout.trim() };
 }
 
-function isolatedWorker(path: string, job: Dispatch) {
+function isolatedWorker(path: string, job: Dispatch, handoff?: Handoff) {
   if (process.platform !== "darwin") throw Error();
-  const executable = job.kind === "check" ? "/bin/sh" : Bun.which("codex");
+  const executable =
+    job.kind === "check" || handoff ? "/bin/sh" : Bun.which("codex");
   if (!executable) throw Error();
   const home =
-    job.kind === "worker"
+    job.kind === "worker" && !handoff
       ? join(dirname(path), "worker")
       : mkdtempSync(join(dirname(path), job.kind + "-"));
   if (!lstatSync(home, { throwIfNoEntry: false }))
@@ -96,6 +100,12 @@ function isolatedWorker(path: string, job: Dispatch) {
     GUARDS: join(import.meta.dir, "worker-bin"),
     TOOLS: join(import.meta.dir, "node_modules"),
   };
+  const archives =
+    handoff &&
+    (job.kind === "check" || (job.kind === "worker" && !job.diagnose))
+      ? packages(dirname(path), handoff.archives)
+      : undefined;
+  if (archives) parameters["ARCHIVES"] = archives;
   const writes: string[] = [];
   if (job.kind === "worker" && !job.diagnose) {
     for (const [index, file] of job.files.entries()) {
@@ -118,13 +128,15 @@ function isolatedWorker(path: string, job: Dispatch) {
       (literal "/") (literal "/private/var/select/sh")
       (subpath "/System/Volumes/Preboot/Cryptexes/OS") (subpath "/private/var/db/dyld")
       (literal (param "EXEC")) (subpath (param "TREE"))
-      (subpath (param "GUARDS")) ${job.kind === "check" ? "" : '(subpath (param "TOOLS"))'}
+      (subpath (param "GUARDS")) ${job.kind === "check" || handoff ? "" : '(subpath (param "TOOLS"))'}
+      ${archives ? '(subpath (param "ARCHIVES"))' : ""}
       (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/lib")
       (subpath "/System/Library") (literal "/dev/urandom") (literal "/dev/random"))
     (allow file-read* file-write* (subpath (param "HOME")) (literal "/dev/null"))
     ${writes.length ? "(allow file-write* " + writes.join(" ") + ")" : ""}`;
   return {
     home,
+    archives,
     command: [
       "/usr/bin/sandbox-exec",
       ...Object.entries(parameters).flatMap(([key, value]) => [
@@ -141,11 +153,12 @@ function isolatedWorker(path: string, job: Dispatch) {
 // The CLI can die while waiting. Keep the process group under a separate
 // trusted supervisor that also notices loss of its parent.
 async function supervise(): Promise<number> {
-  const { parent, path, job, base, prompt, timeout } = z
+  const { parent, path, job, base, prompt, timeout, handoff } = z
     .strictObject({
       parent: z.int().positive(),
       path: z.string().min(1),
       job: dispatch,
+      handoff: handoffPolicy.optional(),
       base: z.string().regex(/^[0-9a-f]{40}$/),
       prompt: z.string(),
       timeout: z.int().positive(),
@@ -159,11 +172,33 @@ async function supervise(): Promise<number> {
   }
   const workerPath = guards + ":/usr/bin:/bin";
   using lock = workerLock(job.kind === "review");
-  const worker = isolatedWorker(path, job);
+  const expires = performance.now() + timeout;
+  const worker = isolatedWorker(path, job, handoff);
   const readOnly = job.kind !== "worker" || job.diagnose;
-  guard();
-  if (process.ppid !== parent) throw Error();
-  const child = Bun.spawn(
+  function verify() {
+    guard();
+    if (process.ppid !== parent || performance.now() >= expires) throw Error();
+  }
+  verify();
+  if (handoff && job.kind !== "check") {
+    const role = job.kind === "worker" && job.diagnose ? "diagnose" : job.kind;
+    if ((await execute([...worker.command, "-c", ":"], Buffer.alloc(0))) !== 0)
+      throw Error();
+    const response = await exchange(
+      dirname(path),
+      role,
+      prompt,
+      verify,
+      (script) =>
+        execute(
+          [...worker.command, "-c", "/bin/sh -s >/dev/null"],
+          script,
+          true,
+        ),
+    );
+    return execute([...worker.command, "-c", "cat"], response);
+  }
+  return execute(
     job.kind === "check"
       ? [...worker.command, "./" + job.script, base, job.candidate]
       : [
@@ -192,62 +227,70 @@ async function supervise(): Promise<number> {
           'shell_environment_policy.set.GIT_ALLOW_PROTOCOL=""',
           "-",
         ],
-    {
+    Buffer.from(prompt),
+  );
+  async function execute(command: string[], input: Buffer, statusOnly = false) {
+    verify();
+    const child = Bun.spawn(command, {
       cwd: path,
       env: {
         HOME: worker.home,
+        MELIAN_ARCHIVES: worker.archives,
         PWD: path,
         TMPDIR: worker.home,
         PATH: workerPath,
         MELIAN_BASE: base,
         GIT_ALLOW_PROTOCOL: "",
       },
-      stdin: Buffer.from(prompt),
+      stdin: input,
       stderr: "ignore",
       detached: true,
       stdout: "pipe",
-    },
-  );
+    });
 
-  function terminate() {
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch {
-      if (child.exitCode === null) child.kill("SIGKILL");
+    function terminate() {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        if (child.exitCode === null) child.kill("SIGKILL");
+      }
     }
-  }
-  function abort(): never {
+    function abort(): never {
+      terminate();
+      process.exit(1);
+    }
+    const deadline = setTimeout(
+      abort,
+      Math.max(1, expires - performance.now()),
+    );
+    const monitor = setInterval(() => {
+      if (process.ppid !== parent) abort();
+      try {
+        guard();
+      } catch {
+        abort();
+      }
+    }, 50);
+    // Never wait indefinitely for an inherited pipe, or buffer unbounded logs.
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    const drain = (async () => {
+      for await (const chunk of child.stdout) {
+        bytes += chunk.byteLength;
+        if (bytes > 65536) abort();
+        chunks.push(chunk);
+      }
+    })();
+    const code = await child.exited;
     terminate();
-    process.exit(1);
+    const grace = setTimeout(() => process.exit(1), 250);
+    await drain;
+    clearTimeout(grace);
+    clearTimeout(deadline);
+    clearInterval(monitor);
+    if (!statusOnly) await Bun.write(Bun.stdout, Buffer.concat(chunks));
+    return code;
   }
-  const deadline = setTimeout(abort, timeout);
-  const monitor = setInterval(() => {
-    if (process.ppid !== parent) abort();
-    try {
-      guard();
-    } catch {
-      abort();
-    }
-  }, 50);
-  // Never wait indefinitely for an inherited pipe, or buffer unbounded logs.
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  const drain = (async () => {
-    for await (const chunk of child.stdout) {
-      bytes += chunk.byteLength;
-      if (bytes > 65536) abort();
-      chunks.push(chunk);
-    }
-  })();
-  const code = await child.exited;
-  terminate();
-  const grace = setTimeout(() => process.exit(1), 250);
-  await drain;
-  clearTimeout(grace);
-  clearTimeout(deadline);
-  clearInterval(monitor);
-  await Bun.write(Bun.stdout, Buffer.concat(chunks));
-  return code === 0 ? 0 : 1;
 }
 
 if (import.meta.main) process.exit(await supervise());
