@@ -90,7 +90,7 @@ export const measurement = z
   )
   .refine(({ mode, gate, jobs, cohort }) => {
     if (gate === undefined) return true;
-    if (mode !== "full") return false;
+    if (mode === "fast") return false;
     // The gate can reject its inputs or fail to start independently of job results.
     if (gate === "invalid_evidence" || gate === "infrastructure_failure")
       return true;
@@ -100,9 +100,19 @@ export const measurement = z
       jobs.some(
         (row) =>
           row.outcome === "cached" &&
-          (row.job !== "loop-format" || cohort.location !== "local"),
+          (mode !== "full" ||
+            row.job !== "loop-format" ||
+            cohort.location !== "local"),
       ) ||
-      outcomes.has("not_affected") ||
+      jobs.some(
+        (row) =>
+          row.outcome === "not_affected" &&
+          (mode !== "affected" ||
+            row.job === "docs" ||
+            row.queueMs !== 0 ||
+            row.cpuUs !== null ||
+            row.peakBytes !== null),
+      ) ||
       outcomes.has("infrastructure_failure")
     )
       return false;
@@ -159,7 +169,7 @@ export function recordMetrics(
   revision: z.infer<typeof evidence>["candidate"] | null,
   validation:
     | { mode: "fast"; fastJobs: number }
-    | { mode: "full"; gate: (typeof gateDecisions)[number] },
+    | { mode: "full" | "affected"; gate: (typeof gateDecisions)[number] },
   durationMs: number,
   jobs: JobMeasurement[],
 ): void {
@@ -173,7 +183,7 @@ export function recordMetrics(
       : null,
     recordedAt: new Date().toISOString(),
     mode: validation.mode,
-    gate: validation.mode === "full" ? validation.gate : undefined,
+    gate: validation.mode === "fast" ? undefined : validation.gate,
     durationMs,
     jobs,
     cohort: {

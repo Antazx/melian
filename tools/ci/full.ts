@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import type { affectedPlan } from "./impact";
 import type { z } from "zod";
 import { fullCommands, commandDirectory } from "./commands";
 import { formatCache, cacheDirectory } from "./static-cache";
@@ -15,6 +16,7 @@ import { jobVerdict } from "./junit";
 import {
   currentCandidate,
   evidence,
+  evidenceFor,
   fullPlan,
   products,
   type Verdict,
@@ -96,11 +98,13 @@ function execute(
   }
 }
 
-function main(home: string) {
-  const cache = cacheDirectory(process.argv.slice(2));
-  const started = performance.now();
+type Selection = ReturnType<typeof fullPlan> | ReturnType<typeof affectedPlan>;
+
+function executePlan(expected: Selection, home: string, started: number) {
+  const mode = "impact" in expected ? "affected" : "full";
+  const cache =
+    mode === "full" ? cacheDirectory(process.argv.slice(2)) : undefined;
   const measurements = [];
-  const expected = fullPlan();
   const dir = mkdtempSync(join(tmpdir(), "melian-full-"));
   const file = join(dir, "manifest.json");
   const content = JSON.stringify(expected, null, 2) + "\n";
@@ -110,12 +114,14 @@ function main(home: string) {
   const ready = performance.now();
   let pendingFormat: ReturnType<typeof formatCache>;
   const jobs = [];
+  const jobEvidence = evidenceFor(expected.obligations);
   for (const {
     job,
     suite,
     shard,
     artifact,
     required,
+    reason,
     files,
   } of expected.obligations) {
     const start = performance.now();
@@ -124,15 +130,19 @@ function main(home: string) {
       job === "loop-format" && cache
         ? formatCache(cache, expected.candidate.files)
         : undefined;
-    const verdict: Verdict = entry?.hit
-      ? { outcome: "cached", reason: "cache-hit", counts: null }
-      : execute(job, files, file, join(dir, job + ".xml"), home, usage);
+    let verdict: Verdict;
+    if (reason === "outside-scope")
+      verdict = { outcome: "not_affected", reason, counts: null };
+    else if (entry?.hit)
+      verdict = { outcome: "cached", reason: "cache-hit", counts: null };
+    else
+      verdict = execute(job, files, file, join(dir, job + ".xml"), home, usage);
     if (entry && cache && verdict.outcome === "passed") {
       if (formatCache(cache, expected.candidate.files)?.key !== entry.key)
         throw Error();
       pendingFormat = entry;
     }
-    const record = evidence.parse({
+    const record = jobEvidence.parse({
       version: 1,
       candidate: expected.candidate,
       plan,
@@ -211,27 +221,33 @@ function main(home: string) {
       dir,
       expected.run,
       expected.candidate,
-      { mode: "full", gate: decision ?? "infrastructure_failure" },
+      { mode, gate: decision ?? "infrastructure_failure" },
       Math.round(performance.now() - started),
       measurements.map(({ record, queueMs, usage }) =>
         observed(record, queueMs, usage),
       ),
     );
   } catch {
-    console.error("check:full infrastructure_failure: metrics unavailable");
+    console.error(`check:${mode} infrastructure_failure: metrics unavailable`);
     if (!process.exitCode) process.exitCode = 2;
   }
 }
-try {
+export function runPlan(expected: Selection, started: number): void {
   const home = mkdtempSync(join(tmpdir(), "melian-full-home-"));
   try {
-    main(home);
+    executePlan(expected, home, started);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
-} catch {
-  console.error(
-    "check:full infrastructure_failure: invalid invocation, candidate, plan or evidence",
-  );
-  process.exitCode = 2;
 }
+
+if (import.meta.main)
+  try {
+    const started = performance.now();
+    runPlan(fullPlan(), started);
+  } catch {
+    console.error(
+      "check:full infrastructure_failure: invalid invocation, candidate, plan or evidence",
+    );
+    process.exitCode = 2;
+  }

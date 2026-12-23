@@ -1,6 +1,7 @@
 # Independent validation gate
 
-[check:full](../README.md#full-local-validation) invokes the gate in a separate
+[check:full](../README.md#full-local-validation) and [check:affected](impact.md)
+invoke the gate in a separate
 process as soon as the receipt is complete, including after failed jobs.
 A failed job keeps exit 1. When the jobs pass, a gate failure blocks the
 runner with exit 2. A missing receipt blocks validation.
@@ -43,11 +44,18 @@ first matching condition below determines the result.
 | 0 | `passed` | Every required job passed and all exclusions match the plan |
 
 A full plan permits `intentionally_skipped` only for the two products marked
-`never-introduced`. `not_affected` cannot satisfy required work. Only `loop-format`
-can report `cached`. Pass the same `--local-cache "$cache"` after both paths
-to replay a [cached run](ci-cache.md). The gate recomputes the current key,
-checks the private entry and compares it with `cacheKey` in the trusted
-receipt. A missing or corrupt entry invalidates the replay.
+`never-introduced`. Only `loop-format` in a full plan can report `cached`.
+Pass the same `--local-cache "$cache"` after both paths to replay a
+[cached run](ci-cache.md). The gate recomputes the current key, checks
+the private entry and compares it with `cacheKey` in the trusted receipt.
+A missing or corrupt entry invalidates the replay.
+
+After any readiness wait the gate verifies the current candidate. For affected
+runs it also recalculates the plan against the named base and current checkout
+using the original run ID. Affected runs and replays reject `--local-cache`.
+Only jobs excluded as `outside-scope` may report `not_affected`. Missing or
+changed evidence blocks the run even if a different plan would have selected
+the same jobs.
 The gate never reruns a job, switches providers or fills in absent reports.
 Use a fresh run for a changed candidate. Keep evidence outside the checkout.
 
@@ -73,8 +81,9 @@ or two-space `JSON.stringify(value, null, 2)` with an optional final LF.
 The decoded value must reproduce the input in one of these forms. This
 rejects duplicate keys, including contradictory outcomes in the same object.
 
-A provider may split a suite in the original plan by replacing its obligation
-in place with consecutive nonempty shards numbered from 1. Use filenames
+In either a full or affected plan a provider may split a required suite
+in place into consecutive nonempty shards numbered from 1. Excluded jobs
+must keep their original, unsplit obligations. Use filenames
 such as `tests-1.json` and `tests-2.json`. Every registered file must occur
 exactly once and each report must account for its own files in plan order.
 The gate sums the validated reports. The local runner currently uses one

@@ -1,22 +1,23 @@
 # Inspect validation history
 
-From a provisioned checkout, run fast or full validation and copy the path
-printed after `Metrics`. Both commands write a private JSON file in the
-temporary directory, including for unsuccessful jobs. Full metrics sit beside
-the evidence directory. The metrics file is diagnostic.
-Full validation runs the [independent gate](ci-gate.md) before writing
+From a provisioned checkout, run fast, affected or full validation and copy
+the path printed after `Metrics`. Each command writes a private diagnostic
+JSON file in the temporary directory, including for unsuccessful jobs.
+Affected and full validation write it beside the evidence directory.
+Both run the [independent gate](ci-gate.md) before writing
 metrics. Its decision is recorded in `gate`. A rejection determines the
 report status even when every job passed. Earlier samples without a gate
 decision are read separately for timing comparisons. A declared pass requires
-all registered checks to pass, subject to the planned product exclusions and
-the [local cache exception](ci-cache.md) for `loop-format`. The gate verifies
-the cache entry independently. Both validators give a fixed error if a metrics sample is invalid
-or cannot be written. They preserve any prior failure code and otherwise
-return exit 2.
+all selected checks to pass, subject to the planned product exclusions.
+Only full checks support the [local cache exception](ci-cache.md) for
+`loop-format`. The gate verifies the cache entry independently. All commands
+give a fixed error if a metrics sample is invalid or cannot be written.
+They preserve any prior failure code and otherwise return exit 2.
 
 ```sh
 bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
 MELIAN_EXECUTION=native "$bun" --no-install run check:fast
+MELIAN_EXECUTION=native "$bun" --no-install run check:affected --base origin/develop
 MELIAN_EXECUTION=native "$bun" --no-install run check:full
 "$bun" --no-install run ci:report "$sample"
 "$bun" --no-install run ci:report "$sample" json
@@ -48,7 +49,7 @@ The record contains a random run ID, a digest of candidate identity, the
 UTC observation time, platform, toolchain, execution mode and aggregate
 job data. Fast validation also works outside a Git checkout, where the
 candidate is null. The metrics exclude paths, test names, command output
-and payloads. Both commands parse temporary Bun JUnit reports locally
+and payloads. The commands parse temporary Bun JUnit reports locally
 and remove the XML after collecting counts.
 A missing history is insufficient evidence for trends. It never clears
 [deferred decisions](adr/0002-review-deferred-ci-capabilities.md).
@@ -72,7 +73,9 @@ A missing history is insufficient evidence for trends. It never clears
   of these targets determine the exit status.
 - Duration uses the monotonic clock. Queue time starts when the jobs
   become ready and ends when the worker starts the job. Excluded products
-  have no queue.
+  and jobs outside the [affected plan](impact.md) record zero queue time.
+  The affected command retains mode `affected` and the 30-second target
+  even if the selector requires all jobs.
   CPU microseconds and peak resident bytes come from Bun's per-child
   resource accounting. These figures do not measure simultaneous whole-tree
   memory or total machine utilization. Missing observations remain null.

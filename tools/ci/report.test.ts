@@ -293,6 +293,8 @@ test("a gate pass allows only local loop-format reuse and planned product exclus
       cohort: { ...current.cohort, location: "hosted" },
     });
     expect(f.run().exitCode).toBe(2);
+    f.save({ ...current, mode: "affected", gate: "passed", jobs: cached });
+    expect(f.run().exitCode).toBe(2);
     f.save({ ...current, gate: "passed", jobs: jobs.slice(1) });
     expect(f.run().exitCode).toBe(2);
     f.save({ ...current, gate: "failed", jobs });
