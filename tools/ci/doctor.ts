@@ -178,6 +178,10 @@ function diagnose(
   };
 }
 
+export function releaseBlocked(): boolean {
+  return diagnose(undefined, false).releaseBlocked;
+}
+
 export function fullDiagnosis(): string {
   return JSON.stringify(diagnose(undefined, false));
 }

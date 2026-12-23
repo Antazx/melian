@@ -18,6 +18,7 @@
     "ci:doctor": "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install --no-env-file ./tools/ci/doctor.ts",
     "check:fast": "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install ./tools/ci/fast.ts",
     "ci:gate": "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install --no-env-file ./tools/ci/gate.ts",
+    "check:release": "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install --no-env-file ./tools/ci/release.ts",
     "check:full": "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install ./tools/ci/full.ts",
     "ci:weekly": "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install --no-env-file ./tools/ci/weekly.ts",
     "ci:benchmark": "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install --no-env-file ./tools/ci/benchmark.ts",

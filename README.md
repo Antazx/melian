@@ -218,6 +218,12 @@ exclusion with required checks in the same change. A missing, empty or entirely
 skipped required file fails validation even when other tests pass. Local validation
 does not authorize a release.
 
+## Release candidates
+
+Run [check:release](docs/release-candidates.md) for one product and its
+own semantic tag. Both real products are unavailable. Explicit rehearsals
+create synthetic, digest-bound candidates locally without publishing.
+
 ## Deferred CI reviews
 
 Run `./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install run ci:doctor`
