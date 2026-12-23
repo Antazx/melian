@@ -72,6 +72,15 @@ export function prepareTree(
     git(target, "worktree", "add", "-b", branch, path, revision);
   } else if (phase === "claimed" || !exists?.isDirectory()) throw Error();
 
+  verifyTree(target, path, ref, revision);
+}
+
+function verifyTree(
+  target: string,
+  path: string,
+  ref: string,
+  revision: string,
+) {
   const registration = git(target, "worktree", "list", "--porcelain", "-z")
     .split("\0\0")
     .find((entry) => entry.startsWith("worktree " + path + "\0"));
@@ -92,4 +101,6 @@ export function prepareTree(
     ).isFile()
   )
     throw Error();
+  // A killed checkout can leave a regular file with an unreadable index.
+  if (git(path, "ls-files", "--unmerged")) throw Error();
 }

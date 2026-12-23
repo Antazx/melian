@@ -91,10 +91,11 @@ case "$*" in
     touch "$HOME/entered"
     while test -f "$HOME/pause"; do sleep 0.05; done
   fi
+  if test -f "$HOME/forbidden"; then echo '{"status":"403"}'; exit 1; fi
   test ! -f "$HOME/deny" || exit 1
   cp "$HOME/owned" "$HOME/ticket"
   test ! -f "$HOME/interrupt-claim" || kill -KILL "$PPID"
-  cat "$HOME/ticket";;
+  if test -f "$HOME/post-reply"; then cat "$HOME/post-reply"; else cat "$HOME/ticket"; fi;;
 ${cases.join("\n")}
 *) exit 1;;
 esac`,

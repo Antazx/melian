@@ -102,13 +102,16 @@ Inspect status first. To reconcile a recorded intent, omit the approval.
 ```
 
 - `claiming` requires the approved account as sole assignee. An unknown
-  response or a denial never results in an automatic second POST.
+  response never results in an automatic second POST.
+- `denied` and `contested` require operator review. The runner records a
+  rejection if GitHub reports a refusal or the assignment response conflicts
+  with the approved issue and sole owner. It will not repeat the write.
 - `claimed` requires a fresh successful fetch before creating a worktree.
 - `creating` reconciles the Git registration, branch, checkout and index.
   Creation can proceed if both the path and branch are absent.
 - `verifying` rechecks a previously prepared checkout. A missing or
   conflicting checkout stops the handoff. Preserve it for manual inspection.
-- `prepared` records a successful handoff. Repeating claim revalidates it
+- `prepared` records a successful handoff. Repeating claim fetches develop again and revalidates it
   without resetting the branch or discarding edits.
 
 A nonzero exit always stops work. Do not remove the database or retry
@@ -119,3 +122,12 @@ do not authorize the updated runner.
 The CLI tests use local Git remotes and a simulated tracker. They interrupt
 the runner after each external effect and exercise concurrent claims,
 fetch failure and preservation of local changes. No live assignment is tested.
+
+### Delivery review (#25)
+
+The pilot still has one consumer, one tracker and one supervised mission.
+Process recovery has been exercised locally with simulated assignments.
+No need for scheduled recovery, parallel implementations or a separate
+distribution was established. Revisit these decisions at the next delivery
+or when an [extraction trigger](../../docs/adr/0009-keep-development-tools-extractable.md)
+appears.

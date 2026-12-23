@@ -280,3 +280,60 @@ test("scope drift after eligibility blocks the assignment", () => {
   expect(claim().code).toBe(1);
   expect(posts()).toBe(0);
 });
+test("contention in the POST response blocks even if the next GET shows only the operator", () => {
+  const { claim, home, owned, tree, resume, posts } = pilot();
+  writeFileSync(
+    join(home, "post-reply"),
+    readFileSync(owned, "utf8").replace(
+      '[{"login":"operator"}]',
+      '[{"login":"operator"},{"login":"other"}]',
+    ),
+  );
+  expect(claim().code).toBe(1);
+  expect(resume().code).toBe(1);
+  expect(posts()).toBe(1);
+  expect(existsSync(tree)).toBeFalse();
+});
+test("a corrupt index after interruption stops recovery without rewriting it", () => {
+  const { claim, signal, tree, git, resume } = pilot();
+  signal("interrupt-tree");
+  expect(claim().code).not.toBe(0);
+  const index = git(
+    tree,
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-path",
+    "index",
+  );
+  writeFileSync(index, "");
+  expect(resume().code).toBe(1);
+  expect(readFileSync(index).length).toBe(0);
+});
+test("a prepared checkout cannot be handed off again on a stale base", () => {
+  const { git, remote, claim, resume, tree, sha } = pilot();
+  expect(claim().code).toBe(0);
+  git(
+    remote,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@ci.example",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "advance",
+  );
+  expect(resume().code).toBe(1);
+  expect(git(tree, "rev-parse", "HEAD")).toBe(sha);
+});
+test("a confirmed refusal is recorded separately from an interrupted request", () => {
+  const { signal, claim, run, posts } = pilot();
+  signal("forbidden");
+  expect(claim().code).toBe(1);
+  expect(JSON.parse(run("status").out)).toMatchObject({
+    reason: "denied",
+    next: "operator-review",
+  });
+  expect(claim().code).toBe(1);
+  expect(posts()).toBe(1);
+});

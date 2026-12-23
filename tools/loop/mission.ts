@@ -187,6 +187,8 @@ function snapshot(
 const phaseSchema = z.enum([
   "eligible",
   "claiming",
+  "denied",
+  "contested",
   "claimed",
   "creating",
   "verifying",
@@ -223,6 +225,8 @@ function status(record: Mission, phase: Phase) {
   if (phase === "eligible") return record;
   const next = {
     claiming: "reconcile-assignment",
+    denied: "operator-review",
+    contested: "operator-review",
     claimed: "verify-base",
     creating: "reconcile-worktree",
     verifying: "reconcile-worktree",
@@ -236,6 +240,46 @@ function status(record: Mission, phase: Phase) {
   };
 }
 
+function assign(
+  record: Mission,
+): "accepted" | "denied" | "contested" | "unknown" {
+  const path = "repos/" + record.repository + "/issues/" + record.issue;
+  const result = Bun.spawnSync(
+    [
+      "gh",
+      "api",
+      "--hostname",
+      "github.com",
+      "--method",
+      "POST",
+      path + "/assignees",
+      "-f",
+      "assignees[]=" + record.account,
+    ],
+    { stdin: "ignore", stderr: "ignore", timeout: 15000 },
+  );
+  let reply: unknown;
+  try {
+    reply = JSON.parse(result.stdout.toString());
+  } catch {
+    return "unknown";
+  }
+  if (result.exitCode !== 0) {
+    const denied = githubFields({
+      status: z.enum(["401", "403", "422"]),
+    }).safeParse(reply);
+    return denied.success ? "denied" : "unknown";
+  }
+  const assignment = githubFields({
+    repository_url: z.literal(
+      "https://api.github.com/repos/" + record.repository,
+    ),
+    number: z.literal(record.issue),
+    assignees: z.tuple([githubFields({ login: z.literal(record.account) })]),
+  });
+  return assignment.safeParse(reply).success ? "accepted" : "contested";
+}
+
 function claim(id: string, target: string, approved: boolean) {
   // A separate SQLite writer lock survives checkpoint commits and is released on process death.
   const lockFile = join(directory, "claim.lock.sqlite");
@@ -247,61 +291,78 @@ function claim(id: string, target: string, approved: boolean) {
   lock.run("BEGIN IMMEDIATE");
   try {
     using db = new Database(file, { readwrite: true });
-    const { record, phase } = load(db);
-    if (
-      id !== record.id ||
-      hash(target) !== record.target ||
-      (phase === "eligible" && !approved)
-    )
-      throw Error();
-    function check(owned: boolean) {
-      const observed = snapshot(
-        target,
-        owned ? record.account : undefined,
-        record.id,
-      );
-      if (hash(observed) !== hash(record)) throw Error();
-    }
-    function save(step: Phase) {
-      db.run("INSERT INTO checkpoint(phase) VALUES (?)", [step]);
-    }
-    if (phase === "prepared") save("verifying");
-    if (phase === "eligible") {
-      check(false);
-      save("claiming");
-      runCommand([
-        "gh",
-        "api",
-        "--hostname",
-        "github.com",
-        "--method",
-        "POST",
-        "repos/" +
-          project.repository +
-          "/issues/" +
-          project.issue +
-          "/assignees",
-        "-f",
-        "assignees[]=" + record.account,
-      ]);
-    }
-    check(true);
-    let stage = phase === "verifying" ? "prepared" : phase;
-    if (stage === "eligible" || stage === "claiming") {
-      save("claimed");
-      stage = "claimed";
-    }
-    if (stage !== "prepared") {
-      fetchBase(target, record.base, record.revision);
-      check(true);
-    }
-    prepareTree(target, id, record.revision, stage, () => save("creating"));
-    check(true);
-    save("prepared");
-    return status(record, "prepared");
+    return reconcileClaim(db, id, target, approved);
   } finally {
     lock.run("ROLLBACK");
   }
+}
+
+function reconcileClaim(
+  db: Database,
+  id: string,
+  target: string,
+  approved: boolean,
+) {
+  const { record, phase } = load(db);
+  function save(
+    step: Phase,
+    decision: "intent" | "confirmed" | "rejected" | "unknown",
+  ) {
+    db.run("INSERT INTO checkpoint(phase, decision) VALUES (?,?)", [
+      step,
+      decision,
+    ]);
+  }
+  if (phase === "denied" || phase === "contested") throw Error();
+  if (
+    id !== record.id ||
+    hash(target) !== record.target ||
+    (phase === "eligible" && !approved)
+  ) {
+    save(phase, "rejected");
+    throw Error();
+  }
+  function check(owned: boolean) {
+    const observed = snapshot(
+      target,
+      owned ? record.account : undefined,
+      record.id,
+    );
+    if (hash(observed) !== hash(record)) throw Error();
+  }
+  if (phase === "prepared") save("verifying", "intent");
+  if (phase === "eligible") {
+    try {
+      check(false);
+    } catch {
+      save("eligible", "rejected");
+      throw Error();
+    }
+    save("claiming", "intent");
+    const outcome = assign(record);
+    if (outcome === "unknown") {
+      save("claiming", "unknown");
+      throw Error();
+    }
+    if (outcome !== "accepted") {
+      save(outcome, "rejected");
+      throw Error();
+    }
+  }
+  check(true);
+  let stage = phase === "verifying" ? "prepared" : phase;
+  if (stage === "eligible" || stage === "claiming") {
+    save("claimed", "confirmed");
+    stage = "claimed";
+  }
+  fetchBase(target, record.base, record.revision);
+  check(true);
+  prepareTree(target, id, record.revision, stage, () =>
+    save("creating", "intent"),
+  );
+  check(true);
+  save("prepared", "confirmed");
+  return status(record, "prepared");
 }
 
 function main() {
@@ -345,9 +406,11 @@ function main() {
 
     db.run("INSERT INTO mission VALUES(1, ?)", [JSON.stringify(record)]);
     db.run(
-      "CREATE TABLE checkpoint(phase TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+      "CREATE TABLE checkpoint(phase TEXT NOT NULL, decision TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
     );
-    db.run("INSERT INTO checkpoint(phase) VALUES ('eligible')");
+    db.run(
+      "INSERT INTO checkpoint(phase,decision) VALUES ('eligible','confirmed')",
+    );
   })();
   return record;
 }
