@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
+import config from "./doctor.json";
 import {
   copyFileSync,
   existsSync,
@@ -45,257 +46,350 @@ function recordHistory(root: string, previous: unknown, source: unknown) {
   );
 }
 
-test("a docs-only selection misses a broken required check and stays suspended across processes", () => {
+const fixtures: string[] = [];
+afterEach(() => {
+  for (const root of fixtures.splice(0)) rmSync(root, { recursive: true });
+});
+
+function project() {
   const root = mkdtempSync(join(tmpdir(), "melian-weekly-"));
-  try {
-    const cwd = join(root, "candidate");
-    mkdirSync(cwd);
-    const run = (...args: string[]) =>
-      Bun.spawnSync(args, {
-        cwd,
-        env: { HOME: root, TMPDIR: root, PATH: "/usr/bin:/bin" },
-      });
-    function git(...args: string[]) {
-      const result = run(
-        "git",
-        "-c",
-        "user.name=CI",
-        "-c",
-        "user.email=ci@melian.example",
-        ...args,
-      );
-      expect(result.exitCode).toBe(0);
-      return result.stdout.toString().trim();
-    }
-    const check = (name: string, base: string) =>
-      run(
-        process.execPath,
-        "--no-install",
-        "--no-env-file",
-        "run",
-        name,
-        "--base",
-        base,
-      );
-    git("init", "-q");
-    symlinkSync(resolve("node_modules"), join(cwd, "node_modules"));
-    mkdirSync(join(cwd, "tools"));
-    mkdirSync(join(cwd, "tools/ci"));
-    mkdirSync(join(cwd, "tools/loop"));
-    for (const name of [
-      "tools/loop/imports.ts",
-      ...new Bun.Glob("tools/ci/*.ts").scanSync("."),
-    ]) {
-      if (!name.endsWith(".test.ts")) copyFileSync(name, join(cwd, name));
-    }
-    for (const name of ["tools/ci/doctor.json", "tools/loop/delivery.ts"]) {
-      if (existsSync(name)) copyFileSync(name, join(cwd, name));
-    }
-    writeFileSync(
-      join(cwd, "tools/ci/commands.ts"),
-      `
+  fixtures.push(root);
+  const cwd = join(root, "candidate");
+  mkdirSync(cwd);
+  const run = (...args: string[]) =>
+    Bun.spawnSync(args, {
+      cwd,
+      env: { HOME: root, TMPDIR: root, PATH: "/usr/bin:/bin" },
+    });
+  function git(...args: string[]) {
+    const result = run(
+      "git",
+      "-c",
+      "user.name=CI",
+      "-c",
+      "user.email=ci@melian.example",
+      ...args,
+    );
+    expect(result.exitCode).toBe(0);
+    return result.stdout.toString().trim();
+  }
+  const check = (name: string, base: string) =>
+    run(
+      process.execPath,
+      "--no-install",
+      "--no-env-file",
+      "run",
+      name,
+      "--base",
+      base,
+    );
+  git("init", "-q");
+  symlinkSync(resolve("node_modules"), join(cwd, "node_modules"));
+  mkdirSync(join(cwd, "tools"));
+  mkdirSync(join(cwd, "tools/ci"));
+  mkdirSync(join(cwd, "tools/loop"));
+  for (const name of [
+    "tools/loop/imports.ts",
+    "tools/ci/doctor.json",
+    "tools/loop/delivery.ts",
+    ...new Bun.Glob("tools/ci/*.ts").scanSync("."),
+  ]) {
+    if (!name.endsWith(".test.ts")) copyFileSync(name, join(cwd, name));
+  }
+  writeFileSync(
+    join(cwd, "tools/ci/commands.ts"),
+    `
       export const fullCommands=[["docs","./tools/ci/docs.ts"],["lint","./tools/ci/lint.ts"]];
       export const execution={};
       export function commandDirectory(){return ".";}
     `,
-    );
-    writeFileSync(
-      join(cwd, "tools/ci/lint.ts"),
-      'if ((await Bun.file("README.md").text()).includes("PRIVATE-SENTINEL")) process.exitCode=1;',
-    );
-    writeFileSync(
-      join(cwd, "tools/ci/docs.ts"),
-      `
+  );
+  writeFileSync(
+    join(cwd, "tools/ci/lint.ts"),
+    'if ((await Bun.file("README.md").text()).includes("PRIVATE-SENTINEL")) process.exitCode=1;',
+  );
+  writeFileSync(
+    join(cwd, "tools/ci/docs.ts"),
+    `
       const manifest=await Bun.file(process.env.MELIAN_MANIFEST).json();
       if(manifest.impact && (await Bun.file("README.md").text()).includes("Flaky")) process.exitCode=1;
     `,
-    );
-    copyFileSync("package-lock.json", join(cwd, "package-lock.json"));
-    mkdirSync(join(cwd, ".melian-tools"));
-    const scanner = join(cwd, ".melian-tools/gitleaks");
-    writeFileSync(scanner, '#!/bin/sh\ntest "$1" = git || exit 1\n', {
-      mode: 0o700,
-    });
-    copyFileSync("package.json", join(cwd, "package.json"));
-    writeFileSync(
-      join(cwd, ".gitignore"),
-      "node_modules\n.melian-tools/\ntools/loop/\n",
-    );
-    writeFileSync(join(cwd, "README.md"), "# Base\n");
-    git("add", ".");
-    git("commit", "-qm", "base");
-    const base = git("rev-parse", "HEAD");
-    writeFileSync(join(cwd, "README.md"), "# Working\n");
-    git("commit", "-qam", "working");
-    const hostedAudit = (checked: string, prior = "none") =>
-      Bun.spawnSync(
-        [
-          process.execPath,
-          "--no-install",
-          "--no-env-file",
-          "run",
-          "ci:weekly",
-          "--base",
-          base,
-        ],
-        {
-          cwd,
-          env: {
-            HOME: root,
-            TMPDIR: root,
-            PATH: "/usr/bin:/bin",
-            GITHUB_ACTIONS: "true",
-            MELIAN_INTEGRITY_SHA: checked,
-            MELIAN_PREVIOUS_HOLDS: prior,
-          },
+  );
+  copyFileSync("package-lock.json", join(cwd, "package-lock.json"));
+  mkdirSync(join(cwd, ".melian-tools"));
+  const scanner = join(cwd, ".melian-tools/gitleaks");
+  writeFileSync(scanner, '#!/bin/sh\ntest "$1" = git || exit 1\n', {
+    mode: 0o700,
+  });
+  copyFileSync("package.json", join(cwd, "package.json"));
+  writeFileSync(
+    join(cwd, ".gitignore"),
+    "node_modules\n.melian-tools/\ntools/loop/\n",
+  );
+  writeFileSync(join(cwd, "README.md"), "# Base\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  writeFileSync(join(cwd, "README.md"), "# Working\n");
+  git("commit", "-qam", "working");
+  const hostedAudit = (checked: string, prior = "none") =>
+    Bun.spawnSync(
+      [
+        process.execPath,
+        "--no-install",
+        "--no-env-file",
+        "run",
+        "ci:weekly",
+        "--base",
+        base,
+      ],
+      {
+        cwd,
+        env: {
+          HOME: root,
+          TMPDIR: root,
+          PATH: "/usr/bin:/bin",
+          GITHUB_ACTIONS: "true",
+          MELIAN_INTEGRITY_SHA: checked,
+          MELIAN_PREVIOUS_HOLDS: prior,
         },
-      );
-    const passed = hostedAudit(git("rev-parse", "HEAD"));
-    expect(passed.exitCode).toBe(0);
-    if (existsSync("tools/ci/doctor.json"))
-      expect(JSON.parse(passed.stdout.toString())).toMatchObject({
-        doctor: "below",
-      });
-    expect(JSON.parse(passed.stdout.toString())).toMatchObject({
-      affected: "passed",
-      full: "passed",
-      selectorMiss: false,
-      security: {
-        source: "provider",
-        inventory: "passed",
-        secrets: "passed",
-        advisories: "unavailable",
       },
-      hold: "none",
-    });
-    const stale = hostedAudit(base);
-    expect(stale.exitCode).toBe(1);
-    expect(JSON.parse(stale.stdout.toString())).toMatchObject({
-      security: {
-        source: "provider",
-        secrets: "unavailable",
-        inventory: "unavailable",
-      },
-      hold: "none",
-    });
-    const recovery = readHolds(root, 7, 6);
-    for (const [checked, conclusion, expected] of [
-      [base, "failure", "all"],
-      [git("rev-parse", "HEAD"), "success", "none"],
-    ] as const) {
-      const result = hostedAudit(checked, recovery);
-      expect(result.exitCode).toBe(conclusion === "success" ? 0 : 1);
-      const { hold } = z
-        .object({ hold: z.string(), selectorMiss: z.literal(false) })
-        .parse(JSON.parse(result.stdout.toString()));
-      recordHistory(
-        root,
-        { ...scheduled, conclusion },
-        {
-          ...artifact,
-          name: "weekly-123-1-" + hold,
-        },
-      );
-      for (const reviewedThrough of [0, 6]) {
-        expect(readHolds(root, 0, reviewedThrough)).toBe(expected);
-        expect(readHolds(root, 8, reviewedThrough)).toBe(expected);
-      }
-      expect(hold).toBe(expected);
-    }
-    writeFileSync(
-      scanner,
-      "#!/bin/sh\ntouch .melian-tools/executed\necho PRIVATE-SENTINEL >&2\nexit 1\n",
     );
-    writeFileSync(join(cwd, "README.md"), "# Flaky\n");
-    git("commit", "-qam", "flaky");
-    const blocked = check("ci:weekly", base);
-    expect(existsSync(join(cwd, ".melian-tools/executed"))).toBe(false);
-    expect(blocked.exitCode).toBe(1);
-    expect(JSON.parse(blocked.stdout.toString())).toMatchObject({
-      security: {
-        source: "local",
-        secrets: "unavailable",
-        inventory: "passed",
-      },
-      flaky: ["docs"],
-      unstable: ["docs"],
-      selectorMiss: false,
-      hold: "none",
-    });
-    expect(blocked.stdout.toString() + blocked.stderr.toString()).not.toContain(
-      "PRIVATE-SENTINEL",
-    );
-    writeFileSync(join(cwd, "README.md"), "# PRIVATE-SENTINEL\n");
-    git("commit", "-qam", "docs");
-    const preview = () =>
-      previewSchema.parse(
-        JSON.parse(check("check:impact", base).stdout.toString()),
-      );
-    expect(
-      preview()
-        .obligations.filter((row) => row.required)
-        .map((row) => row.job),
-    ).toEqual(["docs"]);
-    renameSync(scanner, scanner + ".offline");
-    const audit = check("ci:weekly", base);
-    expect(audit.exitCode).toBe(1);
-    const report: unknown = JSON.parse(audit.stdout.toString());
-    if (existsSync("tools/ci/doctor.json"))
-      expect(report).toMatchObject({ doctor: "triggered" });
-    expect(report).toMatchObject({
-      security: { secrets: "unavailable" },
-      selectorMiss: true,
-      hold: "documentation",
-      scope: "documentation",
-      affected: "passed",
-      full: "failed",
-      missed: ["lint"],
-    });
-    expect(audit.stdout.toString() + audit.stderr.toString()).not.toContain(
-      "PRIVATE-SENTINEL",
-    );
-    expect(
-      preview().obligations.find((row) => row.job === "lint")?.required,
-    ).toBe(true);
-    expect(check("check:affected", base).stdout.toString()).toContain(
-      "ci-gate failed",
-    );
-    writeFileSync(join(cwd, "README.md"), "# Updated\n");
-    expect(preview().impact.reason).toBe("audit-hold");
-    expect(check("ci:weekly", base).exitCode).toBe(2);
-    git("commit", "-qam", "clean");
-    const repeated = check("ci:weekly", base);
-    expect(repeated.exitCode).toBe(1);
-    expect(JSON.parse(repeated.stdout.toString())).toMatchObject({
-      hold: "documentation",
-      scope: "audit-hold",
-      full: "passed",
-    });
-    expect(preview().impact.reason).toBe("audit-hold");
+  function setDoctor(script?: string) {
+    const file = join(cwd, "package.json");
     const manifest = z
       .object({ scripts: z.record(z.string(), z.string()) })
-      .parse(JSON.parse(readFileSync("package.json", "utf8")));
-    manifest.scripts["ci:doctor"] =
-      "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install --no-env-file ./tools/ci/invalid-doctor.ts";
-    writeFileSync(join(cwd, "package.json"), JSON.stringify(manifest));
-    writeFileSync(
-      join(cwd, "tools/ci/invalid-doctor.ts"),
-      'console.log(JSON.stringify({evidence:{selectorMiss:"below"},extra:"PRIVATE-SENTINEL"}))',
-    );
-    git("add", "package.json", "tools/ci/invalid-doctor.ts");
-    git("commit", "-qm", "invalid diagnosis");
-    const invalid = hostedAudit(git("rev-parse", "HEAD"));
-    expect(invalid.exitCode).toBe(1);
-    expect(JSON.parse(invalid.stdout.toString())).toMatchObject({
-      doctor: "failed",
-    });
-    expect(invalid.stdout.toString() + invalid.stderr.toString()).not.toContain(
-      "PRIVATE-SENTINEL",
-    );
-  } finally {
-    rmSync(root, { recursive: true, force: true });
+      .parse(JSON.parse(readFileSync(file, "utf8")));
+    if (script === undefined) delete manifest.scripts["ci:doctor"];
+    else manifest.scripts["ci:doctor"] = script;
+    writeFileSync(file, JSON.stringify(manifest));
+    git("add", "package.json", "tools/ci");
+    git("commit", "-qm", "change diagnosis");
   }
+  return { root, cwd, base, git, scanner, check, hostedAudit, setDoctor };
+}
+
+test("hosted integrity applies only to the audited revision", () => {
+  const { hostedAudit, git, base } = project();
+  const passed = hostedAudit(git("rev-parse", "HEAD"));
+  expect(passed.exitCode).toBe(0);
+  expect(JSON.parse(passed.stdout.toString())).toMatchObject({
+    doctor: "below",
+    affected: "passed",
+    full: "passed",
+    selectorMiss: false,
+    security: {
+      source: "provider",
+      inventory: "passed",
+      secrets: "passed",
+      advisories: "unavailable",
+    },
+    hold: "none",
+  });
+  const stale = hostedAudit(base);
+  expect(stale.exitCode).toBe(1);
+  expect(JSON.parse(stale.stdout.toString())).toMatchObject({
+    security: {
+      source: "provider",
+      secrets: "unavailable",
+      inventory: "unavailable",
+    },
+    hold: "none",
+  });
+}, 30000);
+
+test("recovery publishes a hold that current and older readers both enforce", () => {
+  const { root, base, git, hostedAudit } = project();
+  const recovery = readHolds(root, 7, 6);
+  for (const [checked, conclusion, expected] of [
+    [base, "failure", "all"],
+    [git("rev-parse", "HEAD"), "success", "none"],
+  ] as const) {
+    const result = hostedAudit(checked, recovery);
+    expect(result.exitCode).toBe(conclusion === "success" ? 0 : 1);
+    const { hold } = z
+      .object({ hold: z.string(), selectorMiss: z.literal(false) })
+      .parse(JSON.parse(result.stdout.toString()));
+    recordHistory(
+      root,
+      { ...scheduled, conclusion },
+      {
+        ...artifact,
+        name: "weekly-123-1-" + hold,
+      },
+    );
+    for (const reviewedThrough of [0, 6]) {
+      expect(readHolds(root, 0, reviewedThrough)).toBe(expected);
+      expect(readHolds(root, 8, reviewedThrough)).toBe(expected);
+    }
+    expect(hold).toBe(expected);
+  }
+}, 30000);
+
+test("local audit reports a flaky check and rejects a substituted scanner before execution", () => {
+  const { scanner, cwd, git, check, base } = project();
+  writeFileSync(
+    scanner,
+    "#!/bin/sh\ntouch .melian-tools/executed\necho PRIVATE-SENTINEL >&2\nexit 1\n",
+  );
+  writeFileSync(join(cwd, "README.md"), "# Flaky\n");
+  git("commit", "-qam", "flaky");
+  const blocked = check("ci:weekly", base);
+  expect(existsSync(join(cwd, ".melian-tools/executed"))).toBe(false);
+  expect(blocked.exitCode).toBe(1);
+  expect(JSON.parse(blocked.stdout.toString())).toMatchObject({
+    security: {
+      source: "local",
+      secrets: "unavailable",
+      inventory: "passed",
+    },
+    flaky: ["docs"],
+    unstable: ["docs"],
+    selectorMiss: false,
+    hold: "none",
+  });
+  expect(blocked.stdout.toString() + blocked.stderr.toString()).not.toContain(
+    "PRIVATE-SENTINEL",
+  );
+}, 15000);
+
+test("a docs-only selection misses a broken required check and stays suspended across processes", () => {
+  const { cwd, git, scanner, check, base } = project();
+  writeFileSync(join(cwd, "README.md"), "# PRIVATE-SENTINEL\n");
+  git("commit", "-qam", "docs");
+  const preview = () =>
+    previewSchema.parse(
+      JSON.parse(check("check:impact", base).stdout.toString()),
+    );
+  expect(
+    preview()
+      .obligations.filter((row) => row.required)
+      .map((row) => row.job),
+  ).toEqual(["docs"]);
+  renameSync(scanner, scanner + ".offline");
+  const audit = check("ci:weekly", base);
+  expect(audit.exitCode).toBe(1);
+  const report: unknown = JSON.parse(audit.stdout.toString());
+  expect(report).toMatchObject({
+    doctor: "triggered",
+    openings: ["selectorMiss"],
+    reviews: { selectorMiss: "warning" },
+    security: { secrets: "unavailable" },
+    selectorMiss: true,
+    hold: "documentation",
+    scope: "documentation",
+    affected: "passed",
+    full: "failed",
+    missed: ["lint"],
+  });
+  expect(audit.stdout.toString() + audit.stderr.toString()).not.toContain(
+    "PRIVATE-SENTINEL",
+  );
+  expect(
+    preview().obligations.find((row) => row.job === "lint")?.required,
+  ).toBe(true);
+  expect(check("check:affected", base).stdout.toString()).toContain(
+    "ci-gate failed",
+  );
+  writeFileSync(join(cwd, "README.md"), "# Updated\n");
+  expect(preview().impact.reason).toBe("audit-hold");
+  expect(check("ci:weekly", base).exitCode).toBe(2);
+  git("commit", "-qam", "clean");
+  const repeated = check("ci:weekly", base);
+  expect(repeated.exitCode).toBe(1);
+  expect(JSON.parse(repeated.stdout.toString())).toMatchObject({
+    hold: "documentation",
+    scope: "audit-hold",
+    full: "passed",
+  });
+  expect(preview().impact.reason).toBe("audit-hold");
 }, 45000);
+
+test.each(["missing", "empty"])(
+  "the audit rejects a passing comparison when ci:doctor is %s",
+  (state) => {
+    const { setDoctor, git, hostedAudit } = project();
+    setDoctor(state === "missing" ? undefined : "");
+    const result = hostedAudit(git("rev-parse", "HEAD"));
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout.toString())).toMatchObject({
+      affected: "passed",
+      full: "passed",
+      doctor: "failed",
+      hold: "none",
+    });
+  },
+  15000,
+);
+
+test("an overdue review blocks release while an audit with a new opening still passes", () => {
+  const { cwd, git, hostedAudit } = project();
+  const file = join(cwd, "tools/ci/doctor.json");
+  const policy = JSON.stringify({
+    ...config,
+    reviews: { sharding: { opened: "2020-01-01", decision: "open" } },
+  });
+  writeFileSync(file, policy);
+  mkdirSync(join(cwd, ".github/workflows"), { recursive: true });
+  writeFileSync(join(cwd, ".github/workflows/pr.yml"), "on: pull_request\n");
+  git("add", "tools/ci/doctor.json", ".github/workflows/pr.yml");
+  git("commit", "-qm", "new review");
+  const result = hostedAudit(git("rev-parse", "HEAD"));
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout.toString())).toMatchObject({
+    doctor: "below",
+    openings: ["mergeQueue"],
+    reviews: { sharding: "overdue", mergeQueue: "warning" },
+    releaseBlocked: true,
+    selectorMiss: false,
+    hold: "none",
+  });
+  expect(readFileSync(file, "utf8")).toBe(policy);
+}, 15000);
+
+test("malformed doctor output fails without exposing its contents", () => {
+  const { cwd, git, hostedAudit, setDoctor } = project();
+  writeFileSync(
+    join(cwd, "tools/ci/invalid-doctor.ts"),
+    'console.log(JSON.stringify({evidence:{selectorMiss:"below"},extra:"PRIVATE-SENTINEL"}))',
+  );
+  setDoctor(
+    "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install --no-env-file ./tools/ci/invalid-doctor.ts",
+  );
+  const invalid = hostedAudit(git("rev-parse", "HEAD"));
+  expect(invalid.exitCode).toBe(1);
+  expect(JSON.parse(invalid.stdout.toString())).toMatchObject({
+    doctor: "failed",
+  });
+  expect(invalid.stdout.toString() + invalid.stderr.toString()).not.toContain(
+    "PRIVATE-SENTINEL",
+  );
+}, 15000);
+
+test("weekly reports reject unregistered doctor topics without printing them", () => {
+  const { cwd, git, hostedAudit, setDoctor } = project();
+  writeFileSync(
+    join(cwd, "tools/ci/untrusted-doctor.ts"),
+    `
+      const command = [process.execPath, "--no-install", "--no-env-file", "tools/ci/doctor.ts", ...process.argv.slice(2)];
+      const report = JSON.parse(Bun.spawnSync(command).stdout.toString());
+      report.openings.push("privateSentinel");
+      report.reviews.privateSentinel = { status: "warning", since: "2020-01-01" };
+      console.log(JSON.stringify(report));
+    `,
+  );
+  setDoctor(
+    "./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install --no-env-file ./tools/ci/untrusted-doctor.ts",
+  );
+  const invalid = hostedAudit(git("rev-parse", "HEAD"));
+  expect(invalid.exitCode).toBe(1);
+  expect(JSON.parse(invalid.stdout.toString())).toMatchObject({
+    doctor: "failed",
+  });
+  expect(invalid.stdout.toString() + invalid.stderr.toString()).not.toContain(
+    "privateSentinel",
+  );
+}, 15000);
 
 test("independent misses accumulate without releasing prior scopes", () => {
   const prior = combine("none", "loop");
@@ -465,6 +559,8 @@ test("weekly runs only on schedule with a credential-free checkout and retains f
   }
 
   expect(raw).toContain("needs.integrity.outputs.checked");
+  expect(raw).toContain("doctor, openings, reviews, releaseBlocked}");
+  expect(raw).toContain("path: ${{ runner.temp }}/weekly.json");
   expect(raw).not.toContain("secrets.");
   expect(raw).toContain("ci:weekly --base");
   expect(raw).toContain("weekly-history.ts");

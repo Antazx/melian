@@ -36,8 +36,10 @@ both passes and applicable security checks to succeed.
   memory where available and test counts. `durationDeltaMs` subtracts the
   selected duration from the full duration. It is a single observation.
   Compare like cohorts using [CI reports](ci-reports.md). Linux and other
-  product platforms remain unverified. When registered, `ci:doctor` reads
-  this pair with a separate UUID for the selector comparison.
+  product platforms remain unverified. Every audit requires `ci:doctor`
+  to read this pair with a separate UUID for the selector comparison.
+  A missing or empty command, a failed diagnosis or an invalid report
+  fails the audit with `doctor: "failed"`.
 - The local security pass checks the committed dependency and action
   inventory and verifies the Gitleaks binary before scanning the candidate
   and its ancestors. Unrelated refs are excluded. The hosted integrity job
@@ -48,6 +50,37 @@ both passes and applicable security checks to succeed.
   External advisory evidence remains unavailable under the
   [supply-chain policy](supply-chain.md). The full pass includes the hook
   integration tests. Absent products keep their declared exclusions.
+
+## Review the diagnosis
+
+The report, hosted artifact and workflow summary retain the selector
+diagnosis in `doctor`, new topic IDs in `openings`, each known topic's
+status in `reviews` and the release decision in `releaseBlocked`. Statuses
+are `scheduled`, `warning`, `escalated` or `overdue`. An overdue review
+blocks release. Reviews alone never fail the audit or suspend selection.
+A failed diagnosis supplies no review verdict.
+
+The audit leaves the decision ledger unchanged. To reproduce an opening,
+use a trusted checkout at the audited revision. Set `report` to the path
+of its verified `weekly.json` outside the checkout. With jq installed,
+reconstruct just the two observations in a private directory.
+
+```sh
+set -eu
+history=$(mktemp -d)
+jq -ec '.affectedMetrics' "$report" > "$history/affected.json"
+jq -ec --arg id "$(uuidgen | tr A-F a-f)" \
+  '. as $audit | .fullMetrics + {run: $id, selectorMiss: $audit.selectorMiss}' \
+  "$report" > "$history/comparison.json"
+bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
+"$bun" --no-install --no-env-file run ci:doctor --history "$history"
+```
+
+Review deadlines use the current UTC day. To persist a confirmed opening,
+follow [the recording procedure](ci-doctor.md#record-the-first-warning)
+on a trusted task branch with `--history "$history" --record`. Preserve
+the original observation date when recording later. Review the change to
+`tools/ci/doctor.json` before committing it.
 
 ## Retention and resolution
 

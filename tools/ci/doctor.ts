@@ -42,6 +42,10 @@ const review = z.discriminatedUnion("decision", [
   }),
 ]);
 const deliveryTopic = z.enum(deferred.map((item) => item.capability));
+export const diagnosisTopic = z.enum([
+  ...topic.options,
+  ...deliveryTopic.options,
+]);
 const policySchema = z.strictObject({
   version: z.literal(1),
   thresholds,

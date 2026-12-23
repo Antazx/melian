@@ -14,6 +14,8 @@ import { affectedPlan, auditScopes, holdFile } from "./impact";
 import { currentCandidate, fullPlan, git, jobName } from "./manifest";
 import { measurement, type Measurement } from "./metrics";
 import { verifiedScanner } from "./gitleaks";
+import { diagnosisTopic } from "./doctor";
+import { metrics } from "./doctor-history";
 import { combine } from "./weekly-history";
 import { runValidation } from "./validation";
 
@@ -92,35 +94,41 @@ function securityChecks(head: string) {
   };
 }
 
-const topic = z.string().regex(/^[a-z][a-zA-Z0-9-]*$/);
-const diagnosisReport = z.strictObject({
-  reviews: z.record(
-    topic,
-    z.strictObject({
-      status: z.enum(["scheduled", "warning", "escalated", "overdue"]),
-      since: z.iso.date(),
-    }),
-  ),
-  releaseBlocked: z.boolean(),
-  evidence: z.record(
-    topic,
-    z.enum(["waiting", "triggered", "below", "insufficient"]),
-  ),
-  readings: z.array(
-    z.strictObject({
-      metric: topic,
-      samples: z.int().positive(),
-      breaches: z.int().nonnegative(),
-      triggered: z.boolean(),
-      cohort: measurement.shape.cohort,
-      mode: measurement.shape.mode,
-      testShards: measurement.shape.testShards,
-      job: jobName.optional(),
-      p95Ms: z.int().nonnegative().optional(),
-    }),
-  ),
-  openings: z.array(topic),
-});
+const diagnosisReport = z
+  .strictObject({
+    reviews: z.partialRecord(
+      diagnosisTopic,
+      z
+        .strictObject({
+          status: z.enum(["scheduled", "warning", "escalated", "overdue"]),
+          since: z.iso.date(),
+        })
+        .transform(({ status }) => status),
+    ),
+    releaseBlocked: z.boolean(),
+    evidence: z.partialRecord(
+      diagnosisTopic,
+      z.enum(["waiting", "triggered", "below", "insufficient"]),
+    ),
+    readings: z.array(
+      z.strictObject({
+        metric: metrics,
+        samples: z.int().positive(),
+        breaches: z.int().nonnegative(),
+        triggered: z.boolean(),
+        cohort: measurement.shape.cohort,
+        mode: measurement.shape.mode,
+        testShards: measurement.shape.testShards,
+        job: jobName.optional(),
+        p95Ms: z.int().nonnegative().optional(),
+      }),
+    ),
+    openings: z.array(diagnosisTopic),
+  })
+  .refine(
+    ({ reviews, releaseBlocked }) =>
+      Object.values(reviews).includes("overdue") === releaseBlocked,
+  );
 
 function doctor(
   root: string,
@@ -128,10 +136,9 @@ function doctor(
   full: Measurement,
   selectorMiss: boolean,
 ) {
-  const pkg = z
-    .object({ scripts: z.record(z.string(), z.string()) })
-    .parse(JSON.parse(readFileSync("package.json", "utf8")));
-  if (!pkg.scripts["ci:doctor"]) return "not-introduced";
+  z.object({
+    scripts: z.object({ "ci:doctor": z.string().trim().min(1) }),
+  }).parse(JSON.parse(readFileSync("package.json", "utf8")));
   const history = join(root, "history");
   mkdirSync(history);
   const comparison = {
@@ -148,15 +155,17 @@ function doctor(
     [...bun, "run", "ci:doctor", "--history", history],
     { timeout: 30000, env: { HOME: root, PATH: "/usr/bin:/bin" } },
   );
-  if (!result.success) return "failed";
-  const status = diagnosisReport.parse(JSON.parse(result.stdout.toString()));
-  const outcome = status.evidence["selectorMiss"];
-  if (full.gate === "infrastructure_failure")
-    return outcome === "insufficient" ? outcome : "failed";
+  if (!result.success) throw Error();
+  const { evidence, readings, openings, reviews, releaseBlocked } =
+    diagnosisReport.parse(JSON.parse(result.stdout.toString()));
+  const outcome = evidence.selectorMiss;
+  const summary = { doctor: outcome, openings, reviews, releaseBlocked };
+  if (full.gate === "infrastructure_failure") {
+    if (outcome !== "insufficient") throw Error();
+    return summary;
+  }
   const expected = selectorMiss ? "triggered" : "below";
-  const comparisons = status.readings.filter(
-    (row) => row.metric === "selectorMiss",
-  );
+  const comparisons = readings.filter((row) => row.metric === "selectorMiss");
   const [reading] = comparisons;
   if (
     outcome !== expected ||
@@ -168,8 +177,8 @@ function doctor(
     reading.triggered !== selectorMiss ||
     !isDeepStrictEqual(reading.cohort, full.cohort)
   )
-    return "failed";
-  return outcome;
+    throw Error();
+  return summary;
 }
 
 async function audit() {
@@ -236,7 +245,7 @@ async function audit() {
   try {
     diagnosis = doctor(root, affected.metrics, full.metrics, missed.size > 0);
   } catch {
-    diagnosis = "failed";
+    diagnosis = { doctor: "failed" };
   }
   const failed =
     ![
@@ -247,12 +256,12 @@ async function audit() {
     ].every((result) => result === "passed") ||
     unstable.size > 0 ||
     hold !== "none" ||
-    diagnosis === "failed";
+    diagnosis.doctor === "failed";
   // Older stacked branches cannot infer a recovery from their own policy.
   if (failed && prior === "recovery") hold = "all";
   const report = {
     security,
-    doctor: diagnosis,
+    ...diagnosis,
     hold,
     candidate: expected.candidate,
     base,

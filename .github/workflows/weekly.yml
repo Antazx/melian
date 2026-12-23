@@ -95,7 +95,7 @@ jobs:
           hold=$(jq -er '.hold' "$report")
           [[ "$hold" =~ ^(none|all|documentation|functional|loop|documentation-functional|documentation-loop|functional-loop)$ ]] || exit 2
           echo "hold=$hold" >> "$GITHUB_OUTPUT"
-          jq -c '{base, candidate, scope, selectorMiss, missed, unstable, flaky, durationDeltaMs, hold, affected, full, security, doctor}' "$report" >> "$GITHUB_STEP_SUMMARY"
+          jq -c '{base, candidate, scope, selectorMiss, missed, unstable, flaky, durationDeltaMs, hold, affected, full, security, doctor, openings, reviews, releaseBlocked}' "$report" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: Preserve the aggregate comparison and unresolved scopes
         if: always() && steps.audit.outputs.hold != ''
