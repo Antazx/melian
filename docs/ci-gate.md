@@ -86,20 +86,30 @@ in place into consecutive nonempty shards numbered from 1. Excluded jobs
 must keep their original, unsplit obligations. Use filenames
 such as `tests-1.json` and `tests-2.json`. Every registered file must occur
 exactly once and each report must account for its own files in plan order.
-The gate sums the validated reports. The local runner currently uses one
-shard per suite and no service or diagnostic retry. The multi-shard, startup
-and retry cases are exercised with synthetic evidence in
-[the gate tests](../tools/ci/gate.test.ts).
+Every report supplies nonnegative integer queue and execution times
+(`queueMs` and `durationMs`) in milliseconds. The gate sums the validated
+reports. Ordinary local runs use one shard per suite and no service or
+diagnostic retry. [Runner tests](../tools/ci/full.test.ts) exercise two and
+four synthetic shards through the gate. [Gate tests](../tools/ci/gate.test.ts)
+also exercise startup and retry with synthetic evidence.
 
 ## Coverage and mandatory safety evidence
 
 Run `check:full` as above. Inspect `manifest.json` for the targets, merge base
-and required safety case, then `tests.json` for the observed results.
+and required safety case, then `tests.json` or the numbered shard reports
+for the observed results.
 The runner accepts the named case only once, in its registered file, with
 assertions and a passing JUnit result. A skipped, missing or renamed case
 cannot be replaced by more passing tests or high coverage. The gate rebuilds
 the obligations for each shard and checks the reported case IDs and threshold
 decision independently of the runner's exit status.
+
+Each selected root worker writes LCOV to its own private home and runs
+the same control. Only the shard owning the safety test reports its ID.
+After all root shards pass, the last finisher reports the combined coverage.
+A line counts once per file and is covered if any shard hit it. A coverage
+shortfall blocks dependent jobs. The gate rejects a missing or duplicate
+aggregate. A failed or excluded suite cannot claim a complete measurement.
 
 The current case `ci-forced-false-negative` injects a synthetic message and
 a forced legitimate prediction into a digest-matched job report. The real
@@ -141,7 +151,8 @@ The denominator intersects Bun line records with added or modified lines
 in TypeScript sources, including untracked files. Tests, declarations,
 generated output, skills and the control fixture are excluded. The runner
 requests plain text diffs without color. A changed file with no readable
-hunks counts as unmeasured. Bun does not combine child-process coverage.
+hunks counts as unmeasured. Coverage from subprocesses launched inside
+individual tests is unavailable.
 Changed sources without line records, including the separately executed
 `tools/loop` and commands tested only by subprocess, increment
 `unmeasuredFiles`. A nonzero count means partial evidence. A successful

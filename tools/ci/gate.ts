@@ -133,6 +133,10 @@ async function gate() {
   )
     throw Error();
   let passed = 0;
+  let coverageReports = 0;
+  let needsCoverage = plan.obligations.some(
+    (item) => item.required && item.job === "tests",
+  );
   const blocked = new Set<"failed" | "flaky" | "infrastructure_failure">();
   for (const obligation of plan.obligations) {
     const { artifact, required } = obligation;
@@ -150,6 +154,13 @@ async function gate() {
     )
       throw Error();
     if (!required) continue;
+    if (record.coverage) coverageReports++;
+    if (
+      record.job === "tests" &&
+      record.outcome !== "passed" &&
+      record.reason !== "coverage-below-target"
+    )
+      needsCoverage = false;
     switch (record.outcome) {
       case "passed":
         break;
@@ -175,6 +186,7 @@ async function gate() {
     if (!Number.isSafeInteger(passed)) throw Error();
   }
 
+  if (coverageReports !== Number(needsCoverage)) throw Error();
   for (const [outcome, code] of [
     ["infrastructure_failure", 2],
     ["failed", 1],

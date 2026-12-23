@@ -61,6 +61,7 @@ function instrumentedLines(home: string) {
 function source(path: string) {
   return (
     path !== probe &&
+    path !== "tools/ci/coverage-preload.ts" &&
     /\.(?:[cm]?ts|tsx)$/.test(path) &&
     !/^(?:\.agents|dist|coverage)\//.test(path) &&
     !/\.(?:test|spec|integration|d)\.[^.]+$/.test(path)
@@ -68,10 +69,20 @@ function source(path: string) {
 }
 
 export function measureCoverage(
-  home: string,
+  homes: readonly string[],
   base: string | null,
 ): z.infer<typeof coverage> {
-  const sources = instrumentedLines(home);
+  if (!homes.length) throw Error();
+  const sources = new Map<string, Map<number, boolean>>();
+  for (const home of homes) {
+    for (const [file, hits] of instrumentedLines(home)) {
+      const previous = sources.get(file);
+      if (!previous) sources.set(file, hits);
+      else
+        for (const [line, ran] of hits)
+          previous.set(line, ran || previous.get(line) === true);
+    }
+  }
   const unavailable = {
     changedBranches: "unavailable",
     criticalLines: "never-introduced",

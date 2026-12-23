@@ -20,6 +20,7 @@ import {
 const count = z.int().nonnegative();
 const jobMeasurement = jobResult({
   job: jobName,
+  shard: z.int().min(1).max(4).optional(),
   durationMs: count,
   queueMs: count,
   cpuUs: count.nullable(),
@@ -29,6 +30,11 @@ const jobMeasurement = jobResult({
   skipped: count.nullable(),
 }).refine((row) => {
   const { outcome, reason, discovered, executed, skipped } = row;
+  if (
+    row.shard !== undefined &&
+    (row.job !== "tests" || outcome === "not_affected")
+  )
+    return false;
   const absent = products.some((product) => product === row.job);
   if (absent !== (outcome === "intentionally_skipped")) return false;
   if (
@@ -81,18 +87,32 @@ export const measurement = z
       bun: z.string().regex(/^\d+\.\d+\.\d+$/),
       cpus: z.int().positive(),
       fastJobs: z.int().min(1).max(4).optional(),
+      fullJobs: z.int().min(1).max(4).optional(),
     }),
     mode: z.enum(["fast", "full", "affected"]),
     gate: z.enum(gateDecisions).optional(),
     durationMs: count,
-    jobs: z
-      .array(jobMeasurement)
-      .min(1)
-      .refine((rows) => new Set(rows.map((r) => r.job)).size === rows.length),
+    testShards: z.literal([2, 4]).optional(),
+    jobs: z.array(jobMeasurement).min(1),
+  })
+  .refine(({ jobs, testShards }) => {
+    const tests = jobs.filter((row) => row.job === "tests");
+    const others = jobs.filter((row) => row.job !== "tests");
+    if (new Set(others.map((row) => row.job)).size !== others.length)
+      return false;
+    if (testShards === undefined)
+      return tests.length <= 1 && tests[0]?.shard === undefined;
+    return (
+      tests.length === testShards &&
+      tests.every((_, index) => tests.some((row) => row.shard === index + 1))
+    );
   })
   .refine((sample) => sample.mode === "fast" || sample.candidate !== null)
-  .refine(
-    ({ mode, cohort }) => mode === "fast" || cohort.fastJobs === undefined,
+  .refine(({ mode, cohort, jobs }) =>
+    mode === "fast"
+      ? cohort.fullJobs === undefined &&
+        jobs.every((row) => row.shard === undefined)
+      : cohort.fastJobs === undefined,
   )
   .refine(({ mode, gate, jobs, cohort }) => {
     if (
@@ -105,7 +125,8 @@ export const measurement = z
     // The gate can reject its inputs or fail to start independently of job results.
     if (gate === "invalid_evidence" || gate === "infrastructure_failure")
       return true;
-    if (jobs.length !== jobName.options.length) return false;
+    if (new Set(jobs.map((row) => row.job)).size !== jobName.options.length)
+      return false;
     const outcomes = new Set(jobs.map((row) => row.outcome));
     if (
       jobs.some(
@@ -150,6 +171,7 @@ export function observed(
   record: Verdict & Pick<z.infer<typeof evidence>, "job" | "durationMs">,
   queueMs: number,
   usage: Usage,
+  shard?: number,
 ): JobMeasurement {
   const { job, outcome, reason, durationMs, counts } = record;
   const discovered = counts
@@ -159,6 +181,7 @@ export function observed(
   if (outcome === "cached" && counts) executed = 0;
   return jobMeasurement.parse({
     job,
+    shard,
     outcome,
     reason,
     durationMs,
@@ -176,7 +199,12 @@ export function recordMetrics(
   revision: z.infer<typeof evidence>["candidate"] | null,
   validation:
     | { mode: "fast"; fastJobs: number }
-    | { mode: "full" | "affected"; gate: (typeof gateDecisions)[number] },
+    | {
+        mode: "full" | "affected";
+        fullJobs: number;
+        testShards: number | undefined;
+        gate: (typeof gateDecisions)[number];
+      },
   durationMs: number,
   jobs: JobMeasurement[],
 ): void {
@@ -191,6 +219,7 @@ export function recordMetrics(
     recordedAt: new Date().toISOString(),
     mode: validation.mode,
     gate: validation.mode === "fast" ? undefined : validation.gate,
+    testShards: validation.mode === "fast" ? undefined : validation.testShards,
     durationMs,
     jobs,
     cohort: {
@@ -201,6 +230,7 @@ export function recordMetrics(
       bun: Bun.version,
       cpus: availableParallelism(),
       fastJobs: validation.mode === "fast" ? validation.fastJobs : undefined,
+      fullJobs: validation.mode === "fast" ? undefined : validation.fullJobs,
     },
   });
   const data = JSON.stringify(sample) + "\n";

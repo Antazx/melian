@@ -77,6 +77,7 @@ test("check:fast redacts invalid metrics and artifact write failures", () => {
       `
       export const commands = [["docs", "./tools/ci/docs.ts"]];
       export const fullCommands = commands;
+      export const execution = {};
       export function commandDirectory() { return "."; }
     `,
     );
@@ -137,6 +138,7 @@ test("check:fast reports type, lint, dependency and architecture failures in a d
       "tools/ci/impact-graph.ts",
       "tools/ci/full.ts",
       "tools/ci/coverage.ts",
+      "tools/ci/scheduler.ts",
       "tools/ci/static-cache.ts",
       "tools/loop/boundaries.ts",
       "tools/loop/imports.ts",

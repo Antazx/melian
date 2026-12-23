@@ -487,6 +487,81 @@ test("excluded jobs cannot claim queue time or child resource usage even without
   }
 });
 
+test("a four-shard gate pass cannot lose its last two shards or the whole suite", () => {
+  const f = fixture();
+  try {
+    const others = fullJobs().filter((job) => job.job !== "tests");
+    const shards = [1, 2, 3, 4].map((shard) => ({ ...current.jobs[0], shard }));
+    const sample = { ...current, gate: "passed", testShards: 4 };
+    f.save({ ...sample, jobs: [...others, ...shards] });
+    expect(f.run().exitCode).toBe(0);
+    for (const partial of [
+      shards.slice(0, 2),
+      shards.filter((row) => row.shard !== 2),
+      [],
+    ]) {
+      f.save({ ...sample, jobs: [...others, ...partial] });
+      expect(f.run().exitCode).toBe(2);
+    }
+    f.save({ ...sample, gate: "infrastructure_failure", jobs: others });
+    expect(f.run().exitCode).toBe(2);
+  } finally {
+    f.clean();
+  }
+});
+
+test("the report accepts complete partitions and rejects duplicate or missing shard identities", () => {
+  const f = fixture();
+  try {
+    const jobs = [1, 2].map((shard) => ({ ...current.jobs[0], shard }));
+    f.save({ ...current, jobs });
+    expect(f.run().exitCode).toBe(2);
+    f.save({ ...current, testShards: 2, jobs });
+    const result = f.run();
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toMatchObject({
+      summary: { discovered: 20, executed: 18 },
+    });
+    for (const invalid of [
+      [jobs[0]],
+      [jobs[0], jobs[0]],
+      [jobs[0], current.jobs[0]],
+    ]) {
+      f.save({ ...current, testShards: 2, jobs: invalid });
+      expect(f.run().exitCode).toBe(2);
+    }
+  } finally {
+    f.clean();
+  }
+});
+
+test("full and affected timings compare only the same effective process limit", () => {
+  const f = fixture();
+  try {
+    mkdirSync(f.history);
+    for (const mode of ["full", "affected"]) {
+      for (const fullJobs of [1, 2, undefined]) {
+        const row = {
+          ...current,
+          mode,
+          run: crypto.randomUUID(),
+          cohort: { ...current.cohort, fullJobs },
+          durationMs: fullJobs === 2 ? 80 : 160,
+        };
+        writeFileSync(join(f.history, row.run + ".json"), JSON.stringify(row));
+      }
+      f.save({ ...current, mode, cohort: { ...current.cohort, fullJobs: 2 } });
+      const result = f.run();
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout.toString())).toMatchObject({
+        history: { samples: 1, p50Ms: 80, p95Ms: 80 },
+      });
+    }
+  } finally {
+    f.clean();
+  }
+});
+
 test("compares only matching execution cohorts, separates modes and counts avoidable work", () => {
   const f = fixture();
   try {

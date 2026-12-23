@@ -89,7 +89,7 @@ function fixture(plan = manifest.parse(originalPlan)) {
         outcome,
         safety: safety.length ? safety : undefined,
         coverage:
-          job === "tests"
+          job === "tests" && shard === 1
             ? {
                 changedLines:
                   plan.candidate.coverageBase === null
@@ -100,6 +100,7 @@ function fixture(plan = manifest.parse(originalPlan)) {
               }
             : undefined,
         reason: required ? "completed" : "never-introduced",
+        queueMs: 0,
         durationMs: 1,
         counts: suite
           ? {
@@ -466,4 +467,24 @@ test("ci:gate accepts complete affected shards and rejects overlapping coverage"
   });
   shards[1]?.files.push(...tests.files.slice(0, 1));
   expect(fixture(plan).run().exit).toBe(4);
+});
+
+test("a complete sharded suite requires exactly one coverage result and safety on its owner", () => {
+  const plan = manifest.parse(originalPlan);
+  splitTests(plan);
+  const missing = fixture(plan);
+  missing.patch("tests-1.json", { coverage: undefined });
+  expect(missing.run().exit).toBe(4);
+  const duplicate = fixture(plan);
+  duplicate.patch("tests-2.json", {
+    coverage: {
+      changedLines: "unavailable-no-base",
+      changedBranches: "unavailable",
+      criticalLines: "never-introduced",
+    },
+  });
+  expect(duplicate.run().exit).toBe(4);
+  const unsafe = fixture(plan);
+  unsafe.patch("tests-2.json", { safety: undefined });
+  expect(unsafe.run().exit).toBe(4);
 });

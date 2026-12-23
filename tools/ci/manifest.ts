@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
-import { fullCommands } from "./commands";
+import { execution, fullCommands } from "./commands";
 
 export const products = ["local-filter", "static-demo"] as const;
 const requiredFiles = {
@@ -104,6 +104,24 @@ const targets = {
   changedBranches: 85,
   criticalLines: 95,
 } as const;
+export function partition<T extends ExpectedJob>(jobs: T[]): T[] {
+  return jobs.flatMap((item) => {
+    const parts = z.literal([1, 2, 4]).parse(execution[item.job]?.shards ?? 1);
+    if (!item.required || parts === 1) return [item];
+    if (item.job !== "tests" || parts > item.files.length) throw Error();
+    return Array.from({ length: parts }, (_, index) => {
+      const files = item.files.filter((_, offset) => offset % parts === index);
+      return {
+        ...item,
+        shard: index + 1,
+        files,
+        safety: requiredSafety(files),
+        artifact: item.job + "-" + (index + 1) + ".json",
+      };
+    });
+  });
+}
+const localPlan = partition(obligations);
 
 export const manifest = z.strictObject({
   coverageTargets: z.strictObject({
@@ -116,7 +134,7 @@ export const manifest = z.strictObject({
   candidate,
   obligations: z
     .array(obligation)
-    .refine((items) => isDeepStrictEqual(items, obligations)),
+    .refine((items) => isDeepStrictEqual(items, localPlan)),
 });
 // A provider may partition a suite. Rebuild the expected identities from
 // the registry and require every registered file exactly once.
@@ -191,6 +209,7 @@ const common = {
   candidate,
   plan: digest,
   ...identity,
+  queueMs: count,
   durationMs: count,
   counts: counts.nullable(),
   safety: z.array(safety).optional(),
@@ -236,7 +255,13 @@ export function jobResult<T extends z.ZodRawShape>(common: T) {
     z.strictObject({
       ...common,
       outcome: z.literal("infrastructure_failure"),
-      reason: z.enum(["missing-runtime", "invalid-report", "interrupted"]),
+      reason: z.enum([
+        "missing-runtime",
+        "invalid-report",
+        "interrupted",
+        "dependency-failed",
+        "timeout",
+      ]),
     }),
   ]);
 }
@@ -247,20 +272,27 @@ type ExpectedJob = z.infer<typeof obligation> | SelectedJob;
 
 export function evidenceFor(expected: readonly ExpectedJob[]): typeof report {
   return report.refine((record) => {
-    const job = expected.find((item) => item.job === record.job);
-    if (!job || job.suite !== record.suite || job.shard !== record.shard)
-      return false;
+    const job = expected.find(
+      (item) => item.job === record.job && item.shard === record.shard,
+    );
+    if (!job || job.suite !== record.suite) return false;
     const { counts: observed, outcome } = record;
     const belowThreshold = record.reason === "coverage-below-target";
-    if (job.job === "tests" && (outcome === "passed" || belowThreshold)) {
+    // The gate reconciles one combined measurement across partitioned reports.
+    if (record.coverage) {
       if (
-        !record.coverage ||
+        job.job !== "tests" ||
+        (outcome !== "passed" && !belowThreshold) ||
         belowTarget(record.coverage) !== belowThreshold ||
         (record.candidate.coverageBase === null) !==
           (record.coverage.changedLines === "unavailable-no-base")
       )
         return false;
-    } else if (record.coverage || belowThreshold) return false;
+    } else if (
+      belowThreshold ||
+      (outcome === "passed" && job.artifact === "tests.json")
+    )
+      return false;
     if ((outcome === "passed" || belowThreshold) && job.safety.length) {
       if (!isDeepStrictEqual(record.safety, job.safety)) return false;
     } else if (record.safety) return false;
@@ -306,7 +338,7 @@ export function evidenceFor(expected: readonly ExpectedJob[]): typeof report {
   });
 }
 
-export const evidence = evidenceFor(obligations);
+export const evidence = evidenceFor(localPlan);
 
 type Result = z.infer<typeof evidence>;
 export type Verdict<T extends Result = Result> = T extends Result
@@ -375,6 +407,6 @@ export function fullPlan(
     version: 1,
     run,
     candidate: currentCandidate(coverageBase),
-    obligations,
+    obligations: localPlan,
   });
 }
