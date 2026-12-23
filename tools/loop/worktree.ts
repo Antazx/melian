@@ -3,13 +3,15 @@ import { guard } from "./authority";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
+export class GitUnavailable extends Error {}
+
 export function runCommand(command: string[]): string {
   const result = Bun.spawnSync(command, {
     stdin: "ignore",
     stderr: "ignore",
     timeout: 15000,
   });
-  if (result.exitCode !== 0) throw Error();
+  if (result.exitCode !== 0) throw new GitUnavailable();
   const output = result.stdout.toString();
   return command.includes("-z") ? output : output.trim();
 }

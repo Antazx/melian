@@ -1,17 +1,39 @@
-import { runCommand, fetchBase, destination, prepareTree } from "./worktree";
+import {
+  git,
+  verifyTree,
+  runCommand,
+  fetchBase,
+  destination,
+  prepareTree,
+} from "./worktree";
 import {
   implementationPolicy,
   instructions,
   execute,
+  reconcileExecution,
   progress,
   TrackerUnavailable,
 } from "./implementation";
+import {
+  protect,
+  damaged,
+  backup,
+  readBackup,
+  restore,
+  integrity,
+  hasArchive,
+} from "./recovery";
 import { Database } from "bun:sqlite";
 import { readFileSync, realpathSync, lstatSync } from "node:fs";
 import {
   directory,
+  held,
+  missionFile as file,
   project,
   initializeControl,
+  trackerWait,
+  recordTransportFailure,
+  clearTrackerWait,
   guard,
   suspend,
   suspended,
@@ -24,7 +46,6 @@ import {
 import { dirname, join } from "node:path";
 import { z } from "zod";
 
-const file = join(directory, "mission.sqlite");
 const login = z.string().regex(/^[a-zA-Z0-9-]{1,39}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const mission = z.strictObject({
@@ -64,7 +85,9 @@ function githubFields<T extends z.ZodRawShape>(shape: T) {
 }
 
 function api(path: string, pages = false): unknown {
-  guard();
+  guard(true);
+  const retry = trackerWait();
+  if (retry && Date.now() < retry.retryAt) throw new TrackerUnavailable();
   const response = Bun.spawnSync(
     [
       "gh",
@@ -81,11 +104,14 @@ function api(path: string, pages = false): unknown {
   if (response.exitCode !== 0) {
     // Retry only recognizable transport failures. Denials and ambiguous errors stop.
     if (
+      response.exitedDueToTimeout ||
       /dial tcp: .*no such host|network is unreachable|connection timed out|i\/o timeout/i.test(
         response.stderr.toString(),
       )
-    )
+    ) {
+      if (lstatSync(file, { throwIfNoEntry: false })) recordTransportFailure();
       throw new TrackerUnavailable();
+    }
     throw Error();
   }
   return JSON.parse(response.stdout.toString());
@@ -200,6 +226,7 @@ function grants() {
       ...["git", "gh"].map((name) =>
         readFileSync(join(import.meta.dir, "worker-bin", name), "utf8"),
       ),
+      readFileSync(join(import.meta.dir, "recovery.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "implementation.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "authority.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "isolation.ts"), "utf8"),
@@ -255,6 +282,7 @@ function snapshot(
     next: "supervised-claim",
     permissions: "read-only",
   });
+  clearTrackerWait();
   return { record, issue, implementation };
 }
 
@@ -355,7 +383,7 @@ function assign(
   return assignment.safeParse(reply).success ? "accepted" : "contested";
 }
 
-function withLock<T>(action: (db: Database) => T): T {
+function exclusive<T>(action: () => T): T {
   // A separate SQLite writer lock survives checkpoint commits and is released on process death.
   const lockFile = join(directory, "claim.lock.sqlite");
   const lockInfo = lstatSync(lockFile, { throwIfNoEntry: false });
@@ -365,11 +393,24 @@ function withLock<T>(action: (db: Database) => T): T {
   });
   lock.run("BEGIN IMMEDIATE");
   try {
-    using db = new Database(file, { readwrite: true });
-    return action(db);
+    return action();
   } finally {
     lock.run("ROLLBACK");
   }
+}
+
+function writeMission<T>(action: (db: Database) => T): T {
+  using db = new Database(file, { readwrite: true });
+  integrity(db);
+  protect(db);
+  try {
+    return action(db);
+  } finally {
+    backup(db);
+  }
+}
+function withLock<T>(action: (db: Database) => T): T {
+  return exclusive(() => writeMission(action));
 }
 
 function reconcileClaim(
@@ -503,8 +544,27 @@ function runOperation(db: Database, args: string[]) {
       (command !== "implement" && command !== "commit")
     )
       throw Error();
+    const offline =
+      action === "implement" &&
+      rest[0] === "--supervised" &&
+      rest[1] === "--offline";
+    const source = rest[2];
+    if (
+      offline &&
+      (!source || rest.length !== 3 || progress(db)?.prior !== "handoff")
+    )
+      throw Error();
     function check() {
-      verifyGrants(record);
+      const current = verifyGrants(record);
+      if (offline && source && current.implementation) {
+        verifyTarget(root);
+        const { title, body } = z
+          .strictObject({ title: z.string(), body: z.string() })
+          .parse(JSON.parse(readFileSync(source, "utf8")));
+        if (hash([title, body]) !== record.requirements)
+          throw new Denied("invalid");
+        return { policy: current.implementation, title, specification: body };
+      }
       const observed = snapshot(root, record.account, record.id);
       if (hash(observed.record) !== hash(record) || !observed.implementation)
         throw Error();
@@ -514,16 +574,31 @@ function runOperation(db: Database, args: string[]) {
         specification: observed.issue.body,
       };
     }
-    const result = execute(db, root, record, action, rest, check, permit);
+    const result = execute(
+      db,
+      root,
+      record,
+      action,
+      offline ? rest.slice(0, 1) : rest,
+      check,
+      permit,
+      offline,
+      grant.implementation?.files ?? [],
+    );
     guard();
     const outcome = result.reason;
-    if (outcome === "running" || outcome === "committing") throw Error();
+    if (
+      outcome === "running" ||
+      outcome === "committing" ||
+      outcome === "staging"
+    )
+      throw Error();
     const completed = [
       "implemented",
       "proposed",
       "diagnosed",
       "handoff",
-    ].includes(outcome);
+    ].includes(offline ? (result.prior ?? outcome) : outcome);
     if (!completed) process.exitCode = 1;
     recordDecision(
       db,
@@ -544,6 +619,137 @@ function runOperation(db: Database, args: string[]) {
   }
 }
 
+function inspect(db: Database) {
+  const { record, phase } = load(db);
+  const current = {
+    ...status(record, phase),
+    ...(phase === "prepared" ? progress(db) : undefined),
+  };
+  const reason = held(db);
+  if (current.reason === "manual-changes") return current;
+  if (!reason) {
+    const waiting = trackerWait();
+    if (waiting && Date.now() < waiting.retryAt)
+      return {
+        ...current,
+        reason: "connectivity",
+        retryAt: Math.max(waiting.retryAt, current.retryAt ?? 0),
+        next: "wait-for-connectivity",
+      };
+    return current;
+  }
+  if (reason === "recovered" || reason === "unverified")
+    return {
+      ...status(record, phase),
+      reason,
+      next: reason === "recovered" ? "manual-resume" : "operator-review",
+    };
+  return {
+    ...status(record, phase),
+    priorStep: current.reason,
+    reason,
+    next: "manual-resume",
+  };
+}
+
+function controlMission(
+  db: Database,
+  command: "pause" | "stop" | "resume",
+  id: string,
+  target?: string,
+  reviewed = false,
+) {
+  const { record, phase } = load(db);
+  try {
+    if (record.id !== id) throw Error();
+    const prior = held(db);
+    let reconcile: (() => boolean) | undefined;
+    if (
+      prior === "unverified" ||
+      (prior === "recovered" && command !== "resume")
+    )
+      throw Error();
+    let confirmed: Phase | undefined;
+    if (command === "resume") {
+      guard(true);
+      if (phase === "denied" || phase === "contested") throw Error();
+      if (!target || process.env["MELIAN_LOOP_READ_ONLY"] !== undefined)
+        throw Error();
+      verifyGrants(record);
+      const root = verifyTarget(target);
+      if (hash(root) !== record.target) throw Error();
+      const observed = snapshot(
+        root,
+        phase === "eligible" ? undefined : record.account,
+        id,
+      );
+      if (hash(observed.record) !== hash(record)) throw Error();
+      if (phase === "prepared") {
+        reconcile = () =>
+          reconcileExecution(
+            db,
+            root,
+            record,
+            observed.implementation?.files ?? [],
+            reviewed,
+          );
+      } else {
+        if (reviewed) throw Error();
+        const { path, branch } = destination(id);
+        const ref = "refs/heads/" + branch;
+        const exists = lstatSync(path, { throwIfNoEntry: false });
+        if (phase === "verifying" || (phase === "creating" && exists)) {
+          verifyTree(root, path, ref, record.revision);
+          confirmed = "prepared";
+        } else {
+          if (exists || git(root, "for-each-ref", "--format=%(refname)", ref))
+            throw Error();
+          if (phase === "claiming") confirmed = "claimed";
+        }
+      }
+      guard(true);
+    } else if (target || (prior === "stopped" && command === "pause"))
+      throw Error();
+    const decision = (
+      { pause: "paused", stop: "stopped", resume: "resumed" } as const
+    )[command];
+    db.transaction(() => {
+      if (held(db) !== prior) throw Error();
+      if (reconcile && !reconcile()) {
+        recordDecision(db, record, command, "invalid", "manual-changes");
+        process.exitCode = 1;
+        return;
+      }
+      if (confirmed)
+        db.run(
+          "INSERT INTO checkpoint(phase, decision) VALUES (?, 'confirmed')",
+          [confirmed],
+        );
+      db.run("INSERT INTO operator_control(decision) VALUES (?)", [decision]);
+      recordDecision(db, record, command, "validated", decision);
+    }).immediate();
+    return inspect(db);
+  } catch (error) {
+    recordDecision(
+      db,
+      record,
+      command,
+      error instanceof Denied ? error.reason : "invalid",
+      "blocked",
+    );
+    throw error;
+  }
+}
+
+function latestBackup() {
+  return readBackup((db) => {
+    const { record } = load(db);
+    progress(db);
+    audit(db);
+    return record.id;
+  });
+}
+
 function main() {
   process.umask(0o077);
   const [command, issueArgument, target, ...rest] = process.argv.slice(2);
@@ -561,29 +767,61 @@ function main() {
     throw Error();
   if (command === "emergency-stop" && issueArgument === undefined) {
     const stopped = suspend("emergency-stop");
-    if (existing) {
-      using db = new Database(file, { readwrite: true });
-      recordDecision(
-        db,
-        load(db).record,
-        "emergency-stop",
-        "validated",
-        "stopped",
+    if (existing && !damaged()) {
+      writeMission((db) =>
+        recordDecision(
+          db,
+          load(db).record,
+          "emergency-stop",
+          "validated",
+          "stopped",
+        ),
       );
     }
     return stopped;
   }
+  if (
+    existing &&
+    command === "recover" &&
+    issueArgument &&
+    target === undefined
+  ) {
+    return exclusive(() => {
+      if (!damaged()) {
+        writeMission((db) =>
+          recordDecision(db, load(db).record, "recover", "invalid", "blocked"),
+        );
+        throw Error();
+      }
+      if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined) throw Error();
+      const copy = latestBackup();
+      if (copy.id !== issueArgument) throw Error();
+      restore(copy.data, copy.current, (db) =>
+        recordDecision(
+          db,
+          load(db).record,
+          "recover",
+          "validated",
+          copy.current ? "recovered" : "unverified",
+        ),
+      );
+      return writeMission((db) => ({ ...inspect(db), ...suspended() }));
+    });
+  }
   if (command === "status" && issueArgument === undefined) {
     const incident = suspended();
     if (!existing && incident) return incident;
-    using db = new Database(file, { readonly: true });
-    const { record, phase } = load(db);
-    try {
+    if (existing && damaged())
       return {
-        ...status(record, phase),
-        ...(phase === "prepared" ? progress(db) : undefined),
+        state: "waiting",
+        id: latestBackup().id,
+        reason: "damaged",
+        next: "recover",
         ...incident,
       };
+    using db = new Database(file, { readonly: true });
+    try {
+      return { ...inspect(db), ...incident };
     } catch (error) {
       if (error instanceof Denied && error.reason === "tampering")
         return suspended();
@@ -623,10 +861,24 @@ function main() {
       return { state: "reactivated" };
     });
   }
+  if (existing && issueArgument) {
+    if ((command === "pause" || command === "stop") && target === undefined) {
+      return writeMission((db) => controlMission(db, command, issueArgument));
+    }
+    if (
+      command === "resume" &&
+      (rest.length === 0 ||
+        (rest.length === 1 && rest[0] === "--reviewed-edits"))
+    )
+      return withLock((db) =>
+        controlMission(db, command, issueArgument, target, rest.length === 1),
+      );
+  }
   if (existing)
     return withLock((db) => runOperation(db, process.argv.slice(2)));
   guard();
   if (
+    hasArchive() ||
     command !== "start" ||
     issueArgument !== String(project.issue) ||
     !target ||
@@ -648,6 +900,9 @@ function main() {
     db.run(
       "CREATE TABLE audit(event TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
     );
+    db.run(
+      "CREATE TABLE operator_control(decision TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+    );
     recordDecision(db, record, "start", "validated", "eligible");
     db.run("INSERT INTO mission VALUES(1, ?)", [JSON.stringify(record)]);
     db.run(
@@ -656,7 +911,9 @@ function main() {
     db.run(
       "INSERT INTO checkpoint(phase,decision) VALUES ('eligible','confirmed')",
     );
+    protect(db, true);
   })();
+  backup(db);
   return record;
 }
 try {

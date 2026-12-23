@@ -1,6 +1,20 @@
 import type { Database } from "bun:sqlite";
-import { destination, git, writeGit, verifyTree } from "./worktree";
-import { guard, suspended, rejectIncident, Denied } from "./authority";
+import {
+  GitUnavailable,
+  destination,
+  git,
+  writeGit,
+  verifyTree,
+} from "./worktree";
+import {
+  guard,
+  held,
+  workerLock,
+  backoff,
+  suspended,
+  rejectIncident,
+  Denied,
+} from "./authority";
 import { z } from "zod";
 import { readFileSync, lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -91,11 +105,17 @@ const reply = z.union([
     check: failure,
     caseId: z.string().min(1).max(128),
   }),
-  z.strictObject({ kind: z.literal("wait"), reason: wait }),
+  z.strictObject({
+    kind: z.literal("wait"),
+    reason: wait,
+    retryAfterSeconds: z.int().nonnegative().max(2147483647).optional(),
+  }),
   z.strictObject({ kind: z.literal("handoff"), resume }),
   z.strictObject({ kind: z.literal("diagnosed"), finding }),
 ]);
 const reason = z.enum([
+  "staging",
+  "manual-changes",
   "running",
   "proposed",
   "committing",
@@ -110,7 +130,14 @@ const reason = z.enum([
 // A damaged checkpoint must never turn a blocked operation into a retry.
 const transition = z.discriminatedUnion("reason", [
   z.object({
-    reason: z.literal(["running", "blocked", "budget", "scope"]),
+    reason: z.literal([
+      "staging",
+      "manual-changes",
+      "running",
+      "blocked",
+      "budget",
+      "scope",
+    ]),
     next: z.literal("operator-review"),
   }),
   z.object({
@@ -163,6 +190,9 @@ const checkpoint = z
       "revisit-hypothesis",
       "independent-diagnosis",
     ]),
+    retryAt: z.int().nonnegative().optional(),
+    waits: z.int().positive().optional(),
+    startedAt: z.int().nonnegative().optional(),
     attempts: z.int().nonnegative(),
     failures: z
       .array(
@@ -361,11 +391,21 @@ function confirm(
         : "Implement supervised ticket #" + record.issue,
     );
   } else if (previous.reason !== "committing") throw Error();
+  return observeCommit(db, path, previous, verify);
+}
+
+function observeCommit(
+  db: Database,
+  path: string,
+  previous: Checkpoint,
+  verify: (head: string) => void,
+) {
+  if (!previous.evidence || !previous.tree) throw Error();
   const candidate = git(path, "rev-parse", "HEAD");
   verify(candidate);
   if (
     git(path, "show", "-s", "--format=%P", candidate) !== previous.candidate ||
-    git(path, "rev-parse", candidate + "^{tree}") !== requested ||
+    git(path, "rev-parse", candidate + "^{tree}") !== previous.tree ||
     git(path, "status", "--porcelain")
   )
     throw Error();
@@ -376,6 +416,88 @@ function confirm(
     reason: "implemented",
     next: previous.evidence.gaps.length ? "verify-gaps" : "independent-review",
   });
+}
+
+function executionContext(db: Database, target: string, id: string) {
+  const saved = progress(db);
+  const previous = saved?.prior
+    ? { ...saved, reason: saved.prior, prior: undefined }
+    : saved;
+  const { path, branch } = destination(id);
+  const verify = (head: string) =>
+    verifyTree(target, path, "refs/heads/" + branch, head);
+  return { saved, previous, path, verify };
+}
+
+export function reconcileExecution(
+  db: Database,
+  target: string,
+  record: Assignment,
+  files: string[],
+  reviewed: boolean,
+): boolean {
+  const {
+    saved,
+    previous: current,
+    path,
+    verify,
+  } = executionContext(db, target, record.id);
+  if (current?.reason === "running") {
+    if (
+      !reviewed ||
+      current.startedAt === undefined ||
+      current.skills[0] !== "loop-implement"
+    )
+      throw Error();
+    using lock = workerLock();
+    verify(current.candidate);
+    const elapsed = Date.now() - current.startedAt;
+    if (elapsed < 0) throw Error();
+    const { edits } = pending(path, files);
+    save(db, {
+      ...current,
+      startedAt: undefined,
+      edits,
+      elapsedMs: current.elapsedMs + elapsed,
+      reason: "handoff",
+      next: "supervised-implementation",
+      resume: "verify",
+    });
+    return true;
+  }
+  if (reviewed) throw Error();
+  if (current?.reason === "committing") {
+    observeCommit(db, path, current, verify);
+    return true;
+  }
+  if (current?.next === "operator-review") throw Error();
+  const candidate = current?.candidate ?? record.revision;
+  try {
+    verify(candidate);
+    if (current?.reason === "proposed" || current?.reason === "implemented") {
+      if (
+        !current.tree ||
+        git(path, "diff", "--cached", "--name-only", current.tree) ||
+        git(path, "diff", "--name-only") ||
+        git(path, "ls-files", "--others", "--exclude-standard")
+      )
+        throw Error();
+    } else if (pending(path, files).edits !== current?.edits) throw Error();
+  } catch (error) {
+    if (error instanceof GitUnavailable || error instanceof Denied) throw error;
+    save(db, {
+      candidate,
+      attempts: current?.attempts ?? 0,
+      failures: current?.failures ?? [],
+      elapsedMs: current?.elapsedMs ?? 0,
+      skills: [],
+      reason: "manual-changes",
+      next: "operator-review",
+    });
+    return false;
+  }
+  if (current && saved?.prior) save(db, current);
+  return true;
 }
 
 function fingerprint(text: string) {
@@ -422,18 +544,20 @@ export function execute(
   args: string[],
   checkScope: () => Scope,
   permit: (evidence: string) => void,
+  offline: boolean,
+  files: string[],
 ): Checkpoint {
-  const saved = progress(db);
-  const previous = saved?.prior
-    ? { ...saved, reason: saved.prior, prior: undefined }
-    : saved;
-  const { path, branch } = destination(record.id);
-  const verify = (head: string) =>
-    verifyTree(target, path, "refs/heads/" + branch, head);
+  const { previous, path, verify } = executionContext(db, target, record.id);
   const diagnose = command === "diagnose";
 
+  if (previous?.retryAt && Date.now() < previous.retryAt) throw Error();
   const returnedFinding =
     command === "commit" ? undefined : authorize(args, previous, diagnose);
+  if (command !== "commit" && previous?.reason === "handoff") {
+    verify(previous.candidate);
+    if (pending(path, files).edits !== previous.edits)
+      rejectIncident("tampering");
+  }
   let scope: Scope;
   try {
     scope = checkScope();
@@ -499,7 +623,7 @@ export function execute(
     return save(db, { ...active, reason: "budget" });
   const task = diagnose
     ? 'Independent read-only diagnosis only. Never delegate, modify files, or contact services. Return only {"kind":"diagnosed","finding":"configuration"} with finding configuration, implementation, test or inconclusive.'
-    : 'Follow $loop-implement. Its constraints and JSON response contract override supporting skill examples. Never delegate, use remote services or write Git metadata. The runner verifies HEAD and Git metadata independently. If a required check is inaccessible, report the gap. Return only JSON. Report suspected incidents as {"kind":"incident","reason":"secret-exposure"} with reason secret-exposure, tampering or unauthorized-effect.';
+    : 'Follow $loop-implement. For a provider or connectivity wait, include retryAfterSeconds as a nonnegative integer if the provider specifies a delay. Its constraints and JSON response contract override supporting skill examples. Never delegate, use remote services or write Git metadata. The runner verifies HEAD and Git metadata independently. If a required check is inaccessible, report the gap. Return only JSON. Report suspected incidents as {"kind":"incident","reason":"secret-exposure"} with reason secret-exposure, tampering or unauthorized-effect.';
   const prompt =
     active.skills
       .map((name) => "$" + name + "\n" + instructions[name])
@@ -527,7 +651,7 @@ export function execute(
       recovery: previous ?? null,
     });
   permit(candidate);
-  save(db, active);
+  save(db, { ...active, startedAt: Date.now() });
   const start = performance.now();
   const elapsed = () => Math.ceil(performance.now() - start);
   try {
@@ -545,7 +669,10 @@ export function execute(
       return save(db, { ...current, reason: "budget" });
     verify(candidate);
     const observed = pending(path, policy.files);
-    if (!diagnose && suspended()?.incident === "emergency-stop")
+    if (diagnose && observed.edits !== previous?.edits) throw Error();
+    if (held(db) || suspended()?.incident === "emergency-stop") {
+      if (diagnose && previous)
+        return save(db, { ...previous, elapsedMs: current.elapsedMs });
       return save(db, {
         ...current,
         reason: "handoff",
@@ -553,28 +680,35 @@ export function execute(
         resume: "verify",
         edits: observed.edits,
       });
-    if ((diagnose && observed.edits !== previous?.edits) || !result)
-      throw Error();
+    }
+    if (!result) throw Error();
+    let disconnected = offline;
     try {
       checkScope();
     } catch (error) {
       if (error instanceof Denied) throw error;
-      return save(db, {
-        ...current,
-        reason: error instanceof TrackerUnavailable ? "connectivity" : "scope",
-      });
+      if (!(error instanceof TrackerUnavailable))
+        return save(db, { ...current, reason: "scope" });
+      disconnected = true;
     }
     verify(candidate);
     const { changed, edits } = pending(path, policy.files);
     if (edits !== observed.edits) rejectIncident("tampering");
-    return resolveReport(db, current, result, {
+    const resolved = resolveReport(db, current, result, {
       path,
       diagnose,
       changed,
       edits,
       policy,
+      waits: previous?.waits ?? 0,
       criteria: acceptance.length,
       duration,
+    });
+    if (!disconnected || resolved.reason === "connectivity") return resolved;
+    return save(db, {
+      ...resolved,
+      reason: "connectivity",
+      prior: resolved.reason,
     });
   } catch (error) {
     save(db, {
@@ -597,6 +731,7 @@ function resolveReport(
     changed: string[];
     edits: string | undefined;
     policy: Scope["policy"];
+    waits: number;
     criteria: number;
     duration: number;
   },
@@ -629,16 +764,25 @@ function resolveReport(
         resume: result.resume,
         next: "supervised-implementation",
       });
-    case "wait":
+    case "wait": {
+      const transient =
+        result.reason === "provider" || result.reason === "connectivity";
+      const delay = Math.max(
+        result.retryAfterSeconds ?? 0,
+        transient ? backoff(run.waits) : 0,
+      );
       return save(db, {
         ...current,
         edits,
         reason: result.reason,
+        waits: transient ? run.waits + 1 : undefined,
+        retryAt: delay ? Date.now() + delay * 1000 : undefined,
         next:
           result.reason === "scope"
             ? "operator-review"
             : "supervised-implementation",
       });
+    }
     case "failed": {
       const digest = fingerprint(JSON.stringify([result.check, result.caseId]));
       const failures = [...current.failures, { check: result.check, digest }];
@@ -661,6 +805,7 @@ function resolveReport(
     }
     case "ready": {
       if (result.acceptance.length !== criteria) rejectIncident("tampering");
+      save(db, { ...current, reason: "staging", edits });
       const tree = stage(path, policy.files, changed);
       return save(db, {
         ...current,
