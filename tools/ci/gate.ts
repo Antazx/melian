@@ -33,7 +33,7 @@ const receipt = z.strictObject({
   ),
 });
 
-function read(path: string, digest?: string): unknown {
+export function readEvidence(path: string, digest?: string): unknown {
   const fd = openSync(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -68,7 +68,7 @@ async function ready(path: string, run: string, timeoutMs: number) {
   do {
     try {
       if (lstatSync(path, { throwIfNoEntry: false }))
-        return read(path) === run && performance.now() < end;
+        return readEvidence(path) === run && performance.now() < end;
     } catch {
       return false;
     }
@@ -107,9 +107,9 @@ async function gate() {
     .tuple([z.string(), z.string()])
     .parse(process.argv.slice(2, 4));
   if (!lstatSync(dir).isDirectory()) throw Error();
-  const control = receipt.parse(read(source));
+  const control = receipt.parse(readEvidence(source));
   const { plan, isCurrent } = await parsePlan(
-    read(join(dir, "manifest.json"), control.plan),
+    readEvidence(join(dir, "manifest.json"), control.plan),
   );
   const cacheArgs = process.argv.slice(4);
   if ("impact" in plan && cacheArgs.length) throw Error();
@@ -143,7 +143,7 @@ async function gate() {
     const job = control.jobs.find((item) => item.artifact === artifact);
     if (!job) throw Error();
     const record = evidenceFor([obligation]).parse(
-      read(join(dir, artifact), job.sha256),
+      readEvidence(join(dir, artifact), job.sha256),
     );
     if (
       record.plan !== control.plan ||
@@ -201,9 +201,10 @@ async function gate() {
   console.log("ci-gate passed", passed, "tests");
 }
 
-try {
-  await gate();
-} catch {
-  console.log("ci-gate invalid_evidence");
-  process.exitCode = 4;
-}
+if (import.meta.main)
+  try {
+    await gate();
+  } catch {
+    console.log("ci-gate invalid_evidence");
+    process.exitCode = 4;
+  }

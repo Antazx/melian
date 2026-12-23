@@ -45,7 +45,8 @@ type Policy = {
   shards?: 2 | 4;
 };
 export const execution: Readonly<Record<string, Policy>> = {
-  "loop-tests": { exclusive: true },
+  tests: { timeoutMs: 240_000 },
+  "loop-tests": { exclusive: true, timeoutMs: 1_200_000 },
 } satisfies Partial<Record<Job, Policy>>;
 
 export function commandDirectory(

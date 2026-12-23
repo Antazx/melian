@@ -726,7 +726,10 @@ test("affected checks and their gate replay reject the full runner's local cache
 });
 
 test("affected coverage and gate replay use only the selected stack layer", () => {
-  const { put, git, commit, check, run } = project("", "invalid-full-override");
+  const { file, put, git, commit, check, run } = project(
+    "",
+    "invalid-full-override",
+  );
   put(
     "tools/ci/commands.ts",
     'export const execution = { tests: {shards: 2} }; export const fullCommands = [["tests", "test"]]; export function commandDirectory() {return ".";}',
@@ -751,9 +754,9 @@ test("affected coverage and gate replay use only the selected stack layer", () =
   git("branch", "stack", parent);
   put(
     "src/rules/value.ts",
-    "export function value(flag:boolean) {\n if (flag) return 1 + 0;\n return 0;\n}\n",
+    "export function value(flag:boolean) {\n if (flag) return 1 + 0; // PRIVATE-SENTINEL\n return 0;\n}\n",
   );
-  commit();
+  const head = commit();
   const result = check("affected", "--base", "stack");
   expect(result.exitCode).toBe(0);
   const { dir, receipt } = evidencePaths(result.stdout.toString());
@@ -776,4 +779,35 @@ test("affected coverage and gate replay use only the selected stack layer", () =
     run(process.execPath, "--no-install", "run", "ci:gate", dir, receipt)
       .exitCode,
   ).toBe(0);
-});
+
+  const hosted = run(
+    process.execPath,
+    "--no-install",
+    "--no-env-file",
+    "tools/ci/hosted.ts",
+    "check:affected",
+    head,
+    parent,
+    file("tmp"),
+  );
+  expect(hosted.exitCode).toBe(0);
+  const report = readFileSync(file("tmp/melian-evidence.json"), "utf8");
+  const summary = readFileSync(file("tmp/melian-summary.md"), "utf8");
+  expect(JSON.parse(report)).toMatchObject({
+    accepted: true,
+    coverage: {
+      changedLines: { hit: 1, total: 1, unmeasuredFiles: 0 },
+      changedBranches: "unavailable",
+      criticalLines: "never-introduced",
+    },
+    safety: ["ci-forced-false-negative"],
+  });
+  expect(summary).toContain("Changed lines 1/1 · unmeasured files 0");
+  expect(summary).toContain(
+    "changed branches unavailable · critical lines never-introduced",
+  );
+  expect(summary).toContain("Safety cases passed · ci-forced-false-negative");
+  expect(report + summary).not.toContain("PRIVATE-SENTINEL");
+  expect(report + summary).not.toContain("src/rules/value.ts");
+  expect(report + summary).not.toContain("tools/ci/gate.test.ts");
+}, 15000);
