@@ -92,7 +92,9 @@ or partial window reports `insufficient`. The versioned defaults count
 five breaches in the latest twenty comparable observations for each
 trigger. Missing observations cannot displace measured values.
 
-- Type checks above 15 seconds and the longest ready job wait above 30 seconds.
+- Type checks above 15 seconds and the longest independent wait above
+  30 seconds. Jobs with prerequisites or an exclusive slot are excluded
+  because their queue time can include mandatory waiting.
 - A suite or deterministic build above 30 seconds on subsequent runs of
   the same candidate. Unknown candidates are excluded. This prompts evaluation of
   cacheability. It never authorizes reuse of a test result.
@@ -100,6 +102,9 @@ trigger. Missing observations cannot displace measured values.
   The latter needs an earlier affected selection for the same candidate
   and platform. This is an estimate of job time.
 
+Compare only matching worker limits and shard plans. For a split suite,
+the slowest shard supplies one duration per run for both sharding and
+cache recommendations. This measures the longest single partition.
 Sharding uses the nearest-rank p95 for each suite over a complete window
 and triggers above 60 seconds. A selector miss triggers immediately, even
 on a failed comparison. Invalid gate evidence is excluded. Disabling an

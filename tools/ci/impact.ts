@@ -7,6 +7,7 @@ import {
   matchesObligations,
   obligation,
   obligations,
+  partition,
 } from "./manifest";
 import { classify, componentScope, directScope } from "./impact-graph";
 import { runPlan } from "./full";
@@ -172,7 +173,7 @@ export function affectedPlan(
   return affectedManifest.parse({
     ...plan,
     impact,
-    obligations: select(impact, plan.obligations),
+    obligations: partition(select(impact, obligations)),
   });
 }
 
@@ -188,7 +189,7 @@ if (import.meta.main)
     const plan = affectedPlan(base);
     console.log(JSON.stringify(plan, null, 2));
     if (mode === "affected") {
-      runPlan(plan, started, () => {
+      await runPlan(plan, started, () => {
         if (!isDeepStrictEqual(changes(base), plan.impact)) throw Error();
       });
     }

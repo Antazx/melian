@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
-import { fullCommands } from "./commands";
+import { execution, fullCommands } from "./commands";
 
 export const products = ["local-filter", "static-demo"] as const;
 const requiredFiles = {
@@ -85,13 +85,28 @@ for (const job of products)
     reason: "never-introduced",
   });
 
+export function partition<T extends ExpectedJob>(jobs: T[]): T[] {
+  return jobs.flatMap((item) => {
+    const parts = z.literal([1, 2, 4]).parse(execution[item.job]?.shards ?? 1);
+    if (!item.required || parts === 1) return [item];
+    if (item.job !== "tests" || parts > item.files.length) throw Error();
+    return Array.from({ length: parts }, (_, index) => ({
+      ...item,
+      shard: index + 1,
+      files: item.files.filter((_, offset) => offset % parts === index),
+      artifact: item.job + "-" + (index + 1) + ".json",
+    }));
+  });
+}
+const localPlan = partition(obligations);
+
 export const manifest = z.strictObject({
   version: z.literal(1),
   run: z.uuid(),
   candidate,
   obligations: z
     .array(obligation)
-    .refine((items) => isDeepStrictEqual(items, obligations)),
+    .refine((items) => isDeepStrictEqual(items, localPlan)),
 });
 // A provider may partition a suite. Rebuild the expected identities from
 // the registry and require every registered file exactly once.
@@ -145,6 +160,7 @@ const common = {
   candidate,
   plan: digest,
   ...identity,
+  queueMs: count,
   durationMs: count,
   counts: counts.nullable(),
 };
@@ -187,7 +203,13 @@ export function jobResult<T extends z.ZodRawShape>(common: T) {
     z.strictObject({
       ...common,
       outcome: z.literal("infrastructure_failure"),
-      reason: z.enum(["missing-runtime", "invalid-report", "interrupted"]),
+      reason: z.enum([
+        "missing-runtime",
+        "invalid-report",
+        "interrupted",
+        "dependency-failed",
+        "timeout",
+      ]),
     }),
   ]);
 }
@@ -198,9 +220,10 @@ type ExpectedJob = z.infer<typeof obligation> | SelectedJob;
 
 export function evidenceFor(expected: readonly ExpectedJob[]): typeof report {
   return report.refine((record) => {
-    const job = expected.find((item) => item.job === record.job);
-    if (!job || job.suite !== record.suite || job.shard !== record.shard)
-      return false;
+    const job = expected.find(
+      (item) => item.job === record.job && item.shard === record.shard,
+    );
+    if (!job || job.suite !== record.suite) return false;
     const { counts: observed, outcome } = record;
     if (job.reason === "outside-scope")
       return !job.required && outcome === "not_affected" && observed === null;
@@ -243,7 +266,7 @@ export function evidenceFor(expected: readonly ExpectedJob[]): typeof report {
   });
 }
 
-export const evidence = evidenceFor(obligations);
+export const evidence = evidenceFor(localPlan);
 
 type Result = z.infer<typeof evidence>;
 export type Verdict<T extends Result = Result> = T extends Result
@@ -294,6 +317,6 @@ export function fullPlan(run: string = randomUUID()): z.infer<typeof manifest> {
     version: 1,
     run,
     candidate: currentCandidate(),
-    obligations,
+    obligations: localPlan,
   });
 }

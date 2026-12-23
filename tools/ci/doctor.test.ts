@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { afterEach, expect, test } from "bun:test";
 import {
   copyFileSync,
@@ -432,4 +433,73 @@ test("only subsequent observed work on the same candidate counts as repeated", (
     evidence: { caching: "below", buildCaching: "below" },
     readings,
   });
+});
+
+test("the slowest shard contributes one suite observation per run and exclusive queue time is not independent work", () => {
+  const { cwd, write, run, policy } = fixture();
+  const history = join(cwd, "history");
+  mkdirSync(history);
+  write(policy, {
+    ...defaults,
+    thresholds: { ...defaults.thresholds, window: 2, breaches: 1 },
+  });
+  const report = (): unknown => JSON.parse(run("--history", history).output);
+  const split = (i: number, fullJobs: number, testShards: number) => {
+    const row = sample(i);
+    const suite = row.jobs[1];
+    if (!suite) throw Error();
+    const jobs = Array.from({ length: testShards }, (_, n) => ({
+      ...suite,
+      shard: n + 1,
+      durationMs: n === 0 ? 5000 : 65000,
+      queueMs: 10,
+    }));
+    return {
+      ...row,
+      mode: "full",
+      cohort: { ...row.cohort, fastJobs: undefined, fullJobs },
+      testShards,
+      jobs: [
+        ...jobs,
+        { ...suite, job: "loop-tests", durationMs: 1, queueMs: 70000 },
+      ],
+    };
+  };
+  write("history/1.json", split(1, 2, 2));
+  write("history/2.json", split(2, 1, 2));
+  write("history/3.json", split(3, 2, 4));
+  expect(report()).toMatchObject({
+    evidence: { sharding: "insufficient", waiting: "insufficient" },
+  });
+  write("history/4.json", split(4, 2, 2));
+  const result = report();
+  expect(result).toMatchObject({
+    evidence: { sharding: "triggered", caching: "triggered", waiting: "below" },
+  });
+  const summary = z
+    .object({
+      readings: z.array(
+        z.object({
+          metric: z.string(),
+          job: z.string().optional(),
+          samples: z.number(),
+          testShards: z.number().optional(),
+          p95Ms: z.number().optional(),
+        }),
+      ),
+    })
+    .parse(result);
+  expect(
+    summary.readings.filter(
+      (r) => r.job === "tests" && r.metric === "sharding" && r.samples === 2,
+    ),
+  ).toEqual([
+    {
+      metric: "sharding",
+      job: "tests",
+      samples: 2,
+      testShards: 2,
+      p95Ms: 65000,
+    },
+  ]);
 });

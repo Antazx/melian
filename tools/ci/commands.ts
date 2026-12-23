@@ -34,8 +34,19 @@ export const fullCommands = [
     "tsconfig.json",
   ],
   ["loop-types", "./node_modules/typescript/lib/tsc.js", "--noEmit"],
-  ["loop-tests", "test", "--parallel=4"],
+  ["loop-tests", "test", "--isolate"],
 ] as const;
+
+type Job = (typeof fullCommands)[number][0];
+type Policy = {
+  after?: Job[];
+  exclusive?: boolean;
+  timeoutMs?: number;
+  shards?: 2 | 4;
+};
+export const execution: Readonly<Record<string, Policy>> = {
+  "loop-tests": { exclusive: true },
+} satisfies Partial<Record<Job, Policy>>;
 
 export function commandDirectory(
   job: (typeof fullCommands)[number][0],

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { execution } from "./commands";
 import { testSuite } from "./manifest";
 import { avoidable, comparisonKey, history, type Measurement } from "./metrics";
 
@@ -32,6 +33,7 @@ type Reading = {
   triggered: boolean;
   cohort: Measurement["cohort"];
   mode: Measurement["mode"];
+  testShards?: Measurement["testShards"];
   job?: string;
   p95Ms?: number;
 };
@@ -96,7 +98,7 @@ export function analyze(
   for (const rows of groups.values()) {
     const current = rows[0];
     if (!current) continue;
-    const { cohort, mode } = current;
+    const { cohort, mode, testShards } = current;
     const recent = rows.slice(0, limits.window);
     function measure(
       metric: Metric,
@@ -114,6 +116,7 @@ export function analyze(
         triggered: samples === limits.window && breaches >= limits.breaches,
         cohort,
         mode,
+        testShards,
       };
       if (job) reading.job = job;
       if (metric === "sharding" && samples === limits.window) {
@@ -140,6 +143,7 @@ export function analyze(
         triggered: breaches > 0,
         cohort,
         mode,
+        testShards,
       });
     }
     if (!successful(current)) continue;
@@ -160,23 +164,38 @@ export function analyze(
     }
     const builds = repetitions(rows, (row) => row.deterministicBuildMs);
     if (builds.length) measure("buildCaching", builds, limits.repeatMs);
-    measure(
-      "waiting",
-      recent.map((r) => Math.max(...r.jobs.map((j) => j.queueMs))),
-      limits.waitingMs,
+    const independent = recent.flatMap((row) => {
+      const waits = row.jobs
+        .filter((job) => {
+          if (job.outcome !== "passed") return false;
+          const policy = execution[job.job];
+          return !policy?.exclusive && !policy?.after?.length;
+        })
+        .map((job) => job.queueMs);
+      return waits.length ? [Math.max(...waits)] : [];
+    });
+    if (independent.length) measure("waiting", independent, limits.waitingMs);
+    const jobs = new Set(
+      current.jobs
+        .filter((job) => job.outcome === "passed")
+        .map((job) => job.job),
     );
-    for (const job of current.jobs) {
-      if (job.outcome !== "passed") continue;
+    for (const job of jobs) {
+      // A split suite contributes one bottleneck duration, regardless of report order.
       const duration = (row: Measurement) =>
-        row.jobs.find((other) => other.job === job.job)?.durationMs;
-      const times = recent.flatMap((row) => duration(row) ?? []);
-      if (job.job in testSuite) {
-        measure("sharding", times, limits.suiteP95Ms, job.job);
+        Math.max(
+          ...row.jobs
+            .filter((other) => other.job === job)
+            .map((other) => other.durationMs),
+        );
+      const times = recent.map(duration);
+      if (job in testSuite) {
+        measure("sharding", times, limits.suiteP95Ms, job);
         const repeated = repetitions(rows, duration);
-        measure("caching", repeated, limits.repeatMs, job.job);
+        measure("caching", repeated, limits.repeatMs, job);
       }
-      if (job.job === "types" || job.job === "loop-types")
-        measure("types", times, limits.typesMs, job.job);
+      if (job === "types" || job === "loop-types")
+        measure("types", times, limits.typesMs, job);
     }
   }
   const evidence: Evidence = {};

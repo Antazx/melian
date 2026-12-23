@@ -167,6 +167,43 @@ test("documentation edits run only the announced docs job and record excluded jo
   expect(failure.stdout.toString()).toContain("ci-gate failed");
 });
 
+test("affected validation only partitions selected suites and reports each running shard", () => {
+  const { file, put, git, commit, check } = project();
+  const commands = "tools/ci/commands.ts";
+  put(
+    commands,
+    readFileSync(file(commands), "utf8") +
+      "\nexecution.tests = { shards: 2 };\n",
+  );
+  git("update-ref", "refs/remotes/origin/develop", commit());
+  put("docs/layer.md", "# Layer\n");
+  const docs = check("affected");
+  expect(docs.exitCode).toBe(0);
+  const metrics = (output: string) =>
+    measurement.parse(
+      JSON.parse(
+        readFileSync(evidencePaths(output).dir + ".metrics.json", "utf8"),
+      ),
+    );
+  const excluded = metrics(docs.stdout.toString()).jobs.filter(
+    (row) => row.job === "tests",
+  );
+  expect(excluded).toHaveLength(1);
+  expect(excluded[0]).toMatchObject({
+    outcome: "not_affected",
+    durationMs: 0,
+    queueMs: 0,
+  });
+  expect(excluded[0]?.shard).toBeUndefined();
+  put("package-lock.json", "{}\n");
+  const all = check("affected");
+  expect(all.stdout.toString()).toContain("ci-gate infrastructure_failure");
+  const selected = metrics(all.stdout.toString()).jobs.filter(
+    (row) => row.job === "tests",
+  );
+  expect(selected.map((row) => row.shard).sort()).toEqual([1, 2]);
+}, 15000);
+
 test("the selected parent excludes earlier layers and follows a moving base", () => {
   const { put, git, commit, base, preview } = project();
   put("package-lock.json", "{}\n");

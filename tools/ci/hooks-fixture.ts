@@ -118,6 +118,7 @@ export function repository(
         "tools/ci/doctor.ts",
         "tools/ci/doctor-history.ts",
         "tools/ci/doctor.json",
+        "tools/ci/scheduler.ts",
         "tools/ci/gate.ts",
         "tools/ci/static-cache.ts",
         "tools/ci/junit.ts",

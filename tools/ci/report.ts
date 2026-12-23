@@ -22,6 +22,7 @@ function comparable(current: Measurement, folder: string | undefined) {
   const platform = (row: Measurement) => ({
     ...row.cohort,
     fastJobs: undefined,
+    fullJobs: undefined,
   });
   return history(folder, Date.parse(current.recordedAt)).filter(
     (row) =>
@@ -111,9 +112,8 @@ function lines({ current, history, summary }: Report) {
       bun,
       cpus,
       "CPUs",
-      ...(current.mode === "fast"
-        ? [current.cohort.fastJobs ?? "—", "workers"]
-        : []),
+      current.cohort.fastJobs ?? current.cohort.fullJobs ?? "—",
+      "workers",
     ].join(" "),
     `Advisory target · ${summary.target} ${summary.targetMs} ms · deviation ${summary.deviationMs > 0 ? "+" : ""}${summary.deviationMs} ms`,
     `History ${history.state} · n=${history.samples} · p50 ${history.p50Ms ?? "—"} ms · p95 ${history.p95Ms ?? "—"} ms · full ${history.fullRuns}/${history.totalRuns}`,
@@ -139,7 +139,7 @@ function render(view: Report, html: boolean) {
   ];
   const rows = view.current.jobs.map((j) =>
     [
-      j.job,
+      j.shard ? j.job + "-" + j.shard : j.job,
       j.outcome,
       j.reason,
       j.durationMs,
