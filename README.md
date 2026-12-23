@@ -168,10 +168,13 @@ a separate aggregate for additional files. Raw test output is excluded.
 Full checks report `passed`, `failed` or `infrastructure_failure`.
 The Local filter and Static demo are explicitly `intentionally_skipped`
 because neither has been introduced. The result schema also distinguishes
-`cached`, `not_affected` and `flaky` for future producers. Full runs always
-execute required work without a cache or retries. Exit 0 requires all
-required jobs to pass. Exit 1 indicates an unsuccessful job, and exit 2
-indicates invalid invocation, candidate, plan or evidence.
+`not_affected` and `flaky`. Full runs execute every required job by default.
+The [private format cache](docs/ci-cache.md) can report `cached` for loop
+formatting on trusted local runs. All tests still execute. Exit 0 requires all
+required jobs and the [independent gate](docs/ci-gate.md) to pass. The gate
+runs automatically after the runner writes the receipt, even on a job failure.
+Exit 1 indicates an unsuccessful job. Exit 2 indicates invalid invocation,
+candidate, plan or evidence, or a gate failure after successful jobs.
 
 Register new commands in [commands.ts](tools/ci/commands.ts) and required
 test files in [manifest.ts](tools/ci/manifest.ts). Bun also discovers new
@@ -185,8 +188,8 @@ when every worker reports. Ordinary suites stay whole until
 [measurement justifies sharding](docs/adr/0002-review-deferred-ci-capabilities.md).
 When introducing a product, replace its explicit
 exclusion with required checks in the same change. A missing, empty or entirely
-skipped required file fails validation even when other tests pass. This local execution
-report does not independently reconcile artifacts or authorize a release.
+skipped required file fails validation even when other tests pass. Local validation
+does not authorize a release.
 
 ## Offline validation on macOS ARM64
 

@@ -9,6 +9,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import type { z } from "zod";
 import { fullCommands, commandDirectory, execution } from "./commands";
+import { formatCache, cacheDirectory } from "./static-cache";
 import { parseJUnit } from "./junit";
 import { processLimit, schedule } from "./scheduler";
 import { currentCandidate, evidence, fullPlan, products } from "./manifest";
@@ -129,7 +130,7 @@ async function execute(
 }
 
 async function main(home: string) {
-  if (process.argv.length !== 2) throw Error();
+  const cache = cacheDirectory(process.argv.slice(2));
   const limit = processLimit();
   const expected = fullPlan();
   const dir = mkdtempSync(join(tmpdir(), "melian-full-"));
@@ -138,6 +139,13 @@ async function main(home: string) {
   const plan = Bun.SHA256.hash(content, "hex");
   writeFileSync(file, content, { flag: "wx" });
   console.log("Evidence: " + dir);
+  let pendingFormat: ReturnType<typeof formatCache>;
+  const jobs: {
+    artifact: string;
+    outcome: Result["outcome"];
+    cacheKey: string | undefined;
+    sha256: string;
+  }[] = [];
   const queued = performance.now();
   const parts: NonNullable<Result["counts"]>[] = [];
   await schedule(
@@ -145,21 +153,35 @@ async function main(home: string) {
     limit,
     async ({ job, suite, shard, artifact, required, files }, blocked) => {
       const start = performance.now();
-      const worker = mkdtempSync(join(home, "worker-"));
-      const verdict: Verdict = blocked
-        ? {
-            outcome: "infrastructure_failure",
-            reason: "dependency-failed",
-            counts: null,
-          }
-        : await execute(
-            job,
-            files,
-            file,
-            join(worker, "result.xml"),
-            worker,
-            limit,
-          );
+      const entry =
+        !blocked && job === "loop-format" && cache
+          ? formatCache(cache, expected.candidate.files)
+          : undefined;
+      let verdict: Verdict;
+      if (blocked) {
+        verdict = {
+          outcome: "infrastructure_failure",
+          reason: "dependency-failed",
+          counts: null,
+        };
+      } else if (entry?.hit) {
+        verdict = { outcome: "cached", reason: "cache-hit", counts: null };
+      } else {
+        const worker = mkdtempSync(join(home, "worker-"));
+        verdict = await execute(
+          job,
+          files,
+          file,
+          join(worker, "result.xml"),
+          worker,
+          limit,
+        );
+      }
+      if (entry && cache && verdict.outcome === "passed") {
+        if (formatCache(cache, expected.candidate.files)?.key !== entry.key)
+          throw Error();
+        pendingFormat = entry;
+      }
       const record = evidence.parse({
         version: 1,
         candidate: expected.candidate,
@@ -172,13 +194,14 @@ async function main(home: string) {
           blocked || !required ? 0 : Math.round(performance.now() - start),
         ...verdict,
       });
-      writeFileSync(
-        join(dir, artifact),
-        JSON.stringify(record, null, 2) + "\n",
-        {
-          flag: "wx",
-        },
-      );
+      const bytes = JSON.stringify(record, null, 2) + "\n";
+      writeFileSync(join(dir, artifact), bytes, { flag: "wx" });
+      jobs.push({
+        artifact,
+        outcome: record.outcome,
+        cacheKey: record.outcome === "cached" ? entry?.key : undefined,
+        sha256: Bun.SHA256.hash(bytes, "hex"),
+      });
       console.log(
         job,
         record.outcome,
@@ -187,9 +210,11 @@ async function main(home: string) {
         record.durationMs + " ms",
         record.counts ?? "",
       );
-      if (required && record.outcome !== "passed") process.exitCode = 1;
+      const accepted =
+        record.outcome === "passed" || record.outcome === "cached";
+      if (required && !accepted) process.exitCode = 1;
       if (job === "tests" && record.counts) parts.push(record.counts);
-      return record.outcome === "passed";
+      return accepted;
     },
   );
   if (execution["tests"]?.shards === parts.length) {
@@ -210,6 +235,37 @@ async function main(home: string) {
     readFileSync(file, "utf8") !== content
   )
     throw Error();
+  const receipt = dir + ".receipt.json";
+  writeFileSync(receipt, JSON.stringify({ version: 1, plan, jobs }) + "\n", {
+    flag: "wx",
+    mode: 0o600,
+  });
+  console.log("Receipt: " + receipt);
+  const gate = Bun.spawnSync(
+    [
+      process.execPath,
+      "--no-install",
+      "--no-env-file",
+      "./tools/ci/gate.ts",
+      dir,
+      receipt,
+      ...(cache ? ["--local-cache", cache] : []),
+    ],
+    {
+      env: { HOME: home, PATH: "/usr/bin:/bin" },
+      stdout: "inherit",
+      stderr: "ignore",
+      timeout: 15_000,
+    },
+  );
+  if (!gate.success && !process.exitCode) process.exitCode = 2;
+  if (
+    gate.success &&
+    cache &&
+    pendingFormat &&
+    formatCache(cache, expected.candidate.files)?.key === pendingFormat.key
+  )
+    pendingFormat.save();
 }
 try {
   const home = mkdtempSync(join(tmpdir(), "melian-full-home-"));

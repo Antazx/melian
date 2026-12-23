@@ -1,7 +1,7 @@
 {
   "entry": [
     "tools/bootstrap.ts",
-    "tools/ci/{fast,docs,full,pre-commit,hooks.integration,supply-chain}.ts",
+    "tools/ci/{fast,docs,full,gate,pre-commit,hooks.integration,supply-chain}.ts",
     "**/*.{test,spec}.{ts,tsx}"
   ],
   "project": ["**/*.{ts,tsx,cts,mts}"],

@@ -10,6 +10,7 @@ const requiredFiles = {
     "tools/bootstrap.test.ts",
     "tools/ci/fast.test.ts",
     "tools/ci/full.test.ts",
+    "tools/ci/gate.test.ts",
     "tools/ci/hooks.test.ts",
     "tools/ci/offline.test.ts",
     "tools/ci/supply-chain.test.ts",
@@ -48,29 +49,25 @@ const identity = {
 const obligation = z.strictObject({
   ...identity,
   files: z.array(testFile),
-  artifact: z.string().regex(/^[a-z-]+(?:-[1-4])?\.json$/),
+  artifact: z.string().regex(/^[a-z-]+(?:-\d+)?\.json$/),
   required: z.boolean(),
   reason: z.enum(["full", "never-introduced"]),
 });
-const obligations: z.infer<typeof obligation>[] = [];
+const registry: z.infer<typeof obligation>[] = [];
 for (const [job, command] of fullCommands) {
   const suite = command === "test" ? testSuite[job] : null;
-  const parts = z.literal([1, 2, 4]).parse(execution[job]?.shards ?? 1);
-  const files = suite ? requiredFiles[suite] : [];
-  if (parts > 1 && (job !== "tests" || parts > files.length)) throw Error();
-  for (let index = 0; index < parts; index++)
-    obligations.push({
-      job,
-      suite,
-      shard: suite ? index + 1 : null,
-      files: files.filter((_, offset) => offset % parts === index),
-      artifact: job + (parts > 1 ? "-" + (index + 1) : "") + ".json",
-      required: true,
-      reason: "full",
-    });
+  registry.push({
+    job,
+    suite,
+    shard: suite ? 1 : null,
+    files: suite ? requiredFiles[suite] : [],
+    artifact: job + ".json",
+    required: true,
+    reason: "full",
+  });
 }
 for (const job of products)
-  obligations.push({
+  registry.push({
     job,
     suite: null,
     shard: null,
@@ -80,6 +77,18 @@ for (const job of products)
     reason: "never-introduced",
   });
 
+const obligations = registry.flatMap((item) => {
+  const parts = z.literal([1, 2, 4]).parse(execution[item.job]?.shards ?? 1);
+  if (parts === 1) return [item];
+  if (item.job !== "tests" || parts > item.files.length) throw Error();
+  return Array.from({ length: parts }, (_, index) => ({
+    ...item,
+    shard: index + 1,
+    files: item.files.filter((_, offset) => offset % parts === index),
+    artifact: item.job + "-" + (index + 1) + ".json",
+  }));
+});
+
 export const manifest = z.strictObject({
   version: z.literal(1),
   run: z.uuid(),
@@ -88,6 +97,32 @@ export const manifest = z.strictObject({
     .array(obligation)
     .refine((items) => isDeepStrictEqual(items, obligations)),
 });
+// A provider may partition a suite. Rebuild the expected identities from
+// the registry and require every registered file exactly once.
+export const gateManifest = manifest.extend({
+  obligations: z.array(obligation).refine((items) => {
+    const expected = registry.flatMap((job) => {
+      const parts = items.filter((item) => item.job === job.job);
+      if (!job.suite || parts.length < 2) return [job];
+      if (
+        parts.some((part) => !part.files.length) ||
+        !isDeepStrictEqual(
+          parts.flatMap((part) => part.files).sort(),
+          [...job.files].sort(),
+        )
+      )
+        return [job];
+      return parts.map(({ files }, index) => ({
+        ...job,
+        files,
+        shard: index + 1,
+        artifact: job.job + "-" + (index + 1) + ".json",
+      }));
+    });
+    return isDeepStrictEqual(items, expected);
+  }),
+});
+
 const count = z.int().nonnegative();
 const totals = z.strictObject({
   passed: count,
@@ -111,56 +146,57 @@ const common = {
   durationMs: count,
   counts: counts.nullable(),
 };
-export const evidence = z
-  .discriminatedUnion("outcome", [
-    z.strictObject({
-      ...common,
-      outcome: z.literal("passed"),
-      reason: z.literal("completed"),
-    }),
-    z.strictObject({
-      ...common,
-      outcome: z.literal("failed"),
-      reason: z.enum([
-        "nonzero-exit",
-        "required-capability-missing",
-        "empty-suite",
-      ]),
-    }),
-    z.strictObject({
-      ...common,
-      outcome: z.literal("cached"),
-      reason: z.literal("cache-hit"),
-    }),
-    z.strictObject({
-      ...common,
-      outcome: z.literal("not_affected"),
-      reason: z.literal("outside-scope"),
-    }),
-    z.strictObject({
-      ...common,
-      outcome: z.literal("intentionally_skipped"),
-      reason: z.literal("never-introduced"),
-    }),
-    z.strictObject({
-      ...common,
-      outcome: z.literal("flaky"),
-      reason: z.literal("retry-passed"),
-    }),
-    z.strictObject({
-      ...common,
-      outcome: z.literal("infrastructure_failure"),
-      reason: z.enum([
-        "missing-runtime",
-        "invalid-report",
-        "interrupted",
-        "dependency-failed",
-        "timeout",
-      ]),
-    }),
-  ])
-  .refine((record) => {
-    const job = obligations.find(
+const report = z.discriminatedUnion("outcome", [
+  z.strictObject({
+    ...common,
+    outcome: z.literal("passed"),
+    reason: z.literal("completed"),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("failed"),
+    reason: z.enum([
+      "nonzero-exit",
+      "required-capability-missing",
+      "empty-suite",
+    ]),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("cached"),
+    reason: z.literal("cache-hit"),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("not_affected"),
+    reason: z.literal("outside-scope"),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("intentionally_skipped"),
+    reason: z.literal("never-introduced"),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("flaky"),
+    reason: z.literal("retry-passed"),
+  }),
+  z.strictObject({
+    ...common,
+    outcome: z.literal("infrastructure_failure"),
+    reason: z.enum([
+      "missing-runtime",
+      "invalid-report",
+      "interrupted",
+      "dependency-failed",
+      "timeout",
+    ]),
+  }),
+]);
+
+export function evidenceFor(expected: typeof obligations): typeof report {
+  return report.refine((record) => {
+    const job = expected.find(
       (item) => item.job === record.job && item.shard === record.shard,
     );
     if (!job || job.suite !== record.suite) return false;
@@ -198,6 +234,9 @@ export const evidence = z
       outcome === "failed" || (observed.failed === 0 && observed.passed > 0)
     );
   });
+}
+
+export const evidence = evidenceFor(obligations);
 
 function git(...args: string[]) {
   const result = Bun.spawnSync(["/usr/bin/git", ...args], {
