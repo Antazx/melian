@@ -3,8 +3,11 @@ import {
   lstatSync,
   mkdirSync,
   realpathSync,
+  readdirSync,
+  readFileSync,
   writeFileSync,
 } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { availableParallelism } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
 import { z } from "zod";
@@ -91,6 +94,9 @@ export const measurement = z
     }),
     mode: z.enum(["fast", "full", "affected"]),
     gate: z.enum(gateDecisions).optional(),
+    modelDownloads: count.optional(),
+    selectorMiss: z.boolean().optional(),
+    deterministicBuildMs: count.optional(),
     durationMs: count,
     testShards: z.literal([2, 4]).optional(),
     jobs: z.array(jobMeasurement).min(1),
@@ -152,9 +158,47 @@ export const measurement = z
   });
 export type Measurement = z.infer<typeof measurement>;
 
+export function readMeasurement(path: string): Measurement {
+  if (!lstatSync(path).isFile()) throw Error();
+  return measurement.parse(JSON.parse(readFileSync(path, "utf8")));
+}
+
+export function history(
+  folder: string | undefined,
+  through: number,
+): Measurement[] {
+  const unique = new Map<string, Measurement>();
+  if (!folder || !existsSync(folder)) return [];
+  for (const name of readdirSync(folder)) {
+    if (!name.endsWith(".json")) continue;
+    const row = readMeasurement(join(folder, name));
+    if (Date.parse(row.recordedAt) > through) continue;
+    const previous = unique.get(row.run);
+    if (previous && !isDeepStrictEqual(previous, row)) throw Error();
+    unique.set(row.run, row);
+  }
+  return [...unique.values()].sort(
+    (a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt),
+  );
+}
+
+export function comparisonKey(row: Measurement): string {
+  const scope = row.jobs
+    .filter((job) => job.outcome !== "not_affected")
+    .map((job) => [job.job, job.shard, job.outcome].join(":"))
+    .sort();
+  return JSON.stringify([
+    row.cohort,
+    row.mode,
+    row.gate,
+    row.testShards,
+    scope,
+  ]);
+}
+
 export function historyDirectory(): string | undefined {
   const home = process.env["HOME"];
-  if (!home || !isAbsolute(home)) return;
+  if (!home || !isAbsolute(home) || !existsSync(home)) return;
   const root = realpathSync(".");
   let dir = realpathSync(home);
   for (const part of [".local", "state", "melian", "ci"]) {
@@ -246,4 +290,35 @@ export function recordMetrics(
   } catch {
     console.warn("Local metrics history unavailable");
   }
+}
+
+export function pairingKey(row: Measurement): string {
+  return JSON.stringify([row.cohort, row.candidate, row.testShards]);
+}
+
+// A paired selection can estimate avoidable job time, never elapsed time saved.
+export function avoidable(
+  current: Measurement,
+  history: Measurement[],
+): number | null {
+  if (current.mode !== "full" || current.gate === "invalid_evidence")
+    return null;
+  const key = pairingKey(current);
+  const paired = history.filter(
+    (row) =>
+      pairingKey(row) === key &&
+      Date.parse(row.recordedAt) < Date.parse(current.recordedAt) &&
+      row.mode === "affected" &&
+      row.gate !== "invalid_evidence",
+  );
+  if (!paired.length) return null;
+  return current.jobs
+    .filter((job) =>
+      paired.every((row) =>
+        row.jobs.some(
+          (other) => other.job === job.job && other.outcome === "not_affected",
+        ),
+      ),
+    )
+    .reduce((sum, job) => sum + job.durationMs, 0);
 }

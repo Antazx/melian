@@ -584,6 +584,7 @@ test("compares only matching execution cohorts, separates modes and counts avoid
       {
         ...current,
         mode: "affected",
+        recordedAt: "2026-01-01T09:59:59Z",
         jobs: [
           {
             ...current.jobs[0],
@@ -645,6 +646,53 @@ test("offline HTML is self-contained and rejects untrusted labels without echoin
     expect(unsafe.stdout.toString() + unsafe.stderr.toString()).not.toContain(
       "SENTINEL",
     );
+  } finally {
+    f.clean();
+  }
+});
+
+test("an equal timestamp or incompatible shard plan cannot establish avoidable job time", () => {
+  const f = fixture();
+  try {
+    mkdirSync(f.history);
+    const shards = [1, 2, 3, 4].map((shard) => ({ ...current.jobs[0], shard }));
+    const types = {
+      ...current.jobs[0],
+      job: "types",
+      discovered: null,
+      executed: null,
+      skipped: null,
+    };
+    f.save({ ...current, testShards: 4, jobs: [types, ...shards] });
+    const skipped = {
+      ...types,
+      outcome: "not_affected",
+      reason: "outside-scope",
+      durationMs: 0,
+      queueMs: 0,
+      cpuUs: null,
+      peakBytes: null,
+    };
+    for (const [testShards, recordedAt, expected] of [
+      [2, "2026-01-01T09:59:59Z", null],
+      [4, current.recordedAt, null],
+      [4, "2026-01-01T09:59:59Z", 90],
+    ] as const) {
+      writeFileSync(
+        join(f.history, "affected.json"),
+        JSON.stringify({
+          ...current,
+          mode: "affected",
+          recordedAt,
+          run: crypto.randomUUID(),
+          testShards,
+          jobs: [skipped, ...shards.slice(0, testShards)],
+        }),
+      );
+      expect(JSON.parse(f.run().stdout.toString())).toMatchObject({
+        summary: { avoidableJobMs: expected },
+      });
+    }
   } finally {
     f.clean();
   }
