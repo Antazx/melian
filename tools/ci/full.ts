@@ -12,11 +12,13 @@ import type { affectedPlan } from "./impact";
 import type { z } from "zod";
 import { fullCommands, commandDirectory, execution } from "./commands";
 import { formatCache, cacheDirectory } from "./static-cache";
+import { measureCoverage } from "./coverage";
 import { jobVerdict } from "./junit";
 import { processLimit, schedule } from "./scheduler";
 import {
+  belowTarget,
   currentCandidate,
-  evidence,
+  type evidence,
   evidenceFor,
   fullPlan,
   products,
@@ -112,6 +114,14 @@ async function execute(
     };
   const reporter =
     tool === "test" ? ["--reporter=junit", "--reporter-outfile=" + report] : [];
+  if (job === "tests")
+    reporter.push(
+      "--preload",
+      "./tools/ci/coverage-preload.ts",
+      "--coverage",
+      "--coverage-reporter=lcov",
+      "--coverage-dir=" + home,
+    );
   const workers =
     job === "loop-tests" && limit > 1 ? ["--parallel=" + limit] : [];
   let result: Bun.Subprocess;
@@ -197,6 +207,10 @@ async function executePlan(expected: Selection, home: string) {
   }[] = [];
   const jobEvidence = evidenceFor(expected.obligations);
   const parts: NonNullable<Result["counts"]>[] = [];
+  const coverageHomes: string[] = [];
+  const expectedParts = expected.obligations.filter(
+    (item) => item.job === "tests" && item.required,
+  ).length;
   await schedule<Obligation>(
     expected.obligations,
     limit,
@@ -233,6 +247,32 @@ async function executePlan(expected: Selection, home: string) {
           limit,
           usage,
         );
+        // Only the last passing worker can decide coverage for the whole suite.
+        if (job === "tests" && verdict.outcome === "passed") {
+          coverageHomes.push(worker);
+          if (coverageHomes.length === expectedParts) {
+            try {
+              const coverage = measureCoverage(
+                coverageHomes,
+                expected.candidate.coverageBase,
+              );
+              verdict = belowTarget(coverage)
+                ? {
+                    outcome: "failed",
+                    reason: "coverage-below-target",
+                    counts: verdict.counts,
+                    coverage,
+                  }
+                : { ...verdict, coverage };
+            } catch {
+              verdict = {
+                outcome: "infrastructure_failure",
+                reason: "invalid-report",
+                counts: null,
+              };
+            }
+          }
+        }
       }
       if (entry && cache && verdict.outcome === "passed") {
         if (formatCache(cache, expected.candidate.files)?.key !== entry.key)
@@ -250,6 +290,11 @@ async function executePlan(expected: Selection, home: string) {
         durationMs:
           blocked || !required ? 0 : Math.round(performance.now() - start),
         ...verdict,
+        safety:
+          (verdict.outcome === "passed" || verdict.coverage) &&
+          task.safety.length
+            ? task.safety
+            : undefined,
       });
       measurements.push({ record, usage });
       const bytes = JSON.stringify(record, null, 2) + "\n";
@@ -267,6 +312,8 @@ async function executePlan(expected: Selection, home: string) {
         record.queueMs + " ms queued",
         record.durationMs + " ms",
         record.counts ?? "",
+        record.safety ?? "",
+        record.coverage ?? "",
       );
       const accepted =
         record.outcome === "passed" || record.outcome === "cached";
@@ -289,7 +336,12 @@ async function executePlan(expected: Selection, home: string) {
     );
   }
   if (
-    JSON.stringify(expected.candidate) !== JSON.stringify(currentCandidate()) ||
+    JSON.stringify(expected.candidate) !==
+      JSON.stringify(
+        currentCandidate(
+          "impact" in expected ? expected.impact.mergeBase : undefined,
+        ),
+      ) ||
     readFileSync(file, "utf8") !== content
   )
     throw Error();
@@ -310,7 +362,11 @@ async function executePlan(expected: Selection, home: string) {
       ...(cache ? ["--local-cache", cache] : []),
     ],
     {
-      env: { HOME: home, PATH: "/usr/bin:/bin" },
+      env: {
+        HOME: home,
+        PATH: "/usr/bin:/bin",
+        MELIAN_COVERAGE_BASE: process.env["MELIAN_COVERAGE_BASE"],
+      },
       stdout: "inherit",
       stderr: "ignore",
       timeout: 15_000,

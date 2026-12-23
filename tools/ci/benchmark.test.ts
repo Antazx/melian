@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "bun:test";
 import { z } from "zod";
-import { runTrial, runCacheTrials } from "./benchmark";
+import { compare, runTrial, runCacheTrials } from "./benchmark";
 
 test("four isolated workers produce every expected synthetic output", async () => {
   const sample = await runTrial(4);
@@ -68,6 +68,7 @@ function runFixture(workerTail = "", timeout = 10_000) {
           TMPDIR: root,
           PATH: "/usr/bin:/bin",
           GIT_CONFIG_NOSYSTEM: "1",
+          MELIAN_COVERAGE_BASE: "unrelated-to-this-laboratory",
         },
       });
     writeFileSync(join(cwd, "input"), "synthetic");
@@ -166,6 +167,7 @@ test("the command reports all comparisons against the matching serial input", ()
     .object({
       version: z.literal(1),
       workload: z.literal("synthetic"),
+      candidate: z.object({ coverageBase: z.null() }),
       summary: z.array(z.unknown()).length(10),
       samples: z.array(sample).length(30),
     })
@@ -216,4 +218,58 @@ test("the command reports all comparisons against the matching serial input", ()
         .sort((a, b) => a - b)[1],
     });
   }
+});
+
+test("ten rounds retain the lower median, tail and changed-input control", async () => {
+  const common = {
+    jobs: 8,
+    hits: 0,
+    cpuUs: 5,
+    sumPeakBytes: 100,
+    isolatedWorkers: 1,
+  };
+  let round = 0;
+  const report = await compare(
+    (shards, phase = "uncached") =>
+      Promise.resolve({
+        ...common,
+        policy: "none",
+        phase,
+        shards,
+        isolatedWorkers: shards,
+        wallMs: phase === "changed" ? 100 : 50,
+      }),
+    (policy) => {
+      if (policy === "static") round++;
+      return Promise.resolve([
+        { ...common, shards: 1, policy, phase: "cold", wallMs: 40 },
+        {
+          ...common,
+          shards: 1,
+          policy,
+          phase: "warm",
+          hits: policy === "static" ? 4 : 8,
+          wallMs: 20,
+        },
+        {
+          ...common,
+          shards: 1,
+          policy,
+          phase: "invalidated",
+          wallMs: 100 + round,
+        },
+      ]);
+    },
+  );
+  expect(report.samples).toHaveLength(100);
+  expect(
+    report.summary.find(
+      (row) => row.policy === "static" && row.phase === "invalidated",
+    ),
+  ).toMatchObject({
+    repetitions: 10,
+    p50Ms: 105,
+    p95Ms: 110,
+    deltaP50Ms: 5,
+  });
 });

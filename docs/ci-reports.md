@@ -37,9 +37,9 @@ labels and malformed data without copying input values into errors.
 Local runs also keep one aggregate file per run in
 `$HOME/.local/state/melian/ci`. An inaccessible history produces a warning.
 A history inside the checkout is disabled. Hosted runs with
-`GITHUB_ACTIONS=true` only write the temporary JSON file. The workflow
-in #13 should retain just the file at the printed `Metrics` path as a
-version 1 metrics artifact, including on failure. Download prior samples
+`GITHUB_ACTIONS=true` only write the temporary JSON file. The [PR workflow](pull-requests.md) retains the validated version 1
+sample as `melian-metrics.json` alongside the job summary, including
+after failed jobs when the gate can reconcile the evidence. Download prior samples
 as `<run UUID>.json` in one directory, keeping the raw evidence separate.
 A hosted run does not read or append local history by default.
 Pass a directory of downloaded metrics as the last argument to
@@ -90,7 +90,10 @@ A missing history is insufficient evidence for trends. It never clears
   resource accounting. These figures do not measure simultaneous whole-tree
   memory or total machine utilization. Missing observations remain null.
 - Discovered tests include skipped cases. Executed tests exclude skips
-  and cache hits. If no suite was selected or any selected suite lacks
+  and cache hits. A root suite that fails the changed-line threshold retains
+  its executed count and reports `coverage-below-target`. Only full and
+  affected validation collect [coverage evidence](ci-gate.md#coverage-and-mandatory-safety-evidence).
+  If no suite was selected or any selected suite lacks
   a valid report, totals are unknown (`null` in JSON and `—` in the
   terminal and HTML). Available counts remain visible per job. Runs with
   only cached or excluded jobs retain that status. Flakes and hits are

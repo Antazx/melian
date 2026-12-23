@@ -33,7 +33,7 @@ const receipt = z.strictObject({
   ),
 });
 
-function read(path: string, digest?: string): unknown {
+export function readEvidence(path: string, digest?: string): unknown {
   const fd = openSync(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -68,7 +68,7 @@ async function ready(path: string, run: string, timeoutMs: number) {
   do {
     try {
       if (lstatSync(path, { throwIfNoEntry: false }))
-        return read(path) === run && performance.now() < end;
+        return readEvidence(path) === run && performance.now() < end;
     } catch {
       return false;
     }
@@ -107,9 +107,9 @@ async function gate() {
     .tuple([z.string(), z.string()])
     .parse(process.argv.slice(2, 4));
   if (!lstatSync(dir).isDirectory()) throw Error();
-  const control = receipt.parse(read(source));
+  const control = receipt.parse(readEvidence(source));
   const { plan, isCurrent } = await parsePlan(
-    read(join(dir, "manifest.json"), control.plan),
+    readEvidence(join(dir, "manifest.json"), control.plan),
   );
   const cacheArgs = process.argv.slice(4);
   if ("impact" in plan && cacheArgs.length) throw Error();
@@ -133,13 +133,17 @@ async function gate() {
   )
     throw Error();
   let passed = 0;
+  let coverageReports = 0;
+  let needsCoverage = plan.obligations.some(
+    (item) => item.required && item.job === "tests",
+  );
   const blocked = new Set<"failed" | "flaky" | "infrastructure_failure">();
   for (const obligation of plan.obligations) {
     const { artifact, required } = obligation;
     const job = control.jobs.find((item) => item.artifact === artifact);
     if (!job) throw Error();
     const record = evidenceFor([obligation]).parse(
-      read(join(dir, artifact), job.sha256),
+      readEvidence(join(dir, artifact), job.sha256),
     );
     if (
       record.plan !== control.plan ||
@@ -150,6 +154,13 @@ async function gate() {
     )
       throw Error();
     if (!required) continue;
+    if (record.coverage) coverageReports++;
+    if (
+      record.job === "tests" &&
+      record.outcome !== "passed" &&
+      record.reason !== "coverage-below-target"
+    )
+      needsCoverage = false;
     switch (record.outcome) {
       case "passed":
         break;
@@ -175,6 +186,7 @@ async function gate() {
     if (!Number.isSafeInteger(passed)) throw Error();
   }
 
+  if (coverageReports !== Number(needsCoverage)) throw Error();
   for (const [outcome, code] of [
     ["infrastructure_failure", 2],
     ["failed", 1],
@@ -189,9 +201,10 @@ async function gate() {
   console.log("ci-gate passed", passed, "tests");
 }
 
-try {
-  await gate();
-} catch {
-  console.log("ci-gate invalid_evidence");
-  process.exitCode = 4;
-}
+if (import.meta.main)
+  try {
+    await gate();
+  } catch {
+    console.log("ci-gate invalid_evidence");
+    process.exitCode = 4;
+  }

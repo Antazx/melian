@@ -174,9 +174,8 @@ function summarize(samples: Sample[]) {
   });
 }
 
-async function benchmark() {
-  const candidate = currentCandidate();
-  const platform = {
+function platform() {
+  return {
     location: process.env["GITHUB_ACTIONS"] === "true" ? "hosted" : "local",
     execution: z
       .enum(["native", "emulated", "unknown"])
@@ -187,6 +186,17 @@ async function benchmark() {
     cpus: availableParallelism(),
     memoryBytes: totalmem(),
   };
+}
+
+export async function compare(
+  trial: typeof runTrial,
+  cache: typeof runCacheTrials,
+): Promise<{
+  platform: ReturnType<typeof platform>;
+  samples: Sample[];
+  summary: ReturnType<typeof summarize>;
+}> {
+  const host = platform();
   const samples: Sample[] = [];
   const variants = [1, 2, 4, "changed", "static", "hypothetical"] as const;
   for (let round = 0; round < repetitions; round++) {
@@ -195,26 +205,27 @@ async function benchmark() {
       ...variants.slice(offset),
       ...variants.slice(0, offset),
     ]) {
-      if (typeof variant === "number") samples.push(await runTrial(variant));
-      else if (variant === "changed")
-        samples.push(await runTrial(1, "changed"));
-      else samples.push(...(await runCacheTrials(variant)));
+      if (typeof variant === "number") samples.push(await trial(variant));
+      else if (variant === "changed") samples.push(await trial(1, "changed"));
+      else samples.push(...(await cache(variant)));
     }
   }
-  if (!isDeepStrictEqual(candidate, currentCandidate())) throw Error();
-  return {
-    version: 1,
-    workload: "synthetic",
-    candidate,
-    platform,
-    summary: summarize(samples),
-    samples,
-  };
+  return { platform: host, summary: summarize(samples), samples };
 }
 
 if (import.meta.main) {
   try {
-    console.log(JSON.stringify(await benchmark()));
+    const candidate = currentCandidate(null);
+    const report = await compare(runTrial, runCacheTrials);
+    if (!isDeepStrictEqual(candidate, currentCandidate(null))) throw Error();
+    console.log(
+      JSON.stringify({
+        version: 1,
+        workload: "synthetic",
+        candidate,
+        ...report,
+      }),
+    );
   } catch {
     console.error("ci:benchmark invalid evidence");
     process.exitCode = 1;
