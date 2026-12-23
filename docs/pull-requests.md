@@ -143,10 +143,12 @@ untrusted diagnostics. They cannot authorize a merge, deployment or release.
 Protect `develop` and `main` with required pull requests, independent
 review and the unique `ci-gate` check from GitHub Actions. Restrict direct
 pushes and bypasses. Use a [merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
-where supported, only after verifying the workflow runs on the target
-and GitHub requests the check for every new group. The PR precheck still
-requires an updated branch before enqueueing. The supervised loop does
-not enqueue or merge queued PRs.
+only after verifying the workflow runs on the target and GitHub requests
+the check for every new group. GitHub limits queues to organization-owned
+repositories. Private repositories also require GitHub Enterprise Cloud.
+Use exact branch names in branch protection rules, since wildcard patterns
+cannot enable a queue. The PR precheck still requires an updated branch
+before enqueueing. The supervised loop does not enqueue or merge queued PRs.
 
 Without a queue, select **Require branches to be up to date before merging**.
 Serialize integrations and confirm the current target, base SHA, reviewed
