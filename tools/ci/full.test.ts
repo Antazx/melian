@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { parseJUnit } from "./junit";
 import { manifest, evidence } from "./manifest";
 
 const fixtures: string[] = [];
@@ -25,7 +26,12 @@ function project() {
   const run = (...args: string[]) =>
     Bun.spawnSync(args, {
       cwd,
-      env: { HOME: cwd, TMPDIR: cwd + "/tmp", PATH: "/usr/bin:/bin" },
+      env: {
+        HOME: cwd,
+        TMPDIR: cwd + "/tmp",
+        PATH: "/usr/bin:/bin",
+        GH_TOKEN: "synthetic-secret",
+      },
     });
   mkdirSync(file("tools/ci"), { recursive: true });
   mkdirSync(file("tools/loop"), { recursive: true });
@@ -33,6 +39,7 @@ function project() {
     "package.json",
     "tools/ci/full.ts",
     "tools/ci/manifest.ts",
+    "tools/ci/junit.ts",
     "tools/ci/commands.ts",
   ])
     copyFileSync(path, file(path));
@@ -55,7 +62,10 @@ test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeG
     "tools/ci/offline.test.ts",
     "tools/ci/supply-chain.test.ts",
   ])
-    writeFileSync(file(name), "// separate required suite\n");
+    writeFileSync(
+      file(name),
+      'import {test} from "bun:test";test("fixture",()=>{});',
+    );
   expect(run("git", "init", "-q").exitCode).toBe(0);
   expect(run("git", "add", ".").exitCode).toBe(0);
   expect(
@@ -130,7 +140,7 @@ test("check:full declares the candidate, tests and absent products before execut
   }
   expect(report("tests")).toMatchObject({
     outcome: "passed",
-    counts: { passed: 1, failed: 0, skipped: 0 },
+    counts: { passed: 5, failed: 0, skipped: 0 },
   });
   expect(report("local-filter")).toMatchObject({
     outcome: "intentionally_skipped",
@@ -160,7 +170,12 @@ test("a failing test changes the candidate and cannot leak its output into evide
   expect(report("tests")).toMatchObject({
     outcome: "failed",
     reason: "nonzero-exit",
-    counts: { passed: 1, failed: 1, skipped: 0 },
+    counts: {
+      passed: 5,
+      failed: 1,
+      skipped: 0,
+      additional: { passed: 0, failed: 1, skipped: 0 },
+    },
   });
   expect(result.exitCode).toBe(1);
   expect(
@@ -179,9 +194,23 @@ test("removing a required test file blocks the suite even when other tests still
 });
 
 test("versioned evidence rejects malformed fields and distinguishes each outcome", () => {
-  const valid = project().check().report("tests");
+  const { plan, report } = project().check();
+  const valid = report("tests");
+  const jobs = plan.obligations.map((item) =>
+    item.job === "tests" ? { ...item, required: false, files: [] } : item,
+  );
+  expect(manifest.safeParse({ ...plan, obligations: jobs }).success).toBe(
+    false,
+  );
   for (const patch of [
     { version: 2 },
+    { counts: { ...valid.counts, failed: 1 } },
+    { counts: { ...valid.counts, passed: 0 } },
+    { counts: { ...valid.counts, passed: 6 } },
+    { counts: { ...valid.counts, byFile: [] } },
+    { counts: null },
+    { suite: "loop" },
+    { outcome: "intentionally_skipped", reason: "never-introduced" },
     { extra: true },
     { durationMs: -1 },
     { counts: { passed: 0, failed: -1, skipped: 0 } },
@@ -190,14 +219,21 @@ test("versioned evidence rejects malformed fields and distinguishes each outcome
     { reason: "retry-passed" },
   ])
     expect(evidence.safeParse({ ...valid, ...patch }).success).toBe(false);
+  expect(report("local-filter").outcome).toBe("intentionally_skipped");
+  expect(report("lint").outcome).toBe("infrastructure_failure");
+  expect(
+    evidence.safeParse({
+      ...valid,
+      outcome: "not_affected",
+      reason: "outside-scope",
+      counts: null,
+    }).success,
+  ).toBe(true);
   for (const [outcome, reason] of [
     ["passed", "completed"],
     ["failed", "nonzero-exit"],
     ["cached", "cache-hit"],
-    ["not_affected", "outside-scope"],
-    ["intentionally_skipped", "never-introduced"],
     ["flaky", "retry-passed"],
-    ["infrastructure_failure", "interrupted"],
   ])
     expect(evidence.safeParse({ ...valid, outcome, reason }).success).toBe(
       true,
@@ -215,4 +251,78 @@ test("check:full rejects unexpected arguments without echoing input or running a
   expect(result.exitCode).toBe(2);
   expect(result.stdout.toString()).not.toContain("Evidence:");
   expect(result.stderr.toString()).not.toContain("PRIVATE");
+});
+
+test("each required file must actually run a test", () => {
+  const { check, file } = project();
+  for (const [text, skipped] of [
+    ["", 0],
+    ['import {test} from "bun:test";test.skip("skipped",()=>{});', 1],
+  ] as const) {
+    writeFileSync(file("tools/ci/fast.test.ts"), text);
+    const { report } = check();
+    const root = report("tests");
+    expect(root).toMatchObject({
+      outcome: "failed",
+      reason: "empty-suite",
+      counts: { passed: 4, failed: 0, skipped },
+    });
+    expect(root.counts?.byFile).toContainEqual({
+      file: "tools/ci/fast.test.ts",
+      passed: 0,
+      failed: 0,
+      skipped,
+    });
+  }
+});
+
+test("JUnit must be complete and agree with the individual cases, suites and totals", () => {
+  const { run, file } = project();
+  const result = run(
+    process.execPath,
+    "--no-install",
+    "test",
+    "--reporter=junit",
+    "--reporter-outfile=real.xml",
+    "./tools/ci/fast.test.ts",
+  );
+  expect(result.exitCode).toBe(0);
+  const xml = readFileSync(file("real.xml"), "utf8");
+  const files = ["tools/ci/fast.test.ts"];
+  expect(parseJUnit(xml, files, ".")).toEqual({
+    passed: 1,
+    failed: 0,
+    skipped: 0,
+    additional: { passed: 0, failed: 0, skipped: 0 },
+    byFile: [
+      { file: "tools/ci/fast.test.ts", passed: 1, failed: 0, skipped: 0 },
+    ],
+  });
+  for (const damaged of [
+    xml.slice(0, xml.indexOf("</testsuites>")),
+    xml.replace('tests="1"', 'tests="2"'),
+    xml.replaceAll('tests="1"', 'tests="2"'),
+    xml.replaceAll('failures="0"', 'failures="1"'),
+    xml.replace("<testcase ", "<other "),
+    xml.replace(
+      "<testsuites ",
+      '<!DOCTYPE testsuites [<!ENTITY x "PRIVATE">]><testsuites ',
+    ),
+  ])
+    expect(() => parseJUnit(damaged, files, ".")).toThrow();
+});
+
+test("child jobs get a temporary home without inherited or dotenv credentials", () => {
+  const { file, check } = project();
+  writeFileSync(file(".env"), "PRIVATE_ENV=synthetic-secret\n");
+  writeFileSync(
+    file("tools/ci/fast.test.ts"),
+    `import {test,expect} from "bun:test";
+ test("isolated",()=> {
+   expect(process.env.GH_TOKEN).toBeUndefined();
+   expect(process.env.PRIVATE_ENV).toBeUndefined();
+   expect(process.env.HOME).not.toBe(process.cwd());
+ });`,
+  );
+  expect(check().report("tests").outcome).toBe("passed");
 });

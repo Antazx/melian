@@ -35,3 +35,10 @@ export const fullCommands = [
   ["loop-types", "./node_modules/typescript/lib/tsc.js", "--noEmit"],
   ["loop-tests", "test", "--parallel=4"],
 ] as const;
+
+export function commandDirectory(
+  job: (typeof fullCommands)[number][0],
+): "." | "tools" | "tools/loop" {
+  if (job === "architecture") return "tools";
+  return job.startsWith("loop-") ? "tools/loop" : ".";
+}

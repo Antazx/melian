@@ -8,34 +8,21 @@ import {
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import type { z } from "zod";
-import { fullCommands } from "./commands";
-import { counts, currentCandidate, evidence, fullPlan } from "./manifest";
+import { fullCommands, commandDirectory } from "./commands";
+import { parseJUnit } from "./junit";
+import { currentCandidate, evidence, fullPlan } from "./manifest";
 
 type Result = z.infer<typeof evidence>;
-type Verdict = Pick<Result, "outcome" | "reason" | "counts">;
-
-function testCounts(report: string): z.infer<typeof counts> {
-  // Keep only the pinned Bun reporter's aggregate header. Test names are private.
-  const header = readFileSync(report, "utf8").split("\n", 2)[1] ?? "";
-  const match =
-    /^<testsuites name="bun test" tests="(\d+)" assertions="\d+" failures="(\d+)" skipped="(\d+)" time="[\d.]+">$/.exec(
-      header,
-    );
-  if (!match) throw Error();
-  const failed = Number(match[2]);
-  const skipped = Number(match[3]);
-  return counts.parse({
-    passed: Number(match[1]) - failed - skipped,
-    failed,
-    skipped,
-  });
-}
+type Verdict<T extends Result = Result> = T extends Result
+  ? Pick<T, "outcome" | "reason" | "counts">
+  : never;
 
 function execute(
   job: Result["job"],
   files: string[],
   file: string,
   report: string,
+  home: string,
 ): Verdict {
   const command = fullCommands.find(([id]) => id === job);
   if (!command && job !== "local-filter" && job !== "static-demo")
@@ -47,9 +34,8 @@ function execute(
       counts: null,
     };
   const [, tool, ...args] = command;
-  const loop = job.startsWith("loop-");
-  let cwd = loop ? "tools/loop" : ".";
-  if (job === "architecture") cwd = "tools";
+  const cwd = commandDirectory(command[0]);
+  const loop = cwd === "tools/loop";
   if (
     files.some((path) => !existsSync(path)) ||
     (loop && !existsSync("tools/loop/package.json"))
@@ -72,10 +58,15 @@ function execute(
     tool === "test" ? ["--reporter=junit", "--reporter-outfile=" + report] : [];
   try {
     const result = Bun.spawnSync(
-      [bun, "--no-install", tool, ...args, ...reporter],
+      [bun, "--no-install", "--no-env-file", tool, ...args, ...reporter],
       {
         cwd,
-        env: { ...process.env, JITI_FS_CACHE: "false", MELIAN_MANIFEST: file },
+        env: {
+          HOME: home,
+          PATH: "/usr/bin:/bin",
+          JITI_FS_CACHE: "false",
+          MELIAN_MANIFEST: file,
+        },
         stdout: "ignore",
         stderr: "ignore",
         timeout: loop ? 600_000 : 120_000,
@@ -90,7 +81,11 @@ function execute(
     let totals = null;
     if (tool === "test") {
       try {
-        totals = testCounts(report);
+        totals = parseJUnit(
+          new TextDecoder("utf8", { fatal: true }).decode(readFileSync(report)),
+          files,
+          cwd,
+        );
       } catch {
         return {
           outcome: "infrastructure_failure",
@@ -98,7 +93,7 @@ function execute(
           counts: null,
         };
       }
-      if (!totals.passed && !totals.failed)
+      if (totals.byFile.some((row) => !row.passed && !row.failed))
         return { outcome: "failed", reason: "empty-suite", counts: totals };
     }
     if (result.exitCode !== 0 || totals?.failed)
@@ -115,7 +110,7 @@ function execute(
   }
 }
 
-function main() {
+function main(home: string) {
   if (process.argv.length !== 2) throw Error();
   const expected = fullPlan();
   const dir = mkdtempSync(join(tmpdir(), "melian-full-"));
@@ -133,7 +128,7 @@ function main() {
     files,
   } of expected.obligations) {
     const start = performance.now();
-    const verdict = execute(job, files, file, join(dir, job + ".xml"));
+    const verdict = execute(job, files, file, join(dir, job + ".xml"), home);
     const record = evidence.parse({
       version: 1,
       candidate: expected.candidate,
@@ -163,7 +158,12 @@ function main() {
     throw Error();
 }
 try {
-  main();
+  const home = mkdtempSync(join(tmpdir(), "melian-full-home-"));
+  try {
+    main(home);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 } catch {
   console.error(
     "check:full infrastructure_failure: invalid invocation, candidate, plan or evidence",

@@ -80,8 +80,12 @@ to `npm ci` when its separate npm cache is warm.
 ./node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install run check:full
 ```
 
-From then on the checks run locally without network access or credentials.
-Run them where macOS allows the loop tests to start their own sandbox.
+The checks need no network access or credentials after setup. Run them in a
+trusted checkout. Each run gives jobs a temporary home, a restricted set of
+environment variables and Bun's `--no-env-file` option. The command does not
+block network access. The [offline verifier](#offline-validation-on-macos-arm64)
+tests the root checks with a network denial policy. Run full validation where
+macOS allows loop tests to start their own sandbox.
 The root checks run sequentially, then the loop checks formatting, types
 and tests with four test workers. Each root job has two minutes and each
 loop job ten minutes. To diagnose a failure, rerun `check:fast` or the
@@ -95,7 +99,9 @@ checkout with a commit and regular files. Changing the candidate or manifest
 during execution invalidates the run. Each artifact binds its outcome,
 reason, elapsed milliseconds and test counts to the candidate and the
 SHA-256 of the exact manifest bytes. Keep the directory for inspection before
-the system clears temporary files. Raw test output is excluded.
+the system clears temporary files. The system `/usr/bin/xmllint` verifies Bun's
+JUnit reports offline. Test counts include a row for each required file and
+a separate aggregate for additional files. Raw test output is excluded.
 
 Full checks report `passed`, `failed` or `infrastructure_failure`.
 The Local filter and Static demo are explicitly `intentionally_skipped`
@@ -108,8 +114,8 @@ indicates invalid invocation, candidate, plan or evidence.
 Register new commands in [commands.ts](tools/ci/commands.ts) and required
 test files in [manifest.ts](tools/ci/manifest.ts). Bun also discovers new
 test files automatically. When introducing a product, replace its explicit
-exclusion with required checks in the same change. A deleted required file
-fails validation even when other tests still pass. This local execution
+exclusion with required checks in the same change. A missing, empty or entirely
+skipped required file fails validation even when other tests pass. This local execution
 report does not independently reconcile artifacts or authorize a release.
 
 ## Offline validation on macOS ARM64
