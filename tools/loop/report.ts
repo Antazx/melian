@@ -30,6 +30,7 @@ export type MissionReport = {
   state: MissionProgress["reason"] | "suspended";
   next: MissionProgress["next"] | "resolve-incident";
   publication: {
+    historical: true;
     stage: Publication["stage"];
     ci: Pick<NonNullable<Publication["ci"]>, "result"> | null;
   } | null;
@@ -46,6 +47,11 @@ export type MissionReport = {
   waits: Outcome[];
   failures: (
     | Pick<AuditEvent, "operation" | "outcome" | "reason">
+    | {
+        operation: "review";
+        outcome: "review-blocked";
+        result: "checks" | "rejected";
+      }
     | { operation: "implement"; outcome: "failed"; check: Diagnosis["check"] }
   )[];
   interventions: Outcome[];
@@ -63,7 +69,7 @@ export function report(
   const events = audit(db);
   const history = executionHistory(db);
   const current = history.at(-1);
-  const publication = current?.publication;
+  const publication = history.findLast((step) => step.publication)?.publication;
   const incident = suspended();
   const { span } = z
     .strictObject({ span: z.int().nonnegative() })
@@ -81,6 +87,7 @@ export function report(
     next: incident?.next ?? progress.next,
     publication: publication
       ? {
+          historical: true,
           stage: publication.stage,
           ci: publication.ci ? { result: publication.ci.result } : null,
         }
@@ -123,7 +130,20 @@ function failures(
   // A later connectivity or budget decision can mask the functional result
   // in the audit. Only a new charged attempt can add a failure.
   let attempts = 0;
-  for (const step of history) {
+  for (const [index, step] of history.entries()) {
+    // Capture only the transition from a fresh review. Reconnection and
+    // resume can repeat its evidence without running the checks again.
+    if (
+      history[index - 1]?.reason === "reviewing" &&
+      step.reason === "connectivity" &&
+      step.prior === "review-blocked" &&
+      (step.review?.result === "checks" || step.review?.result === "rejected")
+    )
+      result.push({
+        operation: "review",
+        outcome: "review-blocked",
+        result: step.review.result,
+      });
     const failure = step.failures.at(-1);
     if (
       failure &&

@@ -457,11 +457,13 @@ The JSON contains validated codes and measurements only. Keep the underlying
 databases private. Invalid evidence can still trigger the tampering stop.
 
 - `state` and `next` reflect holds and suspension. `publication` shows the
-  last recorded stage and CI result. A null `ci` means no evidence was
-  recorded. An `unavailable` result records an explicit observation.
+  last recorded stage and CI result as historical evidence, even after
+  manual edits. Recheck the candidate before acting. A null `ci` means no
+  evidence was recorded. An `unavailable` result records an explicit observation.
 - `outcomes` lists operations in order. A pending decision alone proves
   only authorization. `waits` separates connectivity and budget limits from
-  `failures`. A failed attempt can coincide with a wait. `interventions`
+  `failures`. A failed attempt or blocked review can coincide with a wait.
+  A remote write with an unknown outcome stays unconfirmed. `interventions`
   includes recovery. In `delegations`, interrupted work can have an
   unverified outcome and unavailable duration. Historical reviewer verdicts
   confer no approval.

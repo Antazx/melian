@@ -1,4 +1,4 @@
-import { api, githubFields } from "./github";
+import { api, githubFields, TrackerUnavailable } from "./github";
 import { report } from "./report";
 import { publish } from "./publication";
 import {
@@ -457,6 +457,16 @@ function reconcileClaim(
   return status(record, "prepared");
 }
 
+// A transport outage cannot resolve the outcome of an earlier write.
+function pendingRemoteWrite(db: Database): boolean {
+  if (load(db).phase === "claiming") return true;
+  const stage = progress(db)?.publication?.stage;
+  return (
+    stage !== undefined &&
+    ["pushing", "creating", "updating", "marking"].includes(stage)
+  );
+}
+
 async function runOperation(db: Database, args: string[]) {
   const [command, issueArgument, target, ...rest] = args;
 
@@ -632,7 +642,11 @@ async function runOperation(db: Database, args: string[]) {
       ? "validated"
       : "invalid";
     if (error instanceof Denied) reason = error.reason;
-    recordDecision(db, record, action, reason, "unconfirmed", evidence);
+    const outcome =
+      error instanceof TrackerUnavailable && !pendingRemoteWrite(db)
+        ? "connectivity"
+        : "unconfirmed";
+    recordDecision(db, record, action, reason, outcome, evidence);
     throw error;
   }
 }
