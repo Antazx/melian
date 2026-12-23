@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import {
   copyFileSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -56,14 +57,19 @@ function project(baseRef = "") {
   }
   mkdirSync(file("tmp"));
   mkdirSync(file("tools/ci"), { recursive: true });
+  mkdirSync(file("tools/loop"));
   for (const name of [
     "package.json",
+    "tools/loop/imports.ts",
     ...new Bun.Glob("tools/ci/*.ts").scanSync("."),
   ]) {
     if (!name.endsWith(".test.ts")) copyFileSync(name, file(name));
   }
   mkdirSync(file("node_modules"));
-  for (const name of ["@oven", "typescript", "zod"])
+  cpSync("node_modules/typescript", file("node_modules/typescript"), {
+    recursive: true,
+  });
+  for (const name of ["@oven", "zod"])
     symlinkSync(resolve("node_modules", name), file("node_modules/" + name));
   put(".gitignore", "tmp/\nnode_modules\n");
   put("README.md", "# Synthetic\n");
@@ -343,4 +349,119 @@ test("the PR target is a remote-tracking ref and explicit base wins", () => {
     baseHead: base,
     reason: "global-input",
   });
+});
+
+test("the architecture checker changes CI itself and requires all jobs", () => {
+  const { put, preview } = project();
+  put("tools/loop/boundaries.ts", "export {};\n");
+  const plan = preview();
+  expect(plan.impact.reason).toBe("global-input");
+  expect(plan.obligations.find((job) => job.job === "tests")?.required).toBe(
+    true,
+  );
+});
+
+test("a full fallback still names all owners after an early deletion", () => {
+  const { put, file, commit, preview } = project();
+  put("src/adapter/a.ts", "export {};\n");
+  put("src/rules/b.ts", "export {};\n");
+  const parent = commit();
+  rmSync(file("src/adapter/a.ts"));
+  put("src/rules/b.ts", "export const x = 1;\n");
+  expect(preview("--base", parent).impact).toMatchObject({
+    components: ["adapter", "rules"],
+    reason: "ambiguous",
+  });
+});
+
+test("documentation imported as text is also a functional input", () => {
+  const { put, commit, preview } = project();
+  put(
+    "src/adapter/message.ts",
+    'import message from "../../README.md" with {type:"text"};\n',
+  );
+  const parent = commit();
+  put("README.md", "# Changed\n");
+  const plan = preview("--base", parent);
+  expect(plan.impact).toMatchObject({
+    components: ["adapter", "docs"],
+    reason: "functional",
+  });
+  expect(plan.obligations.find((job) => job.job === "tests")?.required).toBe(
+    true,
+  );
+});
+
+test("computed require calls follow literal imports and fall back for dynamic paths", () => {
+  const { put, commit, preview } = project();
+  put("src/rules/a.ts", "export const x = 1;\n");
+  put("src/adapter/b.ts", '(import.meta["require"])("../rules/a");\n');
+  const parent = commit();
+  put("src/rules/a.ts", "export const x = 2;\n");
+  expect(preview("--base", parent).impact).toMatchObject({
+    components: ["adapter", "rules"],
+    reason: "functional",
+  });
+  put("src/adapter/b.ts", 'import.meta["require"](path);\n');
+  expect(preview("--base", parent).impact.reason).toBe("ambiguous");
+});
+
+test("tags and abbreviated hashes cannot replace the requested branch or commit", () => {
+  const { put, git, commit, base, preview } = project();
+  git("branch", "stack", base);
+  put("package-lock.json", "{}\n");
+  const head = commit();
+  git("tag", "stack", head);
+  git("tag", "refs/heads/stack", head);
+  git("tag", "refs/remotes/origin/develop", head);
+  put("docs/example.md", "# Example\n");
+  for (const ref of [
+    "stack",
+    "refs/heads/stack",
+    "origin/develop",
+    "refs/remotes/origin/develop",
+    base,
+  ]) {
+    expect(preview("--base", ref).impact).toMatchObject({
+      baseHead: base,
+      reason: "global-input",
+    });
+  }
+  for (const ref of [head.slice(0, 12), "refs/tags/stack"]) {
+    expect(preview("--base", ref).impact).toMatchObject({
+      baseHead: null,
+      reason: "incomplete-history",
+    });
+  }
+}, 15000);
+
+test("the manifest refuses contradictory history, files, components or obligations", () => {
+  const { put, preview } = project();
+  put("docs/read.md", "# Read\n");
+  const plan = preview();
+  for (const patch of [
+    {
+      baseHead: null,
+      mergeBase: null,
+      files: ["package-lock.json"],
+      components: ["global"],
+    },
+    { baseHead: null },
+    { mergeBase: null },
+    { files: ["package-lock.json"] },
+    { files: ["src/adapter/a.ts"] },
+    { files: [] },
+    { components: ["global"] },
+    { components: ["adapter", "docs"] },
+    { reason: "functional" },
+  ])
+    expect(
+      affectedManifest.safeParse({
+        ...plan,
+        impact: { ...plan.impact, ...patch },
+      }).success,
+    ).toBe(false);
+  expect(affectedManifest.safeParse({ ...plan, obligations: [] }).success).toBe(
+    false,
+  );
 });

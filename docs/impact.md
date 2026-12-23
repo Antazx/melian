@@ -11,8 +11,13 @@ bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
 "$bun" --no-install run check:affected --base origin/parent
 ```
 
-Use the actual PR target for a stack. An explicit `--base` accepts a branch,
-remote-tracking ref or full commit SHA. Otherwise the command uses
+Use the actual PR target for a stack. An explicit `--base` accepts a local
+branch (`parent` or `refs/heads/parent`), its remote-tracking ref
+(`origin/parent` or `refs/remotes/origin/parent`) or a full commit SHA.
+Only these namespaces participate in branch lookup. Tags cannot shadow a
+branch. Abbreviated hashes and unsupported refs trigger full checks.
+Use `refs/heads/` for a branch name that looks like a short hash.
+Without an explicit base the command uses
 `origin/$GITHUB_BASE_REF` when set and `origin/develop` locally. Fetch the
 latest target before relying on the result. A local checkout cannot detect
 an update that exists only on the remote. Use the proposed head checkout.
@@ -47,10 +52,10 @@ a target update.
 
 | Change | Required work |
 | --- | --- |
-| README, glossary, docs or loop guides only | Markdown formatting, headings and local links through `docs` |
+| README, glossary, docs or loop guides without code consumers | Markdown formatting, headings and local links through `docs` |
 | Isolated TypeScript under `tools/loop` | Loop formatting, types and tests, plus architecture and docs |
 | Functional source, tests, fixtures or contracts | Root checks including the entire root suite for transversal safety, hook integration and loop jobs if connected |
-| CI or selector, build and runtime inputs, shared events or images, migrations, package manifests or lockfiles | All jobs |
+| CI, selector, architecture checker or its import parser, build and runtime inputs, shared events or images, migrations, package manifests or lockfiles | All jobs |
 | Unknown or empty scope, deleted code, unresolved imports, shallow history, missing or multiple merge bases | All jobs |
 
 Missing history is reported as `incomplete-history`. An invalid candidate
@@ -65,7 +70,8 @@ inputs, including JSON, text and synthetic EML. Use lowercase letters,
 digits and hyphens, beginning with a letter. Reserve `docs` and `global`.
 The selector parses source without executing it, resolves literal imports
 with Bun and visits dependencies and consumers once per component, even in
-cycles. Use explicit imports for cross-component data dependencies. Extend
+cycles. This includes Markdown imported as text and literal calls through
+`import.meta["require"]`. Dynamic loader paths select all jobs. Use explicit imports for cross-component data dependencies. Extend
 [the mapping](../tools/ci/impact-graph.ts) and its command tests before
 introducing a new layout or implicit cross-component input.
 

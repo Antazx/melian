@@ -1,11 +1,12 @@
+import { literalImports } from "../loop/imports";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import ts from "typescript";
 import { git } from "./manifest";
 
 const source = /\.[cm]?tsx?$/;
-const global =
-  /^(?:tools\/ci\/|\.github\/|bootstrap\.sh$)|(?:^|\/)(?:package(?:-lock)?\.json|tsconfig\.json|migrations|events?|images|build|runtime)(?:[./]|$)|\.config\./;
+const globalInput =
+  /^(?:tools\/ci\/|tools\/loop\/(?:boundaries|imports)\.ts$|\.github\/|bootstrap\.sh$)|(?:^|\/)(?:package(?:-lock)?\.json|tsconfig\.json|migrations|events?|images|build|runtime)(?:[./]|$)|\.config\./;
 
 function owner(path: string) {
   if (
@@ -37,31 +38,7 @@ function imports(path: string): string[] {
   );
   if (file.typeReferenceDirectives.length) throw Error();
   const names = file.referencedFiles.map((ref) => "./" + ref.fileName);
-  function literal(value: ts.Node | undefined) {
-    if (!value || !ts.isStringLiteralLike(value)) throw Error();
-    names.push(value.text);
-  }
-  function visit(node: ts.Node) {
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-      if (node.moduleSpecifier) literal(node.moduleSpecifier);
-    } else if (ts.isExternalModuleReference(node)) literal(node.expression);
-    else if (ts.isImportTypeNode(node)) {
-      if (!ts.isLiteralTypeNode(node.argument)) throw Error();
-      literal(node.argument.literal);
-    } else if (
-      ts.isCallExpression(node) &&
-      node.expression.kind === ts.SyntaxKind.ImportKeyword
-    ) {
-      literal(node.arguments[0]);
-    } else if (ts.isIdentifier(node) && node.text === "require") {
-      const call = node.parent;
-      if (!ts.isCallExpression(call) || call.expression !== node) throw Error();
-      literal(call.arguments[0]);
-    }
-    ts.forEachChild(node, visit);
-  }
-  visit(file);
-  return names;
+  return names.concat(literalImports(file));
 }
 
 function dependencies() {
@@ -104,6 +81,29 @@ function dependencies() {
   return graph;
 }
 
+export function directScope(files: string[]): {
+  components: string[];
+  unknown: boolean;
+} {
+  const components = new Set<string>();
+  let unknown = !files.length;
+  for (const path of files) {
+    const name = owner(path);
+    if (name) components.add(name);
+    if (globalInput.test(path)) components.add("global");
+    else if (!name) unknown = true;
+  }
+  return { components: [...components].sort(), unknown };
+}
+
+export function componentScope(
+  components: string[],
+): "documentation" | "loop" | "functional" {
+  if (components.some((name) => name !== "docs" && name !== "tools/loop"))
+    return "functional";
+  return components.includes("tools/loop") ? "loop" : "documentation";
+}
+
 export function classify(files: string[]): {
   components: string[];
   reason:
@@ -113,28 +113,21 @@ export function classify(files: string[]): {
     | "functional"
     | "loop";
 } {
-  if (files.some((path) => global.test(path)))
-    return { components: ["global"], reason: "global-input" };
-  const components = new Set<string>();
+  const direct = directScope(files);
+  const components = new Set(direct.components);
+  if (components.has("global"))
+    return { components: direct.components, reason: "global-input" };
+  if (
+    direct.unknown ||
+    files.some((path) => owner(path) !== "docs" && !existsSync(path))
+  )
+    return { components: direct.components, reason: "ambiguous" };
   try {
-    if (!files.length) throw Error();
-    for (const path of files) {
-      const name = owner(path);
-      if (!name || (name !== "docs" && !existsSync(path))) throw Error();
-      components.add(name);
-    }
-    if (components.size === 1 && components.has("docs"))
-      return { components: ["docs"], reason: "documentation" };
     const graph = dependencies();
     for (const name of components)
       for (const next of graph.get(name) ?? []) components.add(next);
-    const loopOnly = [...components].every(
-      (name) => name === "tools/loop" || name === "docs",
-    );
-    return {
-      components: [...components].sort(),
-      reason: loopOnly ? "loop" : "functional",
-    };
+    const affected = [...components].sort();
+    return { components: affected, reason: componentScope(affected) };
   } catch {
     return { components: [...components].sort(), reason: "ambiguous" };
   }

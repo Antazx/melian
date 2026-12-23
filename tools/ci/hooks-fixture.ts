@@ -102,7 +102,13 @@ export function repository(
       must("add", ".github/workflows/check.yml");
     }
     if (options.pushBase) {
+      cpSync(
+        "node_modules/typescript",
+        join(cwd, "tools/loop/node_modules/typescript"),
+        { recursive: true },
+      );
       for (const name of [
+        "tools/loop/imports.ts",
         "package.json",
         "tools/ci/docs.ts",
         "tools/ci/impact.ts",
@@ -113,7 +119,7 @@ export function repository(
         "tools/ci/commands.ts",
       ])
         copyFileSync(name, join(cwd, name));
-      must("add", "package.json", "tools/ci");
+      must("add", "package.json", "tools/ci", "tools/loop/imports.ts");
       write(
         ".git/info/exclude",
         "node_modules\n.melian-tools\nLibrary/Caches/\n",
