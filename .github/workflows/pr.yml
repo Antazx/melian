@@ -1,0 +1,121 @@
+name: Pull request validation
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+
+jobs:
+  integrity:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the event revisions
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          git merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null
+          mkdir "$RUNNER_TEMP/ci-home"
+      - name: Check committed inputs and scan the change
+        run: |
+          if ! git diff --quiet "$BASE_SHA...$HEAD_SHA" -- .github tools/ci .githooks bootstrap.sh package.json package-lock.json tools/loop/package-lock.json; then
+            echo 'Sensitive CI inputs changed. Independent review required.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          env -i HOME="$RUNNER_TEMP/ci-home" PATH=/usr/bin:/bin HEAD_SHA="$HEAD_SHA" BASE_SHA="$BASE_SHA" /bin/bash -eu <<'CHECK'
+          /bin/sh ./bootstrap.sh
+          /bin/sh tools/ci/setup-gitleaks.sh
+          bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
+          "$bun" --no-install --no-env-file tools/ci/supply-chain.ts inventory "$HEAD_SHA" >/dev/null
+          .melian-tools/gitleaks git --log-opts="$BASE_SHA..$HEAD_SHA" --redact --no-banner . >/dev/null 2>&1
+          CHECK
+
+  validate:
+    runs-on: macos-15
+    timeout-minutes: 35
+    outputs:
+      checked: ${{ steps.run.outputs.checked }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.upload.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the event revisions
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          git merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null
+          mkdir "$RUNNER_TEMP/ci-home"
+      - name: Reuse the PR's verified npm downloads
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/npm/_cacache
+          key: npm-${{ runner.os }}-${{ runner.arch }}-pr-${{ github.event.pull_request.number }}-${{ hashFiles('tools/loop/package-lock.json') }}
+      - name: Provision and run check:affected
+        id: run
+        run: |
+          env -i HOME="$RUNNER_TEMP/ci-home" PATH="$PATH" GITHUB_ACTIONS=true MELIAN_EXECUTION=native \
+            HEAD_SHA="$HEAD_SHA" BASE_SHA="$BASE_SHA" TMPDIR="$RUNNER_TEMP" /bin/bash -eu <<'CHECK'
+          /bin/sh ./bootstrap.sh
+          /bin/sh tools/ci/setup-gitleaks.sh
+          (cd tools/loop && npm ci --cache "$TMPDIR/npm" --ignore-scripts --no-audit --no-fund)
+          bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
+          "$bun" --no-install --no-env-file tools/ci/hosted.ts check:affected "$HEAD_SHA" "$BASE_SHA" "$TMPDIR"
+          CHECK
+          echo "checked=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+      - name: Summarize selected work
+        if: always()
+        run: |
+          report="$RUNNER_TEMP/melian-summary.md"
+          if test -f "$report" && ! test -L "$report"; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Validation did not produce a verified report.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - name: Retain the aggregate report
+        id: upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: validation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/melian-evidence.json
+          if-no-files-found: error
+          retention-days: 7
+
+  ci-gate:
+    if: always()
+    needs: [integrity, validate]
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require both jobs and the current artifact
+        env:
+          INTEGRITY: ${{ needs.integrity.result }}
+          VALIDATION: ${{ needs.validate.result }}
+          ARTIFACT: ${{ needs.validate.outputs.artifact }}
+          DIGEST: ${{ needs.validate.outputs.digest }}
+          CHECKED_SHA: ${{ needs.validate.outputs.checked }}
+        shell: bash
+        run: |
+          test "$INTEGRITY" = success
+          test "$VALIDATION" = success
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          test "$CHECKED_SHA" = "$HEAD_SHA"
+          [[ "$ARTIFACT" =~ ^[1-9][0-9]*$ ]] || exit 1
+          [[ "$DIGEST" =~ ^(sha256:)?[0-9a-f]{64}$ ]] || exit 1

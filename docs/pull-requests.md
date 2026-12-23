@@ -1,0 +1,84 @@
+# Pull request validation
+
+[The PR workflow](../.github/workflows/pr.yml) listens to pull requests
+against any base, including stacked branches. Opening, reopening or pushing
+to the PR starts a run. A newer run cancels only runs for that PR. No
+additional push trigger runs the same plan. A conflict can prevent GitHub
+from starting the workflow. Treat a missing check as pending.
+
+## Local reproduction
+
+Use a disposable clean macOS ARM64 checkout at the event head with full
+history. Fetch the actual base before starting. Set `base` to the full
+base commit from the event. In a trusted checkout, provision the pinned
+tools and use the same [affected command](impact.md) as the runner.
+
+```sh
+/bin/sh ./bootstrap.sh
+/bin/sh tools/ci/setup-gitleaks.sh
+(cd tools/loop && npm ci --ignore-scripts --no-audit --no-fund)
+bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
+head=$(git rev-parse HEAD)
+git merge-base "$base" "$head"
+"$bun" --no-install --no-env-file tools/ci/supply-chain.ts inventory "$head" >/dev/null
+.melian-tools/gitleaks git --log-opts="$base..$head" --redact --no-banner . >/dev/null 2>&1
+"$bun" --no-install run check:affected --base "$base"
+"$bun" --no-install test ./tools/ci/hosted.test.ts
+```
+
+Check each exit code. The tests parse the workflow and shell programs,
+execute the final gate with simulated provider results and run the actual
+adapter against synthetic commits. To reproduce the adapter, create a
+private temporary directory outside the checkout, then run
+`"$bun" --no-install --no-env-file tools/ci/hosted.ts check:affected "$head" "$base" "$directory"`.
+It supplies a hosted environment to the child for parity. Keep simulated
+results out of performance history.
+
+## Evidence and permissions
+
+Two fresh hosted macOS ARM64 runners check out the event head by SHA and
+verify the base. The integrity job checks the committed dependency and
+action inventory and scans the commit range with redacted Gitleaks output.
+An inventory alone gives no current advisory verdict. See the separate
+[supply-chain policy](supply-chain.md) for required external evidence.
+The validation job selects the local plan, reruns the [gate](ci-gate.md)
+against the original receipt and reports the job manifest, selection
+reasons, outcomes, timings, tests and cache hits. Provisioning and early
+validation errors can leave no report. They block the PR.
+
+Each runner has read-only contents access. Checkout discards credentials
+and the shell starts the project commands with an explicit environment.
+No repository secrets, environment credentials, self-hosted runners,
+deployment privileges or privileged PR triggers are needed. Treat code
+from the same repository and from forks as untrusted. Avoid running it
+on a developer machine with credentials. Same-repository PRs may reuse
+npm downloads scoped by PR, OS, architecture and loop lockfile hash.
+The frozen install checks integrity and ignores package scripts. Forks
+skip that cache. The [local task cache](ci-cache.md) stays disabled.
+Keep credentials and sensitive data out of every Actions cache.
+
+The validation job uploads only aggregate JSON with seven-day retention
+and a unique run and attempt name. It excludes payloads, paths, command
+output, raw XML and the private receipt. A separate Linux job named
+`ci-gate` runs even on dependency failure. It has no permissions, checkout
+or artifact execution. It requires both provider jobs to succeed, an exact
+head match and an artifact ID and digest from the upload step. A missing,
+failed, cancelled or skipped job cannot satisfy it. Uploaded files remain
+untrusted diagnostics. They cannot authorize a merge, deployment or release.
+
+## Required repository settings
+
+Require the GitHub Actions `ci-gate` check, up-to-date integration evidence
+and independent review on protected branches. Restrict changes to workflows,
+checkout and bootstrap code, lockfiles, hooks, selectors, manifests and
+verification tools through protected ownership rules. Require review after
+new commits and approval of first-time fork runs. For enforcement independent
+of a PR's own workflow, require a trusted workflow through repository or
+organization rules where supported. A contributor can change the workflow
+or code in the PR and processes on one runner share an OS account.
+Neither a checksum nor a same-runner receipt establishes independent trust.
+Review sensitive diffs before relying on check results.
+
+No settings are changed by this workflow. Confirm fork permissions, cancellation
+on a second push, cache scope, artifact retention, check provenance, required
+reviews and enforcement on GitHub. Local fixtures cannot prove those properties.

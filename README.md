@@ -68,6 +68,11 @@ and 3.34 seconds with default concurrency. A clean installation from
 cached archives took 4.05 seconds separately. These measurements cover
 development tooling only. Linux is unverified.
 
+## Pull request checks
+
+See [pull request validation](docs/pull-requests.md) for local reproduction,
+artifact contents, fork handling and recommended branch protections.
+
 ## Optional Git hooks
 
 Use a trusted macOS ARM64 clone after bootstrap. Provision the
