@@ -38,7 +38,8 @@ After bootstrap, run this from the repository root, even when offline.
 ```
 
 The command prints each result, the working directory and command for
-each failure, and total elapsed time. Any failure makes the command exit
+each failure, total elapsed time and a path to the
+[offline metrics report](docs/ci-reports.md). Any failure makes the command exit
 nonzero. It runs two checks at a time by default. Set `MELIAN_FAST_JOBS`
 to an integer from 1 to 4 to adjust concurrency.
 
@@ -103,11 +104,13 @@ git config --local core.hooksPath .githooks
   copy of the index and leaves partial edits, untracked files and the
   actual index alone. No automatic fixes or stashing.
 - Pre-push requires a clean checkout of the revision being pushed.
-  Until affected checks exist it runs all available local checks.
   [Offline validation](#offline-validation-on-macos-arm64) runs
   `check:fast` under network isolation. The hook then inspects the
   [dependency and action inventory](tools/ci/supply-chain.ts) of that
-  exact commit and runs [`check:full`](#full-local-validation).
+  exact commit and runs [`check:affected`](docs/impact.md). Fetch the
+  target before pushing. For a stacked PR use
+  `MELIAN_PUSH_BASE=origin/parent git push` with its real target.
+  Uncertain scope runs all jobs once through the affected runner.
   The inventory checks action pins locally. External advisory evidence
   remains unavailable.
 - Failures and missing tools block the operation. Hooks report the
@@ -174,7 +177,8 @@ formatting on trusted local runs. All tests still execute. Exit 0 requires all
 required jobs and the [independent gate](docs/ci-gate.md) to pass. The gate
 runs automatically after the runner writes the receipt, even on a job failure.
 Exit 1 indicates an unsuccessful job. Exit 2 indicates invalid invocation,
-candidate, plan or evidence, or a gate failure after successful jobs.
+candidate, plan or evidence, a gate failure after successful jobs, or
+an unavailable metrics artifact after successful validation.
 
 Register new commands in [commands.ts](tools/ci/commands.ts) and required
 test files in [manifest.ts](tools/ci/manifest.ts). Bun also discovers new

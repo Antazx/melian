@@ -1,3 +1,4 @@
+import { gateDecisions, observed, recordMetrics, type Usage } from "./metrics";
 import {
   mkdtempSync,
   readFileSync,
@@ -7,18 +8,23 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import type { affectedPlan } from "./impact";
 import type { z } from "zod";
 import { fullCommands, commandDirectory, execution } from "./commands";
 import { formatCache, cacheDirectory } from "./static-cache";
-import { parseJUnit } from "./junit";
+import { jobVerdict } from "./junit";
 import { processLimit, schedule } from "./scheduler";
-import { currentCandidate, evidence, fullPlan, products } from "./manifest";
+import {
+  currentCandidate,
+  evidence,
+  evidenceFor,
+  fullPlan,
+  products,
+  type Verdict,
+} from "./manifest";
 
 type Result = z.infer<typeof evidence>;
-type Obligation = ReturnType<typeof fullPlan>["obligations"][number];
-type Verdict<T extends Result = Result> = T extends Result
-  ? Pick<T, "outcome" | "reason" | "counts">
-  : never;
+type Obligation = Selection["obligations"][number];
 
 // detached gives this worker its own process group. Only the live leader's
 // PID can authorize a signal to that group, never a PID read from a report.
@@ -71,6 +77,7 @@ async function execute(
   file: string,
   home: string,
   limit: number,
+  usage: Usage,
 ): Promise<Verdict> {
   const { job, files } = task;
   const report = join(home, "result.xml");
@@ -145,48 +152,42 @@ async function execute(
       result,
       execution[job]?.timeoutMs ?? (loop ? 600_000 : 120_000),
     );
-    if (expired || result.signalCode)
+    const exitCode = await result.exited;
+    const resources = result.resourceUsage();
+    usage.cpuUs = resources ? Number(resources.cpuTime.total) : null;
+    usage.peakBytes = resources?.maxRSS ?? null;
+    if (expired)
       return {
         outcome: "infrastructure_failure",
-        reason: expired ? "timeout" : "interrupted",
+        reason: "timeout",
         counts: null,
       };
-    let totals = null;
-    if (tool === "test") {
-      try {
-        totals = parseJUnit(
-          new TextDecoder("utf8", { fatal: true }).decode(readFileSync(report)),
-          files,
-          cwd,
-        );
-      } catch {
-        return {
-          outcome: "infrastructure_failure",
-          reason: "invalid-report",
-          counts: null,
-        };
-      }
-      if (totals.byFile.some((row) => !row.passed && !row.failed))
-        return { outcome: "failed", reason: "empty-suite", counts: totals };
-    }
-    if (result.exitCode !== 0 || totals?.failed)
-      return { outcome: "failed", reason: "nonzero-exit", counts: totals };
-    return { outcome: "passed", reason: "completed", counts: totals };
+    return jobVerdict(
+      exitCode,
+      Boolean(result.signalCode),
+      tool === "test" ? report : null,
+      files,
+      cwd,
+    );
   } finally {
     if (tool === "test") rmSync(report, { force: true });
   }
 }
 
-async function main(home: string) {
-  const cache = cacheDirectory(process.argv.slice(2));
+type Selection = ReturnType<typeof fullPlan> | ReturnType<typeof affectedPlan>;
+
+async function executePlan(expected: Selection, home: string) {
   const limit = processLimit();
-  const expected = fullPlan();
+  const cache =
+    "impact" in expected ? undefined : cacheDirectory(process.argv.slice(2));
+  const measurements: { record: Result; usage: Usage }[] = [];
   const dir = mkdtempSync(join(tmpdir(), "melian-full-"));
   const file = join(dir, "manifest.json");
   const content = JSON.stringify(expected, null, 2) + "\n";
   const plan = Bun.SHA256.hash(content, "hex");
   writeFileSync(file, content, { flag: "wx" });
   console.log("Evidence: " + dir);
+  const ready = performance.now();
   let pendingFormat: ReturnType<typeof formatCache>;
   const jobs: {
     artifact: string;
@@ -194,66 +195,86 @@ async function main(home: string) {
     cacheKey: string | undefined;
     sha256: string;
   }[] = [];
-  const queued = performance.now();
+  const jobEvidence = evidenceFor(expected.obligations);
   const parts: NonNullable<Result["counts"]>[] = [];
-  await schedule(expected.obligations, limit, async (task, blocked) => {
-    const { job, suite, shard, artifact, required } = task;
-    const start = performance.now();
-    const entry =
-      !blocked && job === "loop-format" && cache
-        ? formatCache(cache, expected.candidate.files)
-        : undefined;
-    let verdict: Verdict;
-    if (blocked) {
-      verdict = {
-        outcome: "infrastructure_failure",
-        reason: "dependency-failed",
-        counts: null,
-      };
-    } else if (entry?.hit) {
-      verdict = { outcome: "cached", reason: "cache-hit", counts: null };
-    } else {
-      const worker = mkdtempSync(join(home, "worker-"));
-      verdict = await execute(task, expected.obligations, file, worker, limit);
-    }
-    if (entry && cache && verdict.outcome === "passed") {
-      if (formatCache(cache, expected.candidate.files)?.key !== entry.key)
-        throw Error();
-      pendingFormat = entry;
-    }
-    const record = evidence.parse({
-      version: 1,
-      candidate: expected.candidate,
-      plan,
-      job,
-      suite,
-      shard,
-      queueMs: required ? Math.round(start - queued) : 0,
-      durationMs:
-        blocked || !required ? 0 : Math.round(performance.now() - start),
-      ...verdict,
-    });
-    const bytes = JSON.stringify(record, null, 2) + "\n";
-    writeFileSync(join(dir, artifact), bytes, { flag: "wx" });
-    jobs.push({
-      artifact,
-      outcome: record.outcome,
-      cacheKey: record.outcome === "cached" ? entry?.key : undefined,
-      sha256: Bun.SHA256.hash(bytes, "hex"),
-    });
-    console.log(
-      job,
-      record.outcome,
-      record.reason,
-      record.queueMs + " ms queued",
-      record.durationMs + " ms",
-      record.counts ?? "",
-    );
-    const accepted = record.outcome === "passed" || record.outcome === "cached";
-    if (required && !accepted) process.exitCode = 1;
-    if (job === "tests" && record.counts) parts.push(record.counts);
-    return accepted;
-  });
+  await schedule<Obligation>(
+    expected.obligations,
+    limit,
+    async (task, blocked) => {
+      const { job, suite, shard, artifact, required } = task;
+      const start = performance.now();
+      const usage: Usage = { cpuUs: null, peakBytes: null };
+      const entry =
+        !blocked && job === "loop-format" && cache
+          ? formatCache(cache, expected.candidate.files)
+          : undefined;
+      let verdict: Verdict;
+      if (task.reason === "outside-scope") {
+        verdict = {
+          outcome: "not_affected",
+          reason: task.reason,
+          counts: null,
+        };
+      } else if (blocked) {
+        verdict = {
+          outcome: "infrastructure_failure",
+          reason: "dependency-failed",
+          counts: null,
+        };
+      } else if (entry?.hit) {
+        verdict = { outcome: "cached", reason: "cache-hit", counts: null };
+      } else {
+        const worker = mkdtempSync(join(home, "worker-"));
+        verdict = await execute(
+          task,
+          expected.obligations,
+          file,
+          worker,
+          limit,
+          usage,
+        );
+      }
+      if (entry && cache && verdict.outcome === "passed") {
+        if (formatCache(cache, expected.candidate.files)?.key !== entry.key)
+          throw Error();
+        pendingFormat = entry;
+      }
+      const record = jobEvidence.parse({
+        version: 1,
+        candidate: expected.candidate,
+        plan,
+        job,
+        suite,
+        shard,
+        queueMs: required ? Math.round(start - ready) : 0,
+        durationMs:
+          blocked || !required ? 0 : Math.round(performance.now() - start),
+        ...verdict,
+      });
+      measurements.push({ record, usage });
+      const bytes = JSON.stringify(record, null, 2) + "\n";
+      writeFileSync(join(dir, artifact), bytes, { flag: "wx" });
+      jobs.push({
+        artifact,
+        outcome: record.outcome,
+        cacheKey: record.outcome === "cached" ? entry?.key : undefined,
+        sha256: Bun.SHA256.hash(bytes, "hex"),
+      });
+      console.log(
+        job,
+        record.outcome,
+        record.reason,
+        record.queueMs + " ms queued",
+        record.durationMs + " ms",
+        record.counts ?? "",
+      );
+      const accepted =
+        record.outcome === "passed" || record.outcome === "cached";
+      if (required && !accepted) process.exitCode = 1;
+      if (job === "tests" && record.counts) parts.push(record.counts);
+      return accepted;
+    },
+  );
   if (execution["tests"]?.shards === parts.length) {
     const total = (key: "passed" | "failed" | "skipped") =>
       parts.reduce((sum, part) => sum + part[key], 0);
@@ -303,17 +324,66 @@ async function main(home: string) {
     formatCache(cache, expected.candidate.files)?.key === pendingFormat.key
   )
     pendingFormat.save();
+
+  return { dir, gate, measurements, limit };
 }
-try {
+
+export async function runPlan(
+  expected: Selection,
+  started: number,
+  verifyImpact?: () => void,
+): Promise<void> {
   const home = mkdtempSync(join(tmpdir(), "melian-full-home-"));
+  let completed;
   try {
-    await main(home);
+    completed = await executePlan(expected, home);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
-} catch {
-  console.error(
-    "check:full infrastructure_failure: invalid invocation, candidate, plan or evidence",
+  const { dir, gate, measurements, limit } = completed;
+  const split = new Set(
+    expected.obligations
+      .filter((task) => (task.shard ?? 0) > 1)
+      .map((task) => task.job),
   );
-  process.exitCode = 2;
+  const mode = "impact" in expected ? "affected" : "full";
+  if (mode === "affected") {
+    if (!verifyImpact) throw Error();
+    verifyImpact();
+  }
+  // Metrics are diagnostic. Validate and write them only after the gate has run.
+  try {
+    const decision = gate.signalCode
+      ? "infrastructure_failure"
+      : gateDecisions[gate.exitCode];
+    recordMetrics(
+      dir,
+      expected.run,
+      expected.candidate,
+      { mode, fullJobs: limit, gate: decision ?? "infrastructure_failure" },
+      Math.round(performance.now() - started),
+      measurements.map(({ record, usage }) =>
+        observed(
+          record,
+          record.queueMs,
+          usage,
+          split.has(record.job) ? (record.shard ?? undefined) : undefined,
+        ),
+      ),
+    );
+  } catch {
+    console.error(`check:${mode} infrastructure_failure: metrics unavailable`);
+    if (!process.exitCode) process.exitCode = 2;
+  }
 }
+
+if (import.meta.main)
+  try {
+    const started = performance.now();
+    await runPlan(fullPlan(), started);
+  } catch {
+    console.error(
+      "check:full infrastructure_failure: invalid invocation, candidate, plan or evidence",
+    );
+    process.exitCode = 2;
+  }

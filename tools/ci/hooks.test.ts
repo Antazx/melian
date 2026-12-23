@@ -66,10 +66,10 @@ test("pushes fail closed for absent or failing commands, suppressing raw errors"
       },
       "supply-chain inventory",
     ],
-    [{ offline: "exit 0" }, "check:full"],
+    [{ offline: "exit 0" }, "check:affected"],
     [
-      { offline: "exit 0", full: "echo private-sentinel >&2 && exit 1" },
-      "check:full",
+      { offline: "exit 0", affected: "echo private-sentinel >&2 && exit 1" },
+      "check:affected",
     ],
   ] as const) {
     const { git, must, clean } = repository(options);
@@ -130,3 +130,30 @@ test("a clean tree cannot validate a push of a different revision", () => {
     clean();
   }
 });
+
+test("pre-push applies the selected stack base and refuses option-like refs", () => {
+  for (const pushBase of ["origin/stack", "--help"]) {
+    const { git, must, clean } = repository({ offline: "exit 0", pushBase });
+    try {
+      must("init", "--bare", "-q", ".git/remote.git");
+      const result = git(
+        "push",
+        "-q",
+        ".git/remote.git",
+        "HEAD:refs/heads/layer",
+      );
+      expect(result.output).toContain("check:affected");
+      if (pushBase === "origin/stack") {
+        expect(result.status).toBe(0);
+        expect(
+          must("--git-dir=.git/remote.git", "rev-parse", "refs/heads/layer"),
+        ).toBe(must("rev-parse", "HEAD"));
+      } else {
+        expect(result.status).not.toBe(0);
+        expect(must("ls-remote", "--heads", ".git/remote.git")).toBe("");
+      }
+    } finally {
+      clean();
+    }
+  }
+}, 15000);

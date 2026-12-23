@@ -1,3 +1,4 @@
+import type { SelectedJob } from "./impact";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { z } from "zod";
@@ -12,7 +13,9 @@ const requiredFiles = {
     "tools/ci/full.test.ts",
     "tools/ci/gate.test.ts",
     "tools/ci/hooks.test.ts",
+    "tools/ci/impact.test.ts",
     "tools/ci/offline.test.ts",
+    "tools/ci/report.test.ts",
     "tools/ci/supply-chain.test.ts",
   ],
   hooks: ["tools/ci/hooks.integration.ts"],
@@ -30,7 +33,7 @@ const requiredFiles = {
     "tools/loop/review.test.ts",
   ],
 };
-const testSuite = {
+export const testSuite = {
   tests: "root",
   "hooks-tests": "hooks",
   "loop-tests": "loop",
@@ -41,22 +44,26 @@ const candidate = z.strictObject({
   head: z.string().regex(/^[a-f0-9]{40}$/),
   files: digest,
 });
+export const jobName = z.enum([
+  ...fullCommands.map(([job]) => job),
+  ...products,
+]);
 const identity = {
-  job: z.enum([...fullCommands.map(([job]) => job), ...products]),
+  job: jobName,
   suite: z.enum(Object.values(testSuite)).nullable(),
   shard: z.int().positive().nullable(),
 };
-const obligation = z.strictObject({
+export const obligation = z.strictObject({
   ...identity,
   files: z.array(testFile),
   artifact: z.string().regex(/^[a-z-]+(?:-\d+)?\.json$/),
   required: z.boolean(),
   reason: z.enum(["full", "never-introduced"]),
 });
-const registry: z.infer<typeof obligation>[] = [];
+export const obligations: z.infer<typeof obligation>[] = [];
 for (const [job, command] of fullCommands) {
   const suite = command === "test" ? testSuite[job] : null;
-  registry.push({
+  obligations.push({
     job,
     suite,
     shard: suite ? 1 : null,
@@ -67,7 +74,7 @@ for (const [job, command] of fullCommands) {
   });
 }
 for (const job of products)
-  registry.push({
+  obligations.push({
     job,
     suite: null,
     shard: null,
@@ -77,17 +84,20 @@ for (const job of products)
     reason: "never-introduced",
   });
 
-const obligations = registry.flatMap((item) => {
-  const parts = z.literal([1, 2, 4]).parse(execution[item.job]?.shards ?? 1);
-  if (parts === 1) return [item];
-  if (item.job !== "tests" || parts > item.files.length) throw Error();
-  return Array.from({ length: parts }, (_, index) => ({
-    ...item,
-    shard: index + 1,
-    files: item.files.filter((_, offset) => offset % parts === index),
-    artifact: item.job + "-" + (index + 1) + ".json",
-  }));
-});
+export function partition<T extends ExpectedJob>(jobs: T[]): T[] {
+  return jobs.flatMap((item) => {
+    const parts = z.literal([1, 2, 4]).parse(execution[item.job]?.shards ?? 1);
+    if (!item.required || parts === 1) return [item];
+    if (item.job !== "tests" || parts > item.files.length) throw Error();
+    return Array.from({ length: parts }, (_, index) => ({
+      ...item,
+      shard: index + 1,
+      files: item.files.filter((_, offset) => offset % parts === index),
+      artifact: item.job + "-" + (index + 1) + ".json",
+    }));
+  });
+}
+const localPlan = partition(obligations);
 
 export const manifest = z.strictObject({
   version: z.literal(1),
@@ -95,32 +105,39 @@ export const manifest = z.strictObject({
   candidate,
   obligations: z
     .array(obligation)
-    .refine((items) => isDeepStrictEqual(items, obligations)),
+    .refine((items) => isDeepStrictEqual(items, localPlan)),
 });
 // A provider may partition a suite. Rebuild the expected identities from
 // the registry and require every registered file exactly once.
-export const gateManifest = manifest.extend({
-  obligations: z.array(obligation).refine((items) => {
-    const expected = registry.flatMap((job) => {
-      const parts = items.filter((item) => item.job === job.job);
-      if (!job.suite || parts.length < 2) return [job];
-      if (
-        parts.some((part) => !part.files.length) ||
-        !isDeepStrictEqual(
-          parts.flatMap((part) => part.files).sort(),
-          [...job.files].sort(),
-        )
+export function matchesObligations(
+  items: readonly ExpectedJob[],
+  registry: readonly ExpectedJob[],
+): boolean {
+  const expected = registry.flatMap((job) => {
+    const parts = items.filter((item) => item.job === job.job);
+    if (!job.required || !job.suite || parts.length < 2) return [job];
+    if (
+      parts.some((part) => !part.files.length) ||
+      !isDeepStrictEqual(
+        parts.flatMap((part) => part.files).sort(),
+        [...job.files].sort(),
       )
-        return [job];
-      return parts.map(({ files }, index) => ({
-        ...job,
-        files,
-        shard: index + 1,
-        artifact: job.job + "-" + (index + 1) + ".json",
-      }));
-    });
-    return isDeepStrictEqual(items, expected);
-  }),
+    )
+      return [job];
+    return parts.map(({ files }, index) => ({
+      ...job,
+      files,
+      shard: index + 1,
+      artifact: job.job + "-" + (index + 1) + ".json",
+    }));
+  });
+  return isDeepStrictEqual(items, expected);
+}
+
+export const gateManifest = manifest.extend({
+  obligations: z
+    .array(obligation)
+    .refine((items) => matchesObligations(items, obligations)),
 });
 
 const count = z.int().nonnegative();
@@ -146,67 +163,79 @@ const common = {
   durationMs: count,
   counts: counts.nullable(),
 };
-const report = z.discriminatedUnion("outcome", [
-  z.strictObject({
-    ...common,
-    outcome: z.literal("passed"),
-    reason: z.literal("completed"),
-  }),
-  z.strictObject({
-    ...common,
-    outcome: z.literal("failed"),
-    reason: z.enum([
-      "nonzero-exit",
-      "required-capability-missing",
-      "empty-suite",
-    ]),
-  }),
-  z.strictObject({
-    ...common,
-    outcome: z.literal("cached"),
-    reason: z.literal("cache-hit"),
-  }),
-  z.strictObject({
-    ...common,
-    outcome: z.literal("not_affected"),
-    reason: z.literal("outside-scope"),
-  }),
-  z.strictObject({
-    ...common,
-    outcome: z.literal("intentionally_skipped"),
-    reason: z.literal("never-introduced"),
-  }),
-  z.strictObject({
-    ...common,
-    outcome: z.literal("flaky"),
-    reason: z.literal("retry-passed"),
-  }),
-  z.strictObject({
-    ...common,
-    outcome: z.literal("infrastructure_failure"),
-    reason: z.enum([
-      "missing-runtime",
-      "invalid-report",
-      "interrupted",
-      "dependency-failed",
-      "timeout",
-    ]),
-  }),
-]);
+export function jobResult<T extends z.ZodRawShape>(common: T) {
+  return z.discriminatedUnion("outcome", [
+    z.strictObject({
+      ...common,
+      outcome: z.literal("passed"),
+      reason: z.literal("completed"),
+    }),
+    z.strictObject({
+      ...common,
+      outcome: z.literal("failed"),
+      reason: z.enum([
+        "nonzero-exit",
+        "required-capability-missing",
+        "empty-suite",
+      ]),
+    }),
+    z.strictObject({
+      ...common,
+      outcome: z.literal("cached"),
+      reason: z.literal("cache-hit"),
+    }),
+    z.strictObject({
+      ...common,
+      outcome: z.literal("not_affected"),
+      reason: z.literal("outside-scope"),
+    }),
+    z.strictObject({
+      ...common,
+      outcome: z.literal("intentionally_skipped"),
+      reason: z.literal("never-introduced"),
+    }),
+    z.strictObject({
+      ...common,
+      outcome: z.literal("flaky"),
+      reason: z.literal("retry-passed"),
+    }),
+    z.strictObject({
+      ...common,
+      outcome: z.literal("infrastructure_failure"),
+      reason: z.enum([
+        "missing-runtime",
+        "invalid-report",
+        "interrupted",
+        "dependency-failed",
+        "timeout",
+      ]),
+    }),
+  ]);
+}
 
-export function evidenceFor(expected: typeof obligations): typeof report {
+const report = jobResult(common);
+
+type ExpectedJob = z.infer<typeof obligation> | SelectedJob;
+
+export function evidenceFor(expected: readonly ExpectedJob[]): typeof report {
   return report.refine((record) => {
     const job = expected.find(
       (item) => item.job === record.job && item.shard === record.shard,
     );
     if (!job || job.suite !== record.suite) return false;
     const { counts: observed, outcome } = record;
+    if (job.reason === "outside-scope")
+      return !job.required && outcome === "not_affected" && observed === null;
     if (!job.required)
-      return outcome === "intentionally_skipped" && observed === null;
-    if (outcome === "intentionally_skipped") return false;
+      return (
+        job.reason === "never-introduced" &&
+        outcome === "intentionally_skipped" &&
+        observed === null
+      );
+    if (outcome === "intentionally_skipped" || outcome === "not_affected")
+      return false;
     if (
       outcome === "infrastructure_failure" ||
-      outcome === "not_affected" ||
       record.reason === "required-capability-missing"
     )
       return observed === null;
@@ -236,16 +265,24 @@ export function evidenceFor(expected: typeof obligations): typeof report {
   });
 }
 
-export const evidence = evidenceFor(obligations);
+export const evidence = evidenceFor(localPlan);
 
-function git(...args: string[]) {
-  const result = Bun.spawnSync(["/usr/bin/git", ...args], {
-    env: {
-      PATH: "/usr/bin:/bin",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
+type Result = z.infer<typeof evidence>;
+export type Verdict<T extends Result = Result> = T extends Result
+  ? Pick<T, "outcome" | "reason" | "counts">
+  : never;
+
+export function git(...args: string[]): string {
+  const result = Bun.spawnSync(
+    ["/usr/bin/git", "--no-replace-objects", ...args],
+    {
+      env: {
+        PATH: "/usr/bin:/bin",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
     },
-  });
+  );
   if (result.exitCode !== 0) throw Error();
   return new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(
     result.stdout,
@@ -274,11 +311,11 @@ export function currentCandidate(): z.infer<typeof candidate> {
   return candidate.parse({ head, files: hash.digest("hex") });
 }
 
-export function fullPlan(): z.infer<typeof manifest> {
+export function fullPlan(run: string = randomUUID()): z.infer<typeof manifest> {
   return manifest.parse({
     version: 1,
-    run: randomUUID(),
+    run,
     candidate: currentCandidate(),
-    obligations,
+    obligations: localPlan,
   });
 }
