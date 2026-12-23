@@ -9,6 +9,8 @@ const requiredFiles = {
     "tools/bootstrap.test.ts",
     "tools/ci/fast.test.ts",
     "tools/ci/full.test.ts",
+    "tools/ci/offline.test.ts",
+    "tools/ci/supply-chain.test.ts",
   ],
   loop: [
     "tools/loop/authority.test.ts",

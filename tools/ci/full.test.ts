@@ -49,7 +49,12 @@ function project() {
     `import { expect, test } from "bun:test";
 test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeGreaterThan(0));`,
   );
-  for (const name of ["tools/ci/fast.test.ts", "tools/bootstrap.test.ts"])
+  for (const name of [
+    "tools/ci/fast.test.ts",
+    "tools/bootstrap.test.ts",
+    "tools/ci/offline.test.ts",
+    "tools/ci/supply-chain.test.ts",
+  ])
     writeFileSync(file(name), "// separate required suite\n");
   expect(run("git", "init", "-q").exitCode).toBe(0);
   expect(run("git", "add", ".").exitCode).toBe(0);
@@ -97,6 +102,8 @@ test("check:full declares the candidate, tests and absent products before execut
       "tools/bootstrap.test.ts",
       "tools/ci/fast.test.ts",
       "tools/ci/full.test.ts",
+      "tools/ci/offline.test.ts",
+      "tools/ci/supply-chain.test.ts",
     ],
     artifact: "tests.json",
     required: true,
