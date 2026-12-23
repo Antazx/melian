@@ -4,7 +4,7 @@ import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
 import { fullCommands, commandDirectory } from "./commands";
 
-const products = ["local-filter", "static-demo"] as const;
+export const products = ["local-filter", "static-demo"] as const;
 const requiredFiles = {
   root: [
     "tools/bootstrap.test.ts",
@@ -188,7 +188,9 @@ function git(...args: string[]) {
     },
   });
   if (result.exitCode !== 0) throw Error();
-  return new TextDecoder("utf8", { fatal: true }).decode(result.stdout);
+  return new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(
+    result.stdout,
+  );
 }
 
 export function currentCandidate(): z.infer<typeof candidate> {

@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import type { z } from "zod";
 import { fullCommands, commandDirectory } from "./commands";
 import { parseJUnit } from "./junit";
-import { currentCandidate, evidence, fullPlan } from "./manifest";
+import { currentCandidate, evidence, fullPlan, products } from "./manifest";
 
 type Result = z.infer<typeof evidence>;
 type Verdict<T extends Result = Result> = T extends Result
@@ -25,8 +25,7 @@ function execute(
   home: string,
 ): Verdict {
   const command = fullCommands.find(([id]) => id === job);
-  if (!command && job !== "local-filter" && job !== "static-demo")
-    throw Error();
+  if (!command && !products.some((product) => product === job)) throw Error();
   if (!command)
     return {
       outcome: "intentionally_skipped",

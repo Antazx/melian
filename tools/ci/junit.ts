@@ -5,6 +5,14 @@ import { counts } from "./manifest";
 // Ask the system XML parser for numeric results only. Never return names,
 // diagnostics, paths or failure details from the untrusted report.
 const valid = `/testsuites[@name='bun test'] and
+ not(//testsuites/@*[not(name()='name' or name()='tests' or name()='assertions' or
+   name()='failures' or name()='skipped' or name()='time')]) and
+ not(//testsuite/@*[not(name()='name' or name()='file' or name()='tests' or
+   name()='assertions' or name()='failures' or name()='skipped' or
+   name()='time' or name()='hostname')]) and
+ not(//testcase/@*[not(name()='name' or name()='classname' or name()='time' or
+   name()='file' or name()='line' or name()='assertions')]) and
+ not(//failure/@*[name()!='type'] | //skipped/@*) and
  not(//text()[normalize-space()]) and
  not(//testsuites/*[not(self::testsuite)]) and
  not(//testsuite/*[not(self::testsuite or self::testcase)]) and

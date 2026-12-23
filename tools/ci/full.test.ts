@@ -303,6 +303,10 @@ test("JUnit must be complete and agree with the individual cases, suites and tot
     xml.replace('tests="1"', 'tests="2"'),
     xml.replaceAll('tests="1"', 'tests="2"'),
     xml.replaceAll('failures="0"', 'failures="1"'),
+    xml.replace("<testsuites ", '<testsuites errors="1" '),
+    xml.replace("<testsuite ", '<testsuite errors="1" '),
+    xml.replace("<testcase ", '<testcase status="notrun" '),
+    xml.replace("<testcase ", '<testcase extra="unexpected" '),
     xml.replace("<testcase ", "<other "),
     xml.replace(
       "<testsuites ",
