@@ -68,6 +68,35 @@ and 3.34 seconds with default concurrency. A clean installation from
 cached archives took 4.05 seconds separately. These measurements cover
 development tooling only. Linux is unverified.
 
+## Offline validation on macOS ARM64
+
+Use a clean checkout without credentials or local dotenv files. First
+provision the root tools with `/bin/sh ./bootstrap.sh` as described above.
+Disconnect from the network if desired. From a normal terminal, run
+
+```sh
+/bin/sh ./verify-offline.sh
+```
+
+The verifier creates a fresh temporary home and starts a new process with
+an empty environment except for local paths and offline settings. macOS
+`sandbox-exec` denies network operations for that process and its descendants.
+The probe must observe `EPERM` when connecting to numeric loopback on TCP
+port 1. A timeout or connection refusal does not qualify. The same sandbox
+then checks the local package inventory and runs `check:fast`. No download
+or account is needed. A missing runtime, required package, local tool or
+unavailable sandbox produces an infrastructure error (exit 2). Reprovision
+in a clean tree if assets are missing. Check failures propagate to the caller.
+
+On macOS ARM64 the probe observed `EPERM` and all seven fast checks passed
+in 3.65 seconds on the initial four-test suite. This measures a cold process
+with an empty home. It does not flush the OS file cache, trace every attempted
+connection or isolate arbitrary code from the filesystem. Use a trusted
+checkout. This exercise excludes the independent loop suite, which starts
+its own sandbox, real inference, delivery and hosted checks. The command
+reports external evidence as unavailable. Exit zero covers local checks
+only. A required external check still needs current verified evidence.
+
 ## License
 
 Melian is licensed under the [Apache License 2.0](LICENSE).
