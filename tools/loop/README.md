@@ -1,4 +1,4 @@
-# Supervised mission, recovery and emergency controls (#24–27, #29)
+# Supervised mission, recovery and emergency controls (#24–29)
 
 Use a trusted runner checkout separate from the target clone. Run commands
 from this directory with a trusted PATH, HOME, Git configuration and gh
@@ -143,9 +143,10 @@ from the parent and ADRs. No dependency is permitted in this pilot.
 }
 ```
 
-Allow 1–64 literal relative paths, 1–7200 seconds of cumulative Codex runtime
-and 1–10 functional attempts including corrections. Git, tracker checks and
-time between invocations are outside that timer. The approved policy, runner
+Allow 1–64 literal relative paths, 1–7200 seconds of cumulative worker and
+review time and 1–10 functional attempts including corrections. The review
+timer includes local Git inspection and parallel review wall time. Tracker
+reads and time between invocations are excluded. The approved policy, runner
 and skill contents are fingerprinted. A changed scope stops work. Do not
 change the policy under an active mission.
 
@@ -210,6 +211,97 @@ monetary cost are unavailable. Status is a local checkpoint.
 ./loop implement MISSION_UUID /absolute/path/to/clone --supervised diagnose
 ./loop implement MISSION_UUID /absolute/path/to/clone --supervised correct CANDIDATE_SHA 'Sanitized finding'
 ```
+
+## Validate and review one commit (#28)
+
+Add a reviewed `review` object **inside** the private `implementation` grant
+before start. Include `review` in the permission list if using one. Inventory
+the actual local project checks and applicable repository requirements.
+The following synthetic example uses a one-item acceptance checklist.
+
+```json
+{
+  "risk": "ordinary",
+  "minimumReviewers": 1,
+  "checks": [
+    {"path":"verify.sh","criteria":[1]},
+    {"path":"future.sh","criteria":[1],"bootstrap":true}
+  ]
+}
+```
+
+Each path names a tracked POSIX shell validation in the target. The runner
+executes it read-only as `/bin/sh ./verify.sh BASE_SHA CANDIDATE_SHA`, with
+fresh scratch space and no network, credentials or runner dependencies.
+Adapt actual project commands to this contract before authorizing them.
+A successful command exits zero and emits only a JSON object such as
+`{"base":"BASE_SHA","candidate":"CANDIDATE_SHA","criteria":[1],"result":"passed"}`
+using the supplied full SHAs. Criteria are one-based in issue order.
+A failing, empty, missing or mismatched result blocks the candidate.
+Only an explicitly deferred script with no history can be unavailable.
+Every criterion still needs a passing local check. The pilot checks the
+contents and executable mode of each regular file against the Git tree
+before and after review. Links, checkout filters that change bytes and
+untracked or ignored dependencies are unsupported. For the offline compiler
+test only, the fixture versions copies of Bun and TypeScript in a disposable
+repository. No compiler or dependency is added to Melian. A clean target
+must supply its own verified tools before a live bootstrap trial. The project owns the
+checks. The runner validates their output and independently reviews changes
+to checks. A script can misrepresent its work, so inspect its implementation.
+
+After confirming the local commit, run the following command.
+
+```sh
+./loop review MISSION_UUID /absolute/path/to/clone --supervised
+```
+
+The runner rejects unresolved implementation gaps. For ordinary work a new
+read-only Codex process receives the full diff, issue, decisions and rules
+and returns separate standards and specification reports. Set `risk` to
+`architecture`, `security`, `privacy`, `critical-ci` or `permissions` for
+sensitive work. The runner dispatches the two axes of `$code-review` in
+parallel. A stricter local minimum up to six adds reviewers covering both
+axes. Each gets a separate scratch HOME and a unique request ID. The
+implementer cannot submit a review. Independence here means fresh processes
+and contexts, with no assurance about distinct human or provider accounts.
+
+Declare risk in the trusted policy even when the change looks small.
+Permissions and critical CI changes always require protected review. Diff
+and path heuristics can raise the minimum and flag changed controls,
+weakened checks or exclusions. They cannot establish semantic safety.
+Review the full diff. A `protected` result requires separate operator
+inspection of the controls. Only after explicit authorization for the
+printed base and candidate, repeat the review with the following arguments.
+
+```sh
+./loop review MISSION_UUID /absolute/path/to/clone --supervised --approve-controls BASE_SHA CANDIDATE_SHA
+```
+
+A missing or invalid report leaves the review incomplete. On a rejection
+or check failure, follow `supervised-implementation` with the original
+`implement ... --supervised` command. The engine returns the finding codes
+and affected criterion numbers to `$loop-implement`. Confirm a new tree
+and repeat review. Each reviewer must explicitly report resolution of
+every open finding on the assigned axes. Each finding has a distinct local
+ID, even if its category and criterion repeat. A transport outage after review
+preserves rejections and discards approval. Review time and assignments
+remain visible after a timeout or transport failure. All obligations
+and reviewer assignments run again. Base drift requires operator inspection
+and a fresh authorized scope. Preserve the existing worktree.
+
+`reviewed` records only the last successful local assessment. Status is
+historical. Recheck the exact base and candidate before publication.
+GitHub approvals and hosted checks remain unverified. Local review does
+not authorize remote operations or satisfy any GitHub review requirement.
+
+A paused or interrupted review requires manual resume. The CLI waits for
+exclusive access to the worker lock during reconciliation. Run resume
+again if the supervisors are still exiting. The runner verifies the exact
+candidate, retains unresolved findings and requires fresh reports. Each
+validated rejection is recorded immediately, even while another reviewer
+is running. A rejection survives a CLI crash and requires correction. Never
+use `--reviewed-edits` for a review. For abrupt CLI loss, the budget includes
+downtime until reconciliation. Honor `retryAt` after transport failures.
 
 ## Manual control and recovery (#29)
 
@@ -296,7 +388,7 @@ migrate or grant execution to earlier snapshots.
 The private directory and policy must belong to the runner user and exclude
 group and other access. Optional `permissions` in policy.json narrows the
 existing supervised commands. For example, `["claim","implement"]` excludes
-diagnosis and commit. An empty list denies all four. An implementation grant
+diagnosis and commit. An empty list denies all five, including review. An implementation grant
 is still required for every operation after preparation. Set
 `MELIAN_LOOP_READ_ONLY=1` to veto mission work at runtime. Supplying any
 value denies these operations. The operator can always stop the runner.
@@ -333,6 +425,17 @@ Reports can signal an incident with a strict object such as
 `{"kind":"incident","reason":"secret-exposure"}`. Other codes are
 `tampering` and `unauthorized-effect`. Invalid worker reports suspend work.
 No command authorizes publication or accepts shell instructions as grants.
+
+### Delivery review (#28)
+
+Run the pinned Bun binary with `test review.test.ts` from this directory.
+The CLI tests use real Git commits and shell checks with simulated GitHub
+and Codex processes. They exercise both review paths, stale and incomplete
+reports, disappeared checks, correction and protected review. No live pilot,
+provider cost, hosted CI or publishing action is measured by these tests.
+Keep the runner internal and supervised under [ADR 0009](../../docs/adr/0009-keep-development-tools-extractable.md).
+There is still one project and one implementation at a time. Reconsider
+extraction at the next delivery and test recovery around publication next.
 
 ### Delivery review (#29)
 

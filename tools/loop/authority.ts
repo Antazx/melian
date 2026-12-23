@@ -103,12 +103,16 @@ export function clearTrackerWait(): void {
   db.run("DELETE FROM tracker_wait");
 }
 
-export function workerLock(): Database {
+export function workerLock(shared = false): Database {
   const path = join(directory, "worker.lock.sqlite");
   const info = lstatSync(path, { throwIfNoEntry: false });
   if (info && (!info.isFile() || info.nlink !== 1)) throw Error();
   const lock = new Database(path, { create: true });
-  lock.run("BEGIN IMMEDIATE");
+  // Review supervisors may coexist. Recovery and editing need exclusive access.
+  if (shared) {
+    lock.run("BEGIN");
+    lock.query("SELECT count(*) FROM sqlite_master").get();
+  } else lock.run("BEGIN EXCLUSIVE");
   return lock;
 }
 
@@ -205,14 +209,20 @@ export function reactivate(
   })();
 }
 
-export const operation = z.enum(["claim", "implement", "diagnose", "commit"]);
+export const operation = z.enum([
+  "claim",
+  "implement",
+  "diagnose",
+  "commit",
+  "review",
+]);
 const sha = z.string().regex(/^[0-9a-f]{40}$/);
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const entry = z.strictObject({
   mission: z.uuid(),
   ticket: z.literal(project.issue),
   target: z.literal(project.repository),
-  executor: z.enum(["runner", "implementer", "diagnostician"]),
+  executor: z.enum(["runner", "implementer", "diagnostician", "reviewer"]),
   operation: z.enum([
     ...operation.options,
     "start",
@@ -245,6 +255,8 @@ const entry = z.strictObject({
     "prepared",
     "proposed",
     "implemented",
+    "reviewed",
+    "review-blocked",
     "diagnosed",
     "handoff",
     "stopped",
@@ -292,7 +304,11 @@ export function recordDecision(
   outcome: Entry["outcome"],
   evidence = record.requirements,
 ): void {
-  const roles = { implement: "implementer", diagnose: "diagnostician" };
+  const roles = {
+    review: "reviewer",
+    implement: "implementer",
+    diagnose: "diagnostician",
+  };
   const event = entry.parse({
     mission: record.id,
     ticket: record.issue,
@@ -302,7 +318,7 @@ export function recordDecision(
     evidence,
     operation: action,
     executor:
-      action === "diagnose" || action === "implement"
+      action === "diagnose" || action === "implement" || action === "review"
         ? roles[action]
         : "runner",
     decision: reason === "validated" ? "allow" : "deny",

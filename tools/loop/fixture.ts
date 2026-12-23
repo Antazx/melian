@@ -2,6 +2,7 @@ import { z } from "zod";
 import { afterEach, expect } from "bun:test";
 import {
   realpathSync,
+  cpSync,
   readFileSync,
   mkdtempSync,
   mkdirSync,
@@ -97,6 +98,15 @@ echo "$*" >> "$HOME/calls"
 if test -f "$HOME/switch-user" && test "$*" = "api --hostname github.com --method GET ${issue}/dependencies/blocked_by --paginate --slurp"; then echo '{"login":"other"}' > "$HOME/reply-0"; fi
 case "$*" in
 "api --hostname github.com --method GET user")
+  if test -f "$HOME/offline-after-review"; then
+    for request in "$HOME"/.codex/worktrees/*/review-*/request; do
+      if test -f "$request"; then
+        mv "$HOME/offline-after-review" "$HOME/recovered"
+        echo "network is unreachable" >&2
+        exit 1
+      fi
+    done
+  fi
   if test -f "$HOME/offline"; then echo "dial tcp: lookup api.github.com: no such host" >&2; exit 1; fi
   if test -f "$HOME/rejected"; then echo '{"status":"403"}'; exit 1; fi
   for marker in "$HOME"/.codex/worktrees/*/worker/mutate; do
@@ -147,6 +157,8 @@ export function pilot(
   implementation?: unknown,
   permissions?: string[],
   title = "Bootstrap",
+  validation?: string,
+  withCompiler = false,
 ) {
   const { run, home, target, start, env, ticket, branch, owned } = fixture(
     { title },
@@ -165,6 +177,20 @@ export function pilot(
   const remote = join(home, "remote");
   git(home, "init", "-b", "develop", remote);
   writeFileSync(join(remote, "base"), "integrated");
+  if (withCompiler) {
+    // Model an offline, versioned project toolchain in the disposable repository only.
+    cpSync(process.execPath, join(remote, "bun"));
+    cpSync(
+      join(import.meta.dir, "node_modules/typescript"),
+      join(remote, "typescript"),
+      { recursive: true },
+    );
+    git(remote, "add", "bun", "typescript");
+  }
+  if (validation !== undefined) {
+    writeFileSync(join(remote, "verify.sh"), validation);
+    git(remote, "add", "verify.sh");
+  }
   git(remote, "add", "base");
   git(
     remote,
@@ -184,6 +210,12 @@ export function pilot(
 set -eu
 echo "$*" >> "$HOME/git-calls"
 case " $* " in
+*" ls-tree "*)
+ if test -f "$HOME/slow-final"; then
+   for request in "$HOME"/.codex/worktrees/*/review-*/request; do
+     if test -f "$request"; then sleep 3; fi
+   done
+ fi;;
 *" fetch "*)
  test ! -f "$HOME/fail-fetch" || exit 1
  exec /usr/bin/git -c "url.file://$HOME/remote.insteadOf=https://github.com/Antazx/melian.git" "$@";;
@@ -227,4 +259,25 @@ exec /usr/bin/git "$@"`,
     resume,
     signal,
   };
+}
+
+// Move only the disposable CLI process's clock. Production has no clock override.
+export function runAt(
+  p: Pick<ReturnType<typeof pilot>, "home" | "env">,
+  now: number,
+  ...args: string[]
+) {
+  const clock = join(p.home, "clock.ts");
+  writeFileSync(clock, "Date.now=()=>" + now);
+  return Bun.spawnSync(
+    [
+      process.execPath,
+      "--no-install",
+      "--preload",
+      clock,
+      "mission.ts",
+      ...args,
+    ],
+    { env: p.env },
+  );
 }

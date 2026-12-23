@@ -14,6 +14,8 @@ import {
   progress,
   TrackerUnavailable,
 } from "./implementation";
+import { reviewInstructions } from "./review";
+
 import {
   protect,
   damaged,
@@ -223,11 +225,13 @@ function grants() {
       implementation,
       permissions,
       instructions,
+      reviewInstructions,
       ...["git", "gh"].map((name) =>
         readFileSync(join(import.meta.dir, "worker-bin", name), "utf8"),
       ),
       readFileSync(join(import.meta.dir, "recovery.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "implementation.ts"), "utf8"),
+      readFileSync(join(import.meta.dir, "review.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "authority.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "isolation.ts"), "utf8"),
       readFileSync(import.meta.path, "utf8"),
@@ -383,7 +387,7 @@ function assign(
   return assignment.safeParse(reply).success ? "accepted" : "contested";
 }
 
-function exclusive<T>(action: () => T): T {
+async function exclusive<T>(action: () => T | Promise<T>): Promise<T> {
   // A separate SQLite writer lock survives checkpoint commits and is released on process death.
   const lockFile = join(directory, "claim.lock.sqlite");
   const lockInfo = lstatSync(lockFile, { throwIfNoEntry: false });
@@ -393,23 +397,25 @@ function exclusive<T>(action: () => T): T {
   });
   lock.run("BEGIN IMMEDIATE");
   try {
-    return action();
+    return await action();
   } finally {
     lock.run("ROLLBACK");
   }
 }
 
-function writeMission<T>(action: (db: Database) => T): T {
+async function writeMission<T>(
+  action: (db: Database) => T | Promise<T>,
+): Promise<T> {
   using db = new Database(file, { readwrite: true });
   integrity(db);
   protect(db);
   try {
-    return action(db);
+    return await action(db);
   } finally {
     backup(db);
   }
 }
-function withLock<T>(action: (db: Database) => T): T {
+function withLock<T>(action: (db: Database) => T | Promise<T>): Promise<T> {
   return exclusive(() => writeMission(action));
 }
 
@@ -488,7 +494,7 @@ function reconcileClaim(
   return status(record, "prepared");
 }
 
-function runOperation(db: Database, args: string[]) {
+async function runOperation(db: Database, args: string[]) {
   const [command, issueArgument, target, ...rest] = args;
 
   const { record, phase } = load(db);
@@ -541,7 +547,7 @@ function runOperation(db: Database, args: string[]) {
     }
     if (
       phase !== "prepared" ||
-      (command !== "implement" && command !== "commit")
+      (command !== "implement" && command !== "commit" && command !== "review")
     )
       throw Error();
     const offline =
@@ -574,7 +580,7 @@ function runOperation(db: Database, args: string[]) {
         specification: observed.issue.body,
       };
     }
-    const result = execute(
+    const result = await execute(
       db,
       root,
       record,
@@ -589,12 +595,14 @@ function runOperation(db: Database, args: string[]) {
     const outcome = result.reason;
     if (
       outcome === "running" ||
+      outcome === "reviewing" ||
       outcome === "committing" ||
       outcome === "staging"
     )
       throw Error();
     const completed = [
       "implemented",
+      "reviewed",
       "proposed",
       "diagnosed",
       "handoff",
@@ -606,7 +614,9 @@ function runOperation(db: Database, args: string[]) {
       action,
       authorized || completed ? "validated" : "invalid",
       outcome,
-      result.tree ?? result.candidate,
+      action === "review"
+        ? result.candidate
+        : (result.tree ?? result.candidate),
     );
     return { ...status(record, phase), ...result };
   } catch (error) {
@@ -750,7 +760,7 @@ function latestBackup() {
   });
 }
 
-function main() {
+async function main() {
   process.umask(0o077);
   const [command, issueArgument, target, ...rest] = process.argv.slice(2);
   for (let path = directory; path !== dirname(path); path = dirname(path)) {
@@ -768,7 +778,7 @@ function main() {
   if (command === "emergency-stop" && issueArgument === undefined) {
     const stopped = suspend("emergency-stop");
     if (existing && !damaged()) {
-      writeMission((db) =>
+      await writeMission((db) =>
         recordDecision(
           db,
           load(db).record,
@@ -786,9 +796,9 @@ function main() {
     issueArgument &&
     target === undefined
   ) {
-    return exclusive(() => {
+    return exclusive(async () => {
       if (!damaged()) {
-        writeMission((db) =>
+        await writeMission((db) =>
           recordDecision(db, load(db).record, "recover", "invalid", "blocked"),
         );
         throw Error();
@@ -917,7 +927,7 @@ function main() {
   return record;
 }
 try {
-  console.log(JSON.stringify(main()));
+  console.log(JSON.stringify(await main()));
 } catch {
   console.error("mission unavailable or ineligible");
   process.exitCode = 1;

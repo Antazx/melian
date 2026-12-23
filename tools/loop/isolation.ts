@@ -1,20 +1,84 @@
-import { guard, workerLock } from "./authority";
+import { guard, rejectIncident, workerLock } from "./authority";
 import { z } from "zod";
 import {
   accessSync,
   constants,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   realpathSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 
 // No fallback to a PATH-only sandbox. Pass paths as parameters, never as profile source.
-function isolatedWorker(path: string, files: string[], diagnose: boolean) {
+const dispatch = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("worker"),
+    diagnose: z.boolean(),
+    files: z.array(z.string()).max(64),
+  }),
+  z.strictObject({ kind: z.literal("review") }),
+  z.strictObject({
+    kind: z.literal("check"),
+    candidate: z.string().regex(/^[0-9a-f]{40}$/),
+    script: z.string().min(1),
+  }),
+]);
+type Dispatch = z.infer<typeof dispatch>;
+export async function runIsolated(
+  path: string,
+  base: string,
+  prompt: string,
+  timeout: number,
+  job: Dispatch,
+) {
+  guard();
+  const child = Bun.spawn(
+    [process.execPath, "--no-install", join(import.meta.dir, "isolation.ts")],
+    {
+      stdin: Buffer.from(
+        JSON.stringify({
+          parent: process.pid,
+          path,
+          base,
+          prompt,
+          timeout,
+          job,
+        }),
+      ),
+      stderr: "ignore",
+      stdout: "pipe",
+    },
+  );
+  const [exitCode, stdout] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+  ]);
+  let value: unknown;
+  try {
+    value = JSON.parse(stdout);
+  } catch {
+    // Callers distinguish missing evidence from invalid reports by role.
+    value = undefined;
+  }
+  const warning = z
+    .strictObject({
+      kind: z.literal("incident"),
+      reason: z.enum(["secret-exposure", "tampering", "unauthorized-effect"]),
+    })
+    .safeParse(value);
+  if (warning.success) rejectIncident(warning.data.reason);
+  return { exitCode, value, empty: !stdout.trim() };
+}
+
+function isolatedWorker(path: string, job: Dispatch) {
   if (process.platform !== "darwin") throw Error();
-  const executable = Bun.which("codex");
+  const executable = job.kind === "check" ? "/bin/sh" : Bun.which("codex");
   if (!executable) throw Error();
-  const home = join(dirname(path), "worker");
+  const home =
+    job.kind === "worker"
+      ? join(dirname(path), "worker")
+      : mkdtempSync(join(dirname(path), job.kind + "-"));
   if (!lstatSync(home, { throwIfNoEntry: false }))
     mkdirSync(home, { mode: 0o700 });
   const info = lstatSync(home);
@@ -33,8 +97,8 @@ function isolatedWorker(path: string, files: string[], diagnose: boolean) {
     TOOLS: join(import.meta.dir, "node_modules"),
   };
   const writes: string[] = [];
-  if (!diagnose) {
-    for (const [index, file] of files.entries()) {
+  if (job.kind === "worker" && !job.diagnose) {
+    for (const [index, file] of job.files.entries()) {
       const dest = join(path, file);
       const info = lstatSync(dest, { throwIfNoEntry: false });
       if (
@@ -54,7 +118,7 @@ function isolatedWorker(path: string, files: string[], diagnose: boolean) {
       (literal "/") (literal "/private/var/select/sh")
       (subpath "/System/Volumes/Preboot/Cryptexes/OS") (subpath "/private/var/db/dyld")
       (literal (param "EXEC")) (subpath (param "TREE"))
-      (subpath (param "GUARDS")) (subpath (param "TOOLS"))
+      (subpath (param "GUARDS")) ${job.kind === "check" ? "" : '(subpath (param "TOOLS"))'}
       (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/lib")
       (subpath "/System/Library") (literal "/dev/urandom") (literal "/dev/random"))
     (allow file-read* file-write* (subpath (param "HOME")) (literal "/dev/null"))
@@ -77,12 +141,11 @@ function isolatedWorker(path: string, files: string[], diagnose: boolean) {
 // The CLI can die while waiting. Keep the process group under a separate
 // trusted supervisor that also notices loss of its parent.
 async function supervise(): Promise<number> {
-  const { parent, path, files, diagnose, base, prompt, timeout } = z
+  const { parent, path, job, base, prompt, timeout } = z
     .strictObject({
       parent: z.int().positive(),
       path: z.string().min(1),
-      files: z.array(z.string()).max(64),
-      diagnose: z.boolean(),
+      job: dispatch,
       base: z.string().regex(/^[0-9a-f]{40}$/),
       prompt: z.string(),
       timeout: z.int().positive(),
@@ -95,37 +158,40 @@ async function supervise(): Promise<number> {
     accessSync(command, constants.X_OK);
   }
   const workerPath = guards + ":/usr/bin:/bin";
-  using lock = workerLock();
-  const worker = isolatedWorker(path, files, diagnose);
+  using lock = workerLock(job.kind === "review");
+  const worker = isolatedWorker(path, job);
+  const readOnly = job.kind !== "worker" || job.diagnose;
   guard();
   if (process.ppid !== parent) throw Error();
   const child = Bun.spawn(
-    [
-      ...worker.command,
-      "exec",
-      "--ephemeral",
-      "--ignore-user-config",
-      "--no-subagents",
-      "--disable",
-      "multi_agent_v2",
-      "--disable",
-      "apps",
-      "-c",
-      'web_search="disabled"',
-      "--sandbox",
-      diagnose ? "read-only" : "workspace-write",
-      "-c",
-      "sandbox_workspace_write.network_access=false",
-      "-c",
-      'shell_environment_policy.inherit="none"',
-      "-c",
-      "shell_environment_policy.set.PATH=" + JSON.stringify(workerPath),
-      "-c",
-      "shell_environment_policy.set.MELIAN_BASE=" + JSON.stringify(base),
-      "-c",
-      'shell_environment_policy.set.GIT_ALLOW_PROTOCOL=""',
-      "-",
-    ],
+    job.kind === "check"
+      ? [...worker.command, "./" + job.script, base, job.candidate]
+      : [
+          ...worker.command,
+          "exec",
+          "--ephemeral",
+          "--ignore-user-config",
+          "--no-subagents",
+          "--disable",
+          "multi_agent_v2",
+          "--disable",
+          "apps",
+          "-c",
+          'web_search="disabled"',
+          "--sandbox",
+          readOnly ? "read-only" : "workspace-write",
+          "-c",
+          "sandbox_workspace_write.network_access=false",
+          "-c",
+          'shell_environment_policy.inherit="none"',
+          "-c",
+          "shell_environment_policy.set.PATH=" + JSON.stringify(workerPath),
+          "-c",
+          "shell_environment_policy.set.MELIAN_BASE=" + JSON.stringify(base),
+          "-c",
+          'shell_environment_policy.set.GIT_ALLOW_PROTOCOL=""',
+          "-",
+        ],
     {
       cwd: path,
       env: {

@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { test, expect } from "bun:test";
-import { pilot } from "./fixture";
+import { pilot, runAt } from "./fixture";
 import { join } from "node:path";
 import {
   writeFileSync,
@@ -63,27 +63,6 @@ function supervised(script: string) {
         .passthrough()
         .parse(JSON.parse(p.run("status").out)),
   };
-}
-
-// Move only the disposable CLI process's clock. Production has no clock override.
-function runAt(
-  p: ReturnType<typeof supervised>,
-  now: number,
-  ...args: string[]
-) {
-  const clock = join(p.home, "clock.ts");
-  writeFileSync(clock, "Date.now=()=>" + now);
-  return Bun.spawnSync(
-    [
-      process.execPath,
-      "--no-install",
-      "--preload",
-      clock,
-      "mission.ts",
-      ...args,
-    ],
-    { env: p.env },
-  );
 }
 
 const report = `echo '{"kind":"ready","checks":{"regression":"red-green","negative":"passed","types":"passed","suite":"passed","diff":"reviewed"},"acceptance":["passed"],"gaps":[]}'`;
