@@ -114,7 +114,8 @@ case "$*" in
   done
   cat "$HOME/reply-0";;
 "api --hostname github.com graphql -f query=query "*)
-  if test -f "$HOME/new-rule"; then
+  if test -f "$HOME/final-read-error" && test ! -f "$HOME/remove-obligation"; then exit 1; fi
+  if test -f "$HOME/new-rule" && test ! -f "$HOME/remove-obligation"; then
     echo '{"data":{"repository":{"ref":{"branchProtectionRule":{"requiresStatusChecks":true,"requiredStatusChecks":[{"context":"gate","app":null}]}},"nameWithOwner":"Antazx/melian","viewerPermission":"WRITE","defaultBranchRef":{"name":"main"},"branchProtectionRules":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}'
     exit 0
   fi

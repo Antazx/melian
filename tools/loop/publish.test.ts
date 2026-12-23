@@ -286,6 +286,7 @@ test("ready intent is reconciled after process loss with no second mutation", ()
 }, 30000);
 
 for (const scenario of [
+  "lost-response",
   "classic-drift",
   "workflow-rule",
   "wrong-pr",
@@ -297,20 +298,23 @@ for (const scenario of [
       const p = publication();
       expect(p.review().code).toBe(0);
       p.signal(scenario);
-      if (scenario === "wrong-pr" || scenario === "duplicate-check") {
+      if (
+        scenario === "lost-response" ||
+        scenario === "wrong-pr" ||
+        scenario === "duplicate-check"
+      ) {
         p.signal("required");
         p.signal("passed");
       }
       const first = p.publish();
       expect(first.code).toBe(1);
-      if (scenario === "workflow-rule" || scenario === "duplicate-check") {
-        p.signal("remove-obligation");
-        const second = p.publish();
-        expect(second.code).toBe(1);
-        expect(JSON.parse(second.out)).toMatchObject({
-          publication: { ci: { result: "missing" } },
-        });
-      }
+      if (scenario === "lost-response") expect(first.out).toBe("");
+      p.signal("remove-obligation");
+      const second = p.publish();
+      expect(second.code).toBe(1);
+      expect(JSON.parse(second.out)).toMatchObject({
+        publication: { ci: { result: "missing" } },
+      });
       expect(
         JSON.parse(readFileSync(join(p.home, "pr"), "utf8")),
       ).toMatchObject({ draft: true });

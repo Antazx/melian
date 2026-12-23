@@ -105,7 +105,17 @@ export function obligations(classic: z.infer<typeof classicRule>) {
         integration_id: check.app?.databaseId,
       });
   }
-  return rules;
+  const keys = rules.checks.map((check) =>
+    fingerprint(["required", check.context, check.integration_id]),
+  );
+  if (rules.workflows) keys.push(fingerprint(["required-workflows"]));
+  return { ...rules, keys: keys.sort() };
+}
+
+function fingerprint(fields: unknown[]) {
+  return new Bun.CryptoHasher("sha256")
+    .update(JSON.stringify(fields))
+    .digest("hex");
 }
 
 function report({ id, status, conclusion }: z.infer<typeof outcome>) {
@@ -120,7 +130,25 @@ export function observeCI(
   rules: ReturnType<typeof obligations>,
   prior: string[],
   seen: string[],
+  checkpoint: (evidence: z.infer<typeof hosted>) => void,
 ): z.infer<typeof hosted> {
+  const expected = [...rules.keys];
+  const observed: string[] = [];
+  const inventory: z.infer<typeof hosted> = {
+    result: "unverified",
+    expected: prior,
+    seen,
+    runs: [],
+    checks: [],
+    statuses: [],
+  };
+  // Each inventory can introduce an obligation even if the next request fails.
+  function remember() {
+    inventory.expected = [...new Set([...prior, ...expected])];
+    inventory.seen = [...new Set([...seen, ...observed])];
+    checkpoint(inventory);
+  }
+  remember();
   const workflows = githubFields({
     total_count: count,
     workflows: z.array(
@@ -136,6 +164,9 @@ export function observeCI(
       }),
     ),
   }).parse(api(repo + "/actions/workflows?per_page=100"));
+  const active = workflows.workflows.filter((w) => w.state === "active");
+  expected.push(...active.map((w) => fingerprint(["workflow", w.id])));
+  remember();
   const atHead = { ...outcome.shape, head_sha: z.literal(candidate) };
   const runs = githubFields({
     total_count: count,
@@ -149,6 +180,19 @@ export function observeCI(
       }),
     ),
   }).parse(api(repo + "/actions/runs?head_sha=" + candidate + "&per_page=100"));
+  const relevant = runs.workflow_runs.filter(
+    (run) =>
+      run.head_branch === branch &&
+      (run.event === "push" ||
+        (run.event === "pull_request" &&
+          run.pull_requests.some((pr) => pr.number === number))),
+  );
+  expected.push(
+    ...relevant.map((r) => fingerprint(["run", r.workflow_id, r.event])),
+  );
+  observed.push(...runs.workflow_runs.map((r) => "run-" + r.id));
+  inventory.runs = relevant.map(report);
+  remember();
   const commit = repo + "/commits/" + candidate;
   const checks = githubFields({
     total_count: count,
@@ -160,6 +204,12 @@ export function observeCI(
       }),
     ),
   }).parse(api(commit + "/check-runs?per_page=100"));
+  expected.push(
+    ...checks.check_runs.map((c) => fingerprint(["check", c.name, c.app?.id])),
+  );
+  observed.push(...checks.check_runs.map((c) => "check-" + c.id));
+  inventory.checks = checks.check_runs.map(report);
+  remember();
   const statuses = githubFields({
     total_count: count,
     sha: z.literal(candidate),
@@ -167,6 +217,14 @@ export function observeCI(
       githubFields({ ...status.shape, context: z.string().min(1) }),
     ),
   }).parse(api(commit + "/status?per_page=100"));
+  expected.push(
+    ...statuses.statuses.map((s) => fingerprint(["status", s.context])),
+  );
+  inventory.statuses = statuses.statuses.map(({ id, state }) => ({
+    id,
+    state,
+  }));
+  remember();
   // The pilot cannot verify truncated inventories or required organization workflows.
   if (
     workflows.total_count !== workflows.workflows.length ||
@@ -175,14 +233,6 @@ export function observeCI(
     statuses.total_count !== statuses.statuses.length
   )
     throw Error();
-  const active = workflows.workflows.filter((w) => w.state === "active");
-  const relevant = runs.workflow_runs.filter(
-    (run) =>
-      run.head_branch === branch &&
-      (run.event === "push" ||
-        (run.event === "pull_request" &&
-          run.pull_requests.some((pr) => pr.number === number))),
-  );
   const requiredMissing = rules.checks.some((rule) => {
     const app = rule.integration_id;
     return (
@@ -197,21 +247,7 @@ export function observeCI(
       )
     );
   });
-  const expected = [
-    ...(rules.workflows ? [["required-workflows"]] : []),
-    ...active.map((w) => ["workflow", w.id]),
-    ...rules.checks.map((r) => ["required", r.context, r.integration_id]),
-    ...checks.check_runs.map((c) => ["check", c.name, c.app?.id]),
-    ...statuses.statuses.map((s) => ["status", s.context]),
-    ...relevant.map((r) => ["run", r.workflow_id, r.event]),
-  ].map((item) =>
-    new Bun.CryptoHasher("sha256").update(JSON.stringify(item)).digest("hex"),
-  );
   const records = [...relevant, ...checks.check_runs];
-  const observed = [
-    ...relevant.map((run) => "run-" + run.id),
-    ...checks.check_runs.map((check) => "check-" + check.id),
-  ];
   const missing =
     relevant.length !== runs.workflow_runs.length ||
     seen.some((id) => !observed.includes(id)) ||
@@ -250,12 +286,5 @@ export function observeCI(
     if (!records.length && !statuses.statuses.length) return "unavailable";
     return "passed";
   }
-  return hosted.parse({
-    result: result(),
-    expected: [...new Set([...prior, ...expected])],
-    seen: [...new Set([...seen, ...observed])],
-    runs: relevant.map(report),
-    checks: checks.check_runs.map(report),
-    statuses: statuses.statuses.map(({ id, state }) => ({ id, state })),
-  });
+  return hosted.parse({ ...inventory, result: result() });
 }

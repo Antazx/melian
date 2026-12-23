@@ -338,6 +338,7 @@ export function publish(ctx: Context): Checkpoint {
   // A prior successful poll is historical until every hosted read succeeds again.
   if (state.ci) save({ ...state, ci: { ...state.ci, result: "unverified" } });
   const rules = obligations(checkBranchAccess(branch));
+  const pull = state;
   const ci = observeCI(
     path,
     branch,
@@ -346,12 +347,15 @@ export function publish(ctx: Context): Checkpoint {
     rules,
     state.ci?.expected ?? state.previous?.expected ?? [],
     state.ci?.seen ?? [],
+    (evidence) => save({ ...pull, previous: undefined, ci: evidence }),
   );
   state = { ...state, previous: undefined, ci };
   if (ci.result === "failed") return save(state);
   const latest = obligations(verify());
-  if (JSON.stringify(latest) !== JSON.stringify(rules))
-    return save({ ...state, ci: { ...ci, result: "unverified" } });
+  if (JSON.stringify(latest.keys) !== JSON.stringify(rules.keys)) {
+    const expected = [...new Set([...ci.expected, ...latest.keys])];
+    return save({ ...state, ci: { ...ci, expected, result: "unverified" } });
+  }
   state = reconcilePublication(target, record, state);
   if (
     state.stage === "draft" &&

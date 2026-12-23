@@ -129,6 +129,12 @@ if (route === repo + "/actions/workflows?per_page=100")
     workflows:
       required && !marked("wrong-pr") ? [{ id: 70, state: "active" }] : [],
   });
+if (
+  route?.includes("/actions/runs?") &&
+  marked("wrong-pr") &&
+  marked("remove-obligation")
+)
+  respond({ total_count: 0, workflow_runs: [] });
 if (route === repo + "/actions/runs?head_sha=" + sha + "&per_page=100")
   respond({
     total_count: Number(visible),
@@ -147,9 +153,10 @@ if (route === repo + "/actions/runs?head_sha=" + sha + "&per_page=100")
   });
 if (
   route === repo + "/commits/" + sha + "/check-runs?per_page=100" &&
-  marked("duplicate-check") &&
+  (marked("duplicate-check") || marked("lost-response")) &&
   !marked("remove-obligation")
 ) {
+  if (marked("lost-response")) writeFileSync(file("final-read-error"), "");
   const check = { name: "PRIVATE", app: { id: 7 }, ...outcome };
   respond({
     total_count: 2,
