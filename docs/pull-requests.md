@@ -11,8 +11,33 @@ from starting the workflow. Treat a missing check as pending.
 
 Use a disposable clean macOS ARM64 checkout at the event head with full
 history. Fetch the actual base before starting. Set `base` to the full
-base commit from the event. In a trusted checkout, provision the pinned
-tools and use the same [affected command](impact.md) as the runner.
+base commit from the event. Run this integrity check in a clean clone
+without credentials. Verify the pinned archive commit against the approved
+[workflow](../.github/workflows/pr.yml) before running it.
+
+```sh
+set -eu
+HEAD_SHA=$(git rev-parse HEAD)
+BASE_SHA="$base"
+git merge-base "$BASE_SHA" "$HEAD_SHA"
+RUNNER_TEMP=$(mktemp -d)
+mkdir "$RUNNER_TEMP/ci-home" "$RUNNER_TEMP/approved"
+git archive e67c8723afcde4cc8118f07ee9379ac22658f562 | tar -xf - -C "$RUNNER_TEMP/approved"
+env -i HOME="$RUNNER_TEMP/ci-home" PATH=/usr/bin:/bin HEAD_SHA="$HEAD_SHA" BASE_SHA="$BASE_SHA" \
+  APPROVED="$RUNNER_TEMP/approved" /bin/bash -eu <<'CHECK'
+objects=$(git rev-parse --absolute-git-dir)
+cd "$APPROVED"
+/bin/sh ./bootstrap.sh
+/bin/sh tools/ci/setup-gitleaks.sh
+cd "$objects"
+bun="$APPROVED/node_modules/@oven/bun-darwin-aarch64/bin/bun"
+"$bun" --no-install --no-env-file "$APPROVED/tools/ci/supply-chain.ts" inventory "$HEAD_SHA" >/dev/null
+"$APPROVED/.melian-tools/gitleaks" git --log-opts="$BASE_SHA..$HEAD_SHA" --ignore-gitleaks-allow --redact --no-banner . >/dev/null 2>&1
+CHECK
+```
+
+In a disposable trusted checkout, provision the candidate's tools and run
+the same [affected command](impact.md) used by the validation job.
 
 ```sh
 /bin/sh ./bootstrap.sh
@@ -20,9 +45,6 @@ tools and use the same [affected command](impact.md) as the runner.
 (cd tools/loop && npm ci --ignore-scripts --no-audit --no-fund)
 bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
 head=$(git rev-parse HEAD)
-git merge-base "$base" "$head"
-"$bun" --no-install --no-env-file tools/ci/supply-chain.ts inventory "$head" >/dev/null
-.melian-tools/gitleaks git --log-opts="$base..$head" --redact --no-banner . >/dev/null 2>&1
 "$bun" --no-install run check:affected --base "$base"
 "$bun" --no-install test ./tools/ci/hosted.test.ts
 ```
