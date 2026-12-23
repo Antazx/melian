@@ -62,7 +62,13 @@ A missing history is insufficient evidence for trends. It never clears
   architecture, available CPU count, Bun version, validation mode, selected
   jobs and outcome per job. Fast checks also match the worker count
   (`cohort.fastJobs`, from `MELIAN_FAST_JOBS` or the default of 2).
-  Older fast runs with no worker count compare only with each other.
+  Full and affected checks match the effective process limit after CPU and
+  memory reservations (`cohort.fullJobs`). Runs with no recorded worker
+  count compare only with each other. Synthetic partitions have separate
+  rows identified by `shard` and compare only with matching partitions.
+  For split suites, `testShards` records the number of partitions in the
+  original plan. Every index from 1 to that number must occur exactly once.
+  Unpartitioned samples omit both fields.
   Cache hits stay separate from executed jobs.
   The p50 and p95 use nearest rank. Each run ID counts once. The full-run
   frequency includes fast and affected runs on the same platform.
@@ -74,7 +80,8 @@ A missing history is insufficient evidence for trends. It never clears
   and release targets are reference values for future producers. None
   of these targets determine the exit status.
 - Duration uses the monotonic clock. Queue time starts when the jobs
-  become ready and ends when the worker starts the job. Excluded products
+  enter the plan and ends when the worker starts the job, including any
+  wait for prerequisites or an exclusive slot. Excluded products
   and jobs outside the [affected plan](impact.md) record zero queue time
   and null child CPU and memory measurements.
   The affected command retains mode `affected` and the 30-second target
