@@ -1,3 +1,4 @@
+import { fullDiagnosis } from "./doctor";
 import { gateDecisions, observed, recordMetrics, type Usage } from "./metrics";
 import {
   mkdtempSync,
@@ -436,6 +437,14 @@ export async function runPlan(
   } catch {
     console.error(`check:${mode} infrastructure_failure: metrics unavailable`);
     if (!process.exitCode) process.exitCode = 2;
+  }
+  if (mode === "full") {
+    try {
+      console.log("ci:doctor " + fullDiagnosis());
+    } catch {
+      console.error("ci:doctor invalid input");
+      if (!process.exitCode) process.exitCode = 2;
+    }
   }
 }
 

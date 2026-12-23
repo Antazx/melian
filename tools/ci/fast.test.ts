@@ -137,11 +137,15 @@ test("check:fast reports type, lint, dependency and architecture failures in a d
       "tools/ci/impact.ts",
       "tools/ci/impact-graph.ts",
       "tools/ci/full.ts",
+      "tools/ci/doctor.ts",
+      "tools/ci/doctor-history.ts",
+      "tools/ci/doctor.json",
       "tools/ci/coverage.ts",
       "tools/ci/scheduler.ts",
       "tools/ci/static-cache.ts",
       "tools/loop/boundaries.ts",
       "tools/loop/imports.ts",
+      "tools/loop/delivery.ts",
     ])
       copyFileSync(file, join(project, file));
     symlinkSync(resolve("node_modules"), join(project, "node_modules"));

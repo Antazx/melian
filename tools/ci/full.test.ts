@@ -27,6 +27,7 @@ test("LCOV control exercises only the true branch", () => {
 
 const rootTests = [
   "tools/bootstrap.test.ts",
+  "tools/ci/doctor.test.ts",
   "tools/ci/fast.test.ts",
   "tools/ci/full.test.ts",
   "tools/ci/gate.test.ts",
@@ -67,6 +68,10 @@ function project(
   for (const path of [
     "package.json",
     "tools/ci/full.ts",
+    "tools/loop/delivery.ts",
+    "tools/ci/doctor.ts",
+    "tools/ci/doctor-history.ts",
+    "tools/ci/doctor.json",
     "tools/ci/scheduler.ts",
     "tools/ci/static-cache.ts",
     "tools/ci/gate.ts",
@@ -778,6 +783,26 @@ test("historical measurements stay outside the checkout and hosted runs produce 
   expect(existsSync(inside.file(".local"))).toBe(false);
 });
 
+test("an absent HOME does not turn a successful full check into a doctor failure", () => {
+  const home = mkdtempSync(join(tmpdir(), "melian-missing-home-"));
+  fixtures.push(home);
+  writeFileSync(join(home, "regular-file"), "");
+  const { file, execute } = project([], {
+    HOME: join(home, "regular-file", "absent"),
+  });
+  writeFileSync(
+    file("tools/ci/commands.ts"),
+    'export const execution={}; export const fullCommands=[["tests","test"]]; export function commandDirectory(){return ".";}',
+  );
+  const { result, directory } = execute();
+  expect(result.exitCode).toBe(0);
+  expect(existsSync(directory + ".metrics.json")).toBe(true);
+  expect(result.stderr.toString()).toContain(
+    "Local metrics history unavailable",
+  );
+  expect(result.stdout.toString()).toContain('"sharding":"insufficient"');
+});
+
 test("format cache reuses only identical successful static work and always executes tests", () => {
   const cache = mkdtempSync(join(tmpdir(), "melian-cache-"));
   fixtures.push(cache);
@@ -965,6 +990,7 @@ test("check:full blocks a passing job that leaves an unplanned report", () => {
   const clean = check();
   expect(clean.exitCode).toBe(0);
   expect(clean.stdout.toString()).toContain("ci-gate passed");
+  expect(clean.stdout.toString()).toContain("ci:doctor ");
   writeFileSync(
     file("tools/ci/gate.test.ts"),
     `
