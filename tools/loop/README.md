@@ -456,10 +456,15 @@ invokes a worker or resumes work. A damaged mission still requires recovery.
 The JSON contains validated codes and measurements only. Keep the underlying
 databases private. Invalid evidence can still trigger the tampering stop.
 
-- `state` reflects holds and suspension. `outcomes` lists recorded operations
-  in order. A pending decision alone proves only authorization. Inspect
-  `failures`, `interventions` (including recovery) and `delegations` for
-  results. Reviewer verdicts are historical and confer no approval.
+- `state` and `next` reflect holds and suspension. `publication` shows the
+  last recorded stage and CI result. A null `ci` means no evidence was
+  recorded. An `unavailable` result records an explicit observation.
+- `outcomes` lists operations in order. A pending decision alone proves
+  only authorization. `waits` separates connectivity and budget limits from
+  `failures`. A failed attempt can coincide with a wait. `interventions`
+  includes recovery. In `delegations`, interrupted work can have an
+  unverified outcome and unavailable duration. Historical reviewer verdicts
+  confer no approval.
 - `observed.auditSpanSeconds` measures wall time between the earliest and
   latest audit events, including intervening waits, with one-second precision.
   `attempts` counts charged functional attempts. `chargedMs` is the recorded

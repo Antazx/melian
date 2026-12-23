@@ -427,6 +427,7 @@ test("an early rejection survives loss of the CLI while the other reviewer is st
     )
       await Bun.sleep(40);
     expect(p.run("status").out).toContain("missing-test");
+    const interrupted = p.run("report");
     proc.kill("SIGKILL");
     await proc.exited;
     await Bun.sleep(200);
@@ -438,6 +439,15 @@ test("an early rejection survives loss of the CLI while the other reviewer is st
     p.reviewer();
     expect(p.review().code).toBe(1);
     expect(p.requests()).toHaveLength(2);
+    expect(JSON.parse(interrupted.out)).toMatchObject({
+      delegations: expect.arrayContaining([
+        expect.objectContaining({
+          axes: ["standards"],
+          outcome: "unverified",
+          elapsedMs: "unavailable",
+        }),
+      ]),
+    });
   } finally {
     if (proc.exitCode === null) {
       proc.kill();

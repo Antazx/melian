@@ -1,19 +1,70 @@
+import type { MissionProgress } from "./mission";
+import type { Publication } from "./publication";
 import type { Database } from "bun:sqlite";
 import { type Checkpoint, executionHistory } from "./implementation";
 import { z } from "zod";
 import { audit, suspended } from "./authority";
 
+type AuditEvent = ReturnType<typeof audit>[number];
+type Outcome = Pick<AuditEvent, "operation" | "outcome">;
+type Diagnosis = NonNullable<Checkpoint["delegation"]>;
+type Review = NonNullable<Checkpoint["review"]>;
+type Assignment = Review["assignments"][number];
+type ReviewerResult = {
+  role: "reviewer";
+  reason: NonNullable<Review["selection"]> | "unavailable";
+  axes: Assignment["axes"];
+  elapsedMs: number | "unavailable";
+  outcome: "rejected" | "passed" | "unverified";
+  findings: Review["reports"][number]["findings"][number]["code"][];
+};
+type DiagnosticResult = {
+  role: "diagnostician";
+  reason: Diagnosis["reason"];
+  check: Diagnosis["check"] | "unavailable";
+  elapsedMs: number | "unavailable";
+  outcome: Diagnosis["finding"] | "unverified";
+};
+
+export type MissionReport = {
+  state: MissionProgress["reason"] | "suspended";
+  next: MissionProgress["next"] | "resolve-incident";
+  publication: {
+    stage: Publication["stage"];
+    ci: Pick<NonNullable<Publication["ci"]>, "result"> | null;
+  } | null;
+  observed: {
+    auditSpanSeconds: number;
+    missionBytes: number;
+    attempts: number;
+    chargedMs: number;
+  };
+  unavailable: ("cpu" | "peakMemory" | "tokens" | "cost")[];
+  estimates: never[];
+  deferred: ReturnType<typeof deliveryReview>;
+  outcomes: Outcome[];
+  waits: Outcome[];
+  failures: (
+    | Pick<AuditEvent, "operation" | "outcome" | "reason">
+    | { operation: "implement"; outcome: "failed"; check: Diagnosis["check"] }
+  )[];
+  interventions: Outcome[];
+  delegations: (ReviewerResult | DiagnosticResult)[];
+};
+
 // Only project validated codes and measurements. Even validated records
 // contain identifiers, paths and opaque evidence that must stay local.
 export function report(
   db: Database,
-  state: string,
+  progress: MissionProgress,
   missionBytes: number,
   signals: string[],
-) {
+): MissionReport {
   const events = audit(db);
   const history = executionHistory(db);
   const current = history.at(-1);
+  const publication = current?.publication;
+  const incident = suspended();
   const { span } = z
     .strictObject({ span: z.int().nonnegative() })
     .parse(
@@ -26,7 +77,14 @@ export function report(
     outcome,
   }));
   return {
-    state: suspended()?.state ?? state,
+    state: incident?.state ?? progress.reason,
+    next: incident?.next ?? progress.next,
+    publication: publication
+      ? {
+          stage: publication.stage,
+          ci: publication.ci ? { result: publication.ci.result } : null,
+        }
+      : null,
     observed: {
       auditSpanSeconds: span,
       missionBytes,
@@ -37,25 +95,12 @@ export function report(
     estimates: [],
     deferred: deliveryReview(signals),
     outcomes,
-    failures: events
-      .filter(
-        (event) =>
-          event.decision === "deny" ||
-          [
-            "unconfirmed",
-            "failed",
-            "review-blocked",
-            "budget",
-            "blocked",
-            "manual-changes",
-            "scope",
-          ].includes(event.outcome),
-      )
-      .map(({ operation, outcome, reason }) => ({
-        operation,
-        outcome,
-        reason,
-      })),
+    waits: outcomes.filter((event) =>
+      ["connectivity", "provider", "approval", "scope", "budget"].includes(
+        event.outcome,
+      ),
+    ),
+    failures: failures(events, history),
     interventions: outcomes.filter((event) =>
       [
         "pause",
@@ -70,13 +115,46 @@ export function report(
   };
 }
 
-type Assignment = NonNullable<Checkpoint["review"]>["assignments"][number];
+function failures(
+  events: AuditEvent[],
+  history: Checkpoint[],
+): MissionReport["failures"] {
+  const result: MissionReport["failures"] = [];
+  // A later connectivity or budget decision can mask the functional result
+  // in the audit. Only a new charged attempt can add a failure.
+  let attempts = 0;
+  for (const step of history) {
+    const failure = step.failures.at(-1);
+    if (
+      failure &&
+      step.attempts > attempts &&
+      (step.reason === "failed" || step.reason === "budget")
+    )
+      result.push({
+        operation: "implement",
+        outcome: "failed",
+        check: failure.check,
+      });
+    attempts = step.attempts;
+  }
+  for (const { operation, outcome, reason } of events)
+    if (
+      ["unconfirmed", "review-blocked", "blocked", "manual-changes"].includes(
+        outcome,
+      )
+    )
+      result.push({ operation, outcome, reason });
+  return result;
+}
 
-function reviewerResult(step: Checkpoint, assignment: Assignment) {
+function reviewerResult(
+  step: Checkpoint,
+  assignment: Assignment,
+): ReviewerResult {
   const { axes, elapsedMs, reviewer } = assignment;
   const reports =
     step.review?.reports.filter((r) => r.reviewer === reviewer) ?? [];
-  let outcome = "unverified";
+  let outcome: ReviewerResult["outcome"] = "unverified";
   if (reports.some((r) => r.verdict === "reject")) outcome = "rejected";
   else if (axes.length && reports.length === axes.length) outcome = "passed";
   return {
@@ -84,7 +162,7 @@ function reviewerResult(step: Checkpoint, assignment: Assignment) {
     reason:
       step.review?.selection ?? step.reviewTrace?.selection ?? "unavailable",
     axes,
-    elapsedMs,
+    elapsedMs: !reports.length && elapsedMs === 0 ? "unavailable" : elapsedMs,
     outcome,
     findings: reports.flatMap((r) => r.findings.map((f) => f.code)),
   };
@@ -93,11 +171,23 @@ function reviewerResult(step: Checkpoint, assignment: Assignment) {
 function delegations(history: Checkpoint[]) {
   // Checkpoints carry earlier assignments forward. A review may also save
   // a rejection before the remaining reviewers have finished.
-  const diagnoses = new Map<number, NonNullable<Checkpoint["delegation"]>>();
-  const reviews = new Map<string, ReturnType<typeof reviewerResult>>();
-  for (const step of history) {
-    if (step.delegation && step.reason === "diagnosed")
-      diagnoses.set(step.attempts, step.delegation);
+  const diagnoses: DiagnosticResult[] = [];
+  const reviews = new Map<string, ReviewerResult>();
+  for (const [index, step] of history.entries()) {
+    // The running checkpoint records dispatch, even if the worker never
+    // returns. Only its immediate completion can supply a verified finding.
+    if (step.reason === "running" && step.skills[0] === "diagnosing-bugs") {
+      const completed = history[index + 1];
+      const result =
+        completed?.reason === "diagnosed" ? completed.delegation : undefined;
+      diagnoses.push({
+        role: "diagnostician",
+        reason: "third-equivalent-failure",
+        check: step.failures.at(-1)?.check ?? "unavailable",
+        outcome: result?.finding ?? "unverified",
+        elapsedMs: result?.elapsedMs ?? "unavailable",
+      });
+    }
     const review = step.review ?? step.reviewTrace;
     for (const assignment of review?.assignments ?? []) {
       // A budget stop can retain only timings after a recorded rejection.
@@ -109,19 +199,7 @@ function delegations(history: Checkpoint[]) {
       reviews.set(assignment.reviewer, reviewerResult(step, assignment));
     }
   }
-  return [
-    ...Array.from(
-      diagnoses.values(),
-      ({ reason, check, finding, elapsedMs }) => ({
-        role: "diagnostician",
-        reason,
-        check,
-        outcome: finding,
-        elapsedMs,
-      }),
-    ),
-    ...reviews.values(),
-  ];
+  return [...diagnoses, ...reviews.values()];
 }
 
 // Version delivery decisions here until #18 owns the review. No signal

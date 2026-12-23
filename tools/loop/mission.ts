@@ -45,6 +45,7 @@ import {
   operation,
   audit,
   recordDecision,
+  rejectIncident,
   Denied,
 } from "./authority";
 import { dirname, join } from "node:path";
@@ -299,7 +300,7 @@ function status(record: Mission, phase: Phase) {
     creating: "reconcile-worktree",
     verifying: "reconcile-worktree",
     prepared: "supervised-implementation",
-  };
+  } as const;
   return {
     ...record,
     ...destination(record.id),
@@ -636,12 +637,17 @@ async function runOperation(db: Database, args: string[]) {
   }
 }
 
+export type MissionProgress = Pick<
+  ReturnType<typeof inspect>,
+  "reason" | "next"
+>;
+
 function inspect(db: Database) {
   const { record, phase } = load(db);
   const current = {
     ...status(record, phase),
     ...(phase === "prepared" ? progress(db) : undefined),
-  };
+  } as const;
   const reason = held(db);
   if (current.reason === "manual-changes") return current;
   if (!reason) {
@@ -652,7 +658,7 @@ function inspect(db: Database) {
         reason: "connectivity",
         retryAt: Math.max(waiting.retryAt, current.retryAt ?? 0),
         next: "wait-for-connectivity",
-      };
+      } as const;
     return current;
   }
   if (reason === "recovered" || reason === "unverified")
@@ -660,13 +666,13 @@ function inspect(db: Database) {
       ...status(record, phase),
       reason,
       next: reason === "recovered" ? "manual-resume" : "operator-review",
-    };
+    } as const;
   return {
     ...status(record, phase),
     priorStep: current.reason,
     reason,
     next: "manual-resume",
-  };
+  } as const;
 }
 
 function controlMission(
@@ -847,9 +853,17 @@ async function main() {
   }
   if (existing && command === "report") {
     using db = new Database(file, { readonly: true });
-    return db.transaction(() =>
-      report(db, inspect(db).reason, existing.size, process.argv.slice(3)),
-    )();
+    try {
+      return db.transaction(() =>
+        report(db, inspect(db), existing.size, process.argv.slice(3)),
+      )();
+    } catch (error) {
+      // Only malformed persisted evidence is an incident. CLI misuse and
+      // database access failures must not suspend an otherwise valid mission.
+      if (error instanceof SyntaxError || error instanceof z.ZodError)
+        rejectIncident("tampering");
+      throw error;
+    }
   }
   if (command === "audit" && issueArgument === undefined) {
     using db = new Database(file, { readonly: true });

@@ -68,6 +68,10 @@ test("resume observes both interrupted writes without repeating either or adopti
   expect(JSON.parse(resume().out)).toMatchObject({
     publication: { stage: "draft", number: 42, candidate: p.head },
   });
+  expect(JSON.parse(p.run("report").out)).toMatchObject({
+    next: "reconcile-publication",
+    publication: { stage: "draft", ci: null },
+  });
   writeFileSync(join(p.home, "pr"), pr.replace('"number":42', '"number":43'));
   expect(p.publish().code).toBe(1);
   expect(resume().code).toBe(1);
@@ -90,6 +94,13 @@ test("bootstrap without hosted CI prepares the draft for human review and never 
       ci: { result: "unavailable", runs: [], checks: [] },
     },
   });
+  const summary = p.run("report");
+  expect(JSON.parse(summary.out)).toMatchObject({
+    next: "human-review",
+    publication: { stage: "ready", ci: { result: "unavailable" } },
+  });
+  expect(summary.out).not.toContain(p.head);
+  expect(summary.out).not.toContain('"number"');
   expect(JSON.parse(readFileSync(join(p.home, "pr"), "utf8"))).toMatchObject({
     draft: false,
   });

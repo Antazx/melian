@@ -22,7 +22,25 @@ test("untrusted audit fields fail closed without quoting payloads", () => {
   expect(result.code).toBe(1);
   expect(result.out).toBe("");
   expect(result.error).not.toContain("PRIVATE");
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    state: "suspended",
+    incident: "tampering",
+  });
+  expect(p.claim().code).toBe(1);
+  expect(p.posts()).toBe(0);
 });
+
+test("a busy database prevents reading the report without raising a tampering incident", () => {
+  const p = pilot();
+  using db = new Database(missionFile(p.home));
+  db.run("BEGIN EXCLUSIVE");
+  expect(p.run("report").code).toBe(1);
+  db.run("ROLLBACK");
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    state: "waiting",
+    reason: "eligible",
+  });
+}, 10000);
 
 test("the offline report survives restarts and distinguishes missing measurements from zero", () => {
   const p = pilot(undefined, undefined, "PUBLISH_PRIVATE");
@@ -147,7 +165,10 @@ test("delivery reminders recognize both early triggers and the UTC review date w
   });
   expect(p.run("report", "--approve-assignment").code).toBe(1);
   expect(p.posts()).toBe(0);
-  expect(p.run("status").out).toContain('"reason":"eligible"');
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    state: "waiting",
+    reason: "eligible",
+  });
 }, 10000);
 
 const rejectMissingTest =
@@ -196,8 +217,59 @@ test("exhausting the budget cannot erase an independent rejection already record
   expect(result.code).toBe(1);
   expect(result.out).toContain('"reason":"budget"');
   expect(JSON.parse(p.run("report").out)).toMatchObject({
+    failures: [],
+    waits: [{ operation: "review", outcome: "budget" }],
     delegations: [
       { role: "reviewer", outcome: "rejected", findings: ["missing-test"] },
     ],
   });
+}, 20000);
+
+test("an outage is a wait and cannot hide or duplicate an offline functional failure", () => {
+  const p = pilot({
+    files: ["value.ts"],
+    attempts: 4,
+    seconds: 60,
+    decisions: [],
+  });
+  expect(p.claim().code).toBe(0);
+  writeFileSync(
+    join(p.home, "codex"),
+    `#!/bin/sh
+cat > "$HOME/request"
+if test -f "$HOME/continued"; then
+  echo '{"kind":"failed","check":"types","caseId":"PRIVATE"}'
+else
+  touch "$HOME/continued"
+  echo '{"kind":"handoff","resume":"verify"}'
+fi`,
+    { mode: 0o700 },
+  );
+  const args = ["implement", p.id, p.target, "--supervised"];
+  expect(p.run(...args).code).toBe(0);
+  p.signal("offline");
+  expect(p.run(...args).code).toBe(1);
+  const waiting = p.run("report");
+  const source = join(p.home, "context");
+  writeFileSync(
+    source,
+    JSON.stringify({
+      title: "Bootstrap",
+      body: "## Acceptance criteria\n- [ ] Check types",
+    }),
+  );
+  expect(p.run(...args, "--offline", source).code).toBe(1);
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    reason: "connectivity",
+    prior: "failed",
+  });
+  expect(JSON.parse(waiting.out)).toMatchObject({
+    waits: [{ operation: "implement", outcome: "connectivity" }],
+    failures: [],
+  });
+  const result = p.run("report");
+  expect(JSON.parse(result.out)).toMatchObject({
+    failures: [{ operation: "implement", outcome: "failed", check: "types" }],
+  });
+  expect(result.out).not.toContain("PRIVATE");
 }, 20000);
