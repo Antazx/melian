@@ -20,6 +20,7 @@ const rootTests = [
   "tools/bootstrap.test.ts",
   "tools/ci/fast.test.ts",
   "tools/ci/full.test.ts",
+  "tools/ci/gate.test.ts",
   "tools/ci/hooks.test.ts",
   "tools/ci/offline.test.ts",
   "tools/ci/supply-chain.test.ts",
@@ -55,6 +56,7 @@ function project(
     "package.json",
     "tools/ci/full.ts",
     "tools/ci/static-cache.ts",
+    "tools/ci/gate.ts",
     "tools/ci/manifest.ts",
     "tools/ci/junit.ts",
     "tools/ci/commands.ts",
@@ -94,7 +96,7 @@ test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeG
     ).exitCode,
   ).toBe(0);
 
-  function check() {
+  function execute() {
     const result = run(
       process.execPath,
       "--no-install",
@@ -107,13 +109,18 @@ test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeG
     const raw = (name: string) => readFileSync(join(directory, name), "utf8");
     const report = (job: string) =>
       evidence.parse(JSON.parse(raw(job + ".json")));
-    const plan = manifest.parse(JSON.parse(raw("manifest.json")));
-    return { result, plan, report, raw };
+    return { result, report, raw, directory };
+  }
+  function check() {
+    const execution = execute();
+    const plan = manifest.parse(JSON.parse(execution.raw("manifest.json")));
+    return { ...execution, plan };
   }
   return {
     file,
     run,
     check,
+    execute,
     head: run("git", "rev-parse", "HEAD").stdout.toString().trim(),
   };
 }
@@ -372,7 +379,20 @@ test("format cache reuses only identical successful static work and always execu
   const cache = mkdtempSync(join(tmpdir(), "melian-cache-"));
   fixtures.push(cache);
   const settings: Record<string, string> = {};
-  const { check, file } = project(["--local-cache", cache], settings);
+  const {
+    execute: check,
+    file,
+    run,
+  } = project(["--local-cache", cache], settings);
+  // Retain the real formatter and the root suite in this disposable registry.
+  writeFileSync(
+    file("tools/ci/commands.ts"),
+    readFileSync("tools/ci/commands.ts", "utf8").replace(
+      "export const fullCommands =",
+      "const all =",
+    ) +
+      '\nexport const fullCommands = all.filter(([job]) => job === "tests" || job === "loop-format");\n',
+  );
   for (const name of [
     "package.json",
     "package-lock.json",
@@ -386,8 +406,24 @@ test("format cache reuses only identical successful static work and always execu
       recursive: true,
     });
   }
-  expect(check().report("loop-format").outcome).toBe("passed");
+  const cold = check();
+  expect(cold.report("loop-format").outcome).toBe("passed");
+  expect(cold.result.exitCode).toBe(0);
   const warm = check();
+  expect(warm.result.exitCode).toBe(0);
+  expect(warm.result.stdout.toString()).toContain("ci-gate passed");
+  const gate = (...args: string[]) =>
+    run(
+      process.execPath,
+      "--no-install",
+      "run",
+      "ci:gate",
+      warm.directory,
+      warm.directory + ".receipt.json",
+      ...args,
+    ).exitCode;
+  expect(gate()).toBe(4);
+  expect(gate("--local-cache", cache)).toBe(0);
   expect(warm.report("loop-format")).toMatchObject({
     outcome: "cached",
     counts: null,
@@ -410,7 +446,61 @@ test("format cache reuses only identical successful static work and always execu
   writeFileSync(lock, original);
   expect(check().report("loop-format").outcome).toBe("cached");
   writeFileSync(path, "corrupt");
+  expect(gate("--local-cache", cache)).toBe(4);
   expect(check().report("loop-format").outcome).toBe("passed");
   writeFileSync(file("tools/loop/authority.ts"), "const x=1;");
   expect(check().report("loop-format").outcome).toBe("failed");
 }, 20_000);
+test("ci:gate reconciles the runner receipt without trusting the report directory", () => {
+  const { check, run, file } = project();
+  const { directory, result } = check();
+  const receipt = result.stdout.toString().match(/^Receipt: (.+)$/m)?.[1];
+  if (!receipt) throw Error("missing trusted receipt");
+  const gate = () =>
+    run(process.execPath, "--no-install", "run", "ci:gate", directory, receipt);
+  expect(result.stdout.toString()).toContain("ci-gate infrastructure_failure");
+  expect(result.exitCode).toBe(1);
+  const original = gate();
+  expect(original.exitCode).toBe(2);
+  expect(original.stdout.toString().trim()).toBe(
+    "ci-gate infrastructure_failure",
+  );
+  writeFileSync(file("new-source.ts"), "export const changed = true;");
+  expect(gate().exitCode).toBe(4);
+  rmSync(file("new-source.ts"));
+  const path = join(directory, "types.json");
+  writeFileSync(path, readFileSync(path, "utf8") + "\n");
+  expect(gate().exitCode).toBe(4);
+});
+
+test("check:full blocks a passing job that leaves an unplanned report", () => {
+  const { run, file } = project();
+  // Limit this disposable project to a single real suite, with no missing tools.
+  writeFileSync(
+    file("tools/ci/commands.ts"),
+    `
+    export const fullCommands = [["tests", "test"]];
+    export function commandDirectory() {return ".";}
+  `,
+  );
+  const check = () =>
+    run(process.execPath, "--no-install", "run", "check:full");
+  const clean = check();
+  expect(clean.exitCode).toBe(0);
+  expect(clean.stdout.toString()).toContain("ci-gate passed");
+  writeFileSync(
+    file("tools/ci/gate.test.ts"),
+    `
+    import {test} from "bun:test";
+    import {writeFileSync} from "node:fs";
+    import {dirname,join} from "node:path";
+    test("fixture", () => {
+      writeFileSync(join(dirname(process.env.MELIAN_MANIFEST), "unexpected.json"), "{}");
+    });
+  `,
+  );
+  const altered = check();
+  expect(altered.stdout.toString()).toContain("tests passed completed");
+  expect(altered.stdout.toString()).toContain("ci-gate invalid_evidence");
+  expect(altered.exitCode).toBe(2);
+});

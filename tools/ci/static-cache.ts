@@ -96,6 +96,7 @@ export function formatCache(dir: string, files: string) {
       stat.size === content.length &&
       readFileSync(path, "utf8") === content;
     return {
+      key,
       hit,
       save() {
         try {
