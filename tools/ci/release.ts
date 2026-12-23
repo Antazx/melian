@@ -281,6 +281,13 @@ const command = z.union([
   z.tuple([z.literal("--verify"), z.string().min(1), digest]),
 ]);
 
+export type VerificationFailure =
+  | "invalid_request"
+  | "unverified_target"
+  | "overdue_review"
+  | "stale_evidence"
+  | "invalid_evidence";
+
 type Check =
   | {
       kind: "synthetic";
@@ -289,16 +296,29 @@ type Check =
       path: string;
       sha256: string;
     }
-  | {
-      kind: "blocked";
-      reason:
-        | "invalid_request"
-        | "unverified_target"
-        | "product_unavailable"
-        | "overdue_review"
-        | "stale_evidence"
-        | "invalid_evidence";
-    };
+  | { kind: "blocked"; reason: VerificationFailure | "product_unavailable" };
+
+export function verifyCurrentCandidate(
+  path: string,
+  sha256: string,
+): Candidate | { kind: "blocked"; reason: VerificationFailure } {
+  try {
+    if (releaseBlocked()) return { kind: "blocked", reason: "overdue_review" };
+    const candidate = verifyCandidate(path, sha256);
+    if (!nativeTarget(candidate.target))
+      return { kind: "blocked", reason: "unverified_target" };
+    if (
+      candidate.artifact.content !== payload[candidate.product] ||
+      !isDeepStrictEqual(candidate.provenance, inputs()) ||
+      candidate.license !== readFileSync("LICENSE", "utf8") ||
+      candidate.notice !== readFileSync("NOTICE", "utf8")
+    )
+      return { kind: "blocked", reason: "stale_evidence" };
+    return candidate;
+  } catch {
+    return { kind: "blocked", reason: "invalid_evidence" };
+  }
+}
 
 export function checkRelease(args: readonly string[]): Check {
   const identity = request.safeParse(args.slice(0, 2));
@@ -309,24 +329,20 @@ export function checkRelease(args: readonly string[]): Check {
   const action = options.data;
   if (!action.length) return { kind: "blocked", reason: "product_unavailable" };
   try {
-    if (releaseBlocked()) return { kind: "blocked", reason: "overdue_review" };
-    if (action[0] === "--rehearse" && !nativeTarget(action[1]))
-      return { kind: "blocked", reason: "unverified_target" };
+    // Also guard the build itself before any synthetic work starts.
+    if (action[0] === "--rehearse") {
+      if (releaseBlocked())
+        return { kind: "blocked", reason: "overdue_review" };
+      if (!nativeTarget(action[1]))
+        return { kind: "blocked", reason: "unverified_target" };
+    }
     const receipt =
       action[0] === "--rehearse"
         ? rehearse(product, tag, action[1])
         : { path: action[1], sha256: action[2] };
-    const candidate = verifyCandidate(receipt.path, receipt.sha256);
-    if (!nativeTarget(candidate.target))
-      return { kind: "blocked", reason: "unverified_target" };
-    if (
-      product !== candidate.product ||
-      tag !== candidate.tag ||
-      candidate.artifact.content !== payload[product] ||
-      !isDeepStrictEqual(candidate.provenance, inputs()) ||
-      candidate.license !== readFileSync("LICENSE", "utf8") ||
-      candidate.notice !== readFileSync("NOTICE", "utf8")
-    )
+    const candidate = verifyCurrentCandidate(receipt.path, receipt.sha256);
+    if (candidate.kind === "blocked") return candidate;
+    if (product !== candidate.product || tag !== candidate.tag)
       return { kind: "blocked", reason: "stale_evidence" };
     return { kind: candidate.kind, product, tag, ...receipt };
   } catch {

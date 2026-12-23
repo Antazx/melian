@@ -1,0 +1,45 @@
+name: Rehearse promotion
+on:
+  workflow_call:
+    inputs:
+      destination:
+        type: string
+        required: true
+      approval:
+        type: string
+        required: true
+      candidate:
+        type: string
+        required: true
+      previous:
+        type: string
+        required: true
+      scenario:
+        type: string
+        default: healthy
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    if: github.repository == 'Antazx/melian' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: melian-rehearsal-${{ inputs.destination == 'pages' && 'pages' || inputs.destination == 'releases' && 'releases' || 'invalid' }}
+      cancel-in-progress: false
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - run: test "$GITHUB_REF" = refs/heads/main && test "$GITHUB_EVENT_NAME" = workflow_dispatch
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: /usr/bin/env -i HOME="$RUNNER_TEMP" PATH=/usr/bin:/bin /bin/sh ./bootstrap.sh
+      - env:
+          MELIAN_DESTINATION: ${{ inputs.destination }}
+          MELIAN_APPROVAL: ${{ inputs.approval }}
+          MELIAN_CANDIDATE: ${{ inputs.candidate }}
+          MELIAN_PREVIOUS: ${{ inputs.previous }}
+          MELIAN_SCENARIO: ${{ inputs.scenario }}
+        run: /bin/sh ./tools/ci/rehearse-promotion.sh

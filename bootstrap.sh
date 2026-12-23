@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-manifest=b83d80c601a3833a74f50dbd0f370cc571bab7a2f45301e85402e4ee001a51a9
+manifest=7326612e3b96a09f0f968448b9c40fa5856379b4697a495348de8b07a01ceb03
 if [ "$(/usr/bin/shasum -a 256 package.json | cut -d ' ' -f 1)" != "$manifest" ]; then
   echo 'Frozen manifest mismatch' >&2
   exit 10
