@@ -1,3 +1,5 @@
+import { analyze } from "./doctor-history";
+import { history as readHistory } from "./metrics";
 import { z } from "zod";
 import { afterEach, expect, test } from "bun:test";
 import {
@@ -287,6 +289,14 @@ test("weekly discrepancies are immediate, repeated model downloads and avoidable
       avoidableFull: "triggered",
     },
   });
+  const review = analyze(readHistory(history, now), {
+    ...defaults.thresholds,
+    window: 2,
+    breaches: 2,
+  });
+  expect(
+    review.readings.find((r) => r.metric === "avoidableFull"),
+  ).toMatchObject({ samples: 2, breaches: 2, triggered: true });
   write("history/2.json", { ...full(2), modelDownloads: 0 });
   expect(report()).toMatchObject({ evidence: { modelCaching: "below" } });
 });
@@ -421,6 +431,10 @@ test("only subsequent observed work on the same candidate counts as repeated", (
   }
   for (let i = 20; i < 28; i++)
     write("history/" + i + ".json", { ...sample(i), candidate: null });
+  const review = analyze(readHistory(history, now), defaults.thresholds);
+  expect(
+    review.readings.find((r) => r.metric === "buildCaching"),
+  ).toMatchObject({ samples: 20, breaches: 3, triggered: false });
   const readings: unknown = expect.arrayContaining([
     expect.objectContaining({ metric: "caching", samples: 20, breaches: 3 }),
     expect.objectContaining({
