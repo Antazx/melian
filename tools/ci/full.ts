@@ -9,6 +9,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import type { z } from "zod";
 import { fullCommands, commandDirectory } from "./commands";
+import { formatCache, cacheDirectory } from "./static-cache";
 import { parseJUnit } from "./junit";
 import { currentCandidate, evidence, fullPlan, products } from "./manifest";
 
@@ -110,7 +111,7 @@ function execute(
 }
 
 function main(home: string) {
-  if (process.argv.length !== 2) throw Error();
+  const cache = cacheDirectory(process.argv.slice(2));
   const expected = fullPlan();
   const dir = mkdtempSync(join(tmpdir(), "melian-full-"));
   const file = join(dir, "manifest.json");
@@ -118,6 +119,7 @@ function main(home: string) {
   const plan = Bun.SHA256.hash(content, "hex");
   writeFileSync(file, content, { flag: "wx" });
   console.log("Evidence: " + dir);
+  let pendingFormat: ReturnType<typeof formatCache>;
   const jobs = [];
   for (const {
     job,
@@ -128,7 +130,18 @@ function main(home: string) {
     files,
   } of expected.obligations) {
     const start = performance.now();
-    const verdict = execute(job, files, file, join(dir, job + ".xml"), home);
+    const entry =
+      job === "loop-format" && cache
+        ? formatCache(cache, expected.candidate.files)
+        : undefined;
+    const verdict: Verdict = entry?.hit
+      ? { outcome: "cached", reason: "cache-hit", counts: null }
+      : execute(job, files, file, join(dir, job + ".xml"), home);
+    if (entry && cache && verdict.outcome === "passed") {
+      if (formatCache(cache, expected.candidate.files)?.key !== entry.key)
+        throw Error();
+      pendingFormat = entry;
+    }
     const record = evidence.parse({
       version: 1,
       candidate: expected.candidate,
@@ -144,6 +157,7 @@ function main(home: string) {
     jobs.push({
       artifact,
       outcome: verdict.outcome,
+      cacheKey: verdict.outcome === "cached" ? entry?.key : undefined,
       sha256: Bun.SHA256.hash(bytes, "hex"),
     });
     console.log(
@@ -153,7 +167,8 @@ function main(home: string) {
       record.durationMs + " ms",
       record.counts ?? "",
     );
-    if (required && record.outcome !== "passed") process.exitCode = 1;
+    if (required && record.outcome !== "passed" && record.outcome !== "cached")
+      process.exitCode = 1;
   }
   if (
     JSON.stringify(expected.candidate) !== JSON.stringify(currentCandidate()) ||
@@ -174,6 +189,7 @@ function main(home: string) {
       "./tools/ci/gate.ts",
       dir,
       receipt,
+      ...(cache ? ["--local-cache", cache] : []),
     ],
     {
       env: { HOME: home, PATH: "/usr/bin:/bin" },
@@ -183,6 +199,13 @@ function main(home: string) {
     },
   );
   if (!gate.success && !process.exitCode) process.exitCode = 2;
+  if (
+    gate.success &&
+    cache &&
+    pendingFormat &&
+    formatCache(cache, expected.candidate.files)?.key === pendingFormat.key
+  )
+    pendingFormat.save();
 }
 try {
   const home = mkdtempSync(join(tmpdir(), "melian-full-home-"));
