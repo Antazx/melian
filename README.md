@@ -208,6 +208,8 @@ synthetic files in disposable repositories. Shard one discovers additional
 tests and excludes files assigned to other shards. Counts are merged only
 when every worker reports. Ordinary suites stay whole until
 [measurement justifies sharding](docs/adr/0002-review-deferred-ci-capabilities.md).
+Run the [synthetic benchmark laboratory](docs/ci-benchmark.md) with
+`ci:benchmark` to compare partitions and cache policies independently.
 When introducing a product, replace its explicit
 exclusion with required checks in the same change. A missing, empty or entirely
 skipped required file fails validation even when other tests pass. Local validation

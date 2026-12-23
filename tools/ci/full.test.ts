@@ -27,6 +27,7 @@ test("LCOV control exercises only the true branch", () => {
 
 const rootTests = [
   "tools/bootstrap.test.ts",
+  "tools/ci/benchmark.test.ts",
   "tools/ci/doctor.test.ts",
   "tools/ci/fast.test.ts",
   "tools/ci/full.test.ts",
