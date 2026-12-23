@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import {
   copyFileSync,
+  cpSync,
+  readdirSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -29,7 +31,10 @@ afterEach(() => {
   for (const cwd of fixtures.splice(0)) rmSync(cwd, { recursive: true });
 });
 
-function project() {
+function project(
+  cacheArgs: string[] = [],
+  settings: Record<string, string> = {},
+) {
   const cwd = mkdtempSync(join(tmpdir(), "melian-full-"));
   fixtures.push(cwd);
   const file = (path: string) => join(cwd, path);
@@ -41,6 +46,7 @@ function project() {
         TMPDIR: cwd + "/tmp",
         PATH: "/usr/bin:/bin",
         GH_TOKEN: "synthetic-secret",
+        ...settings,
       },
     });
   mkdirSync(file("tools/ci"), { recursive: true });
@@ -48,6 +54,7 @@ function project() {
   for (const path of [
     "package.json",
     "tools/ci/full.ts",
+    "tools/ci/static-cache.ts",
     "tools/ci/manifest.ts",
     "tools/ci/junit.ts",
     "tools/ci/commands.ts",
@@ -88,7 +95,13 @@ test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeG
   ).toBe(0);
 
   function check() {
-    const result = run(process.execPath, "--no-install", "run", "check:full");
+    const result = run(
+      process.execPath,
+      "--no-install",
+      "run",
+      "check:full",
+      ...cacheArgs,
+    );
     const directory = result.stdout.toString().match(/^Evidence: (.+)$/m)?.[1];
     if (!directory) throw Error("missing evidence directory");
     const raw = (name: string) => readFileSync(join(directory, name), "utf8");
@@ -354,3 +367,50 @@ test("child jobs get a temporary home without inherited or dotenv credentials", 
   );
   expect(check().report("tests").outcome).toBe("passed");
 });
+
+test("format cache reuses only identical successful static work and always executes tests", () => {
+  const cache = mkdtempSync(join(tmpdir(), "melian-cache-"));
+  fixtures.push(cache);
+  const settings: Record<string, string> = {};
+  const { check, file } = project(["--local-cache", cache], settings);
+  for (const name of [
+    "package.json",
+    "package-lock.json",
+    "tsconfig.json",
+    "authority.ts",
+    "node_modules/prettier",
+    "node_modules/@oven/bun-darwin-aarch64/bin/bun",
+  ]) {
+    const path = "tools/loop/" + name;
+    cpSync(name.startsWith("node_modules/") ? name : path, file(path), {
+      recursive: true,
+    });
+  }
+  expect(check().report("loop-format").outcome).toBe("passed");
+  const warm = check();
+  expect(warm.report("loop-format")).toMatchObject({
+    outcome: "cached",
+    counts: null,
+  });
+  expect(warm.report("tests")).toMatchObject({
+    outcome: "passed",
+    counts: { passed: rootTests.length },
+  });
+  const [entry] = readdirSync(cache);
+  if (!entry) throw Error("missing cache");
+  const path = join(cache, entry);
+  expect(readFileSync(path, "utf8")).not.toContain("synthetic-secret");
+  settings["GITHUB_ACTIONS"] = "true";
+  expect(check().report("loop-format").outcome).toBe("passed");
+  delete settings["GITHUB_ACTIONS"];
+  const lock = file("tools/loop/package-lock.json");
+  const original = readFileSync(lock, "utf8");
+  writeFileSync(lock, original + "\n");
+  expect(check().report("loop-format").outcome).toBe("passed");
+  writeFileSync(lock, original);
+  expect(check().report("loop-format").outcome).toBe("cached");
+  writeFileSync(path, "corrupt");
+  expect(check().report("loop-format").outcome).toBe("passed");
+  writeFileSync(file("tools/loop/authority.ts"), "const x=1;");
+  expect(check().report("loop-format").outcome).toBe("failed");
+}, 20_000);
