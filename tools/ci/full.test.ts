@@ -91,19 +91,23 @@ test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeG
   );
 
   expect(run("git", "init", "-q").exitCode).toBe(0);
-  expect(run("git", "add", ".").exitCode).toBe(0);
-  expect(
-    run(
-      "git",
-      "-c",
-      "user.name=CI",
-      "-c",
-      "user.email=ci@melian.example",
-      "commit",
-      "-qm",
-      "fixture",
-    ).exitCode,
-  ).toBe(0);
+  function commit() {
+    expect(run("git", "add", ".").success).toBe(true);
+    expect(
+      run(
+        "git",
+        "-c",
+        "user.name=CI",
+        "-c",
+        "user.email=ci@melian.example",
+        "commit",
+        "-qm",
+        "fixture",
+      ).success,
+    ).toBe(true);
+    return run("git", "rev-parse", "HEAD").stdout.toString().trim();
+  }
+  const head = commit();
 
   function execute() {
     const result = run(
@@ -130,7 +134,8 @@ test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeG
     run,
     check,
     execute,
-    head: run("git", "rev-parse", "HEAD").stdout.toString().trim(),
+    head,
+    commit,
   };
 }
 
@@ -916,7 +921,7 @@ test("check:full blocks a passing job that leaves an unplanned report", () => {
 function integrationProject() {
   const home = mkdtempSync(join(tmpdir(), "melian-integration-"));
   fixtures.push(home);
-  const { file, run } = project([], { HOME: home });
+  const { file, run, commit } = project([], { HOME: home });
   copyFileSync("tools/ci/hosted.ts", file("tools/ci/hosted.ts"));
   writeFileSync(
     file("tools/ci/commands.ts"),
@@ -926,22 +931,6 @@ function integrationProject() {
     export function commandDirectory() {return ".";}
   `,
   );
-  function commit() {
-    expect(run("git", "add", ".").success).toBe(true);
-    expect(
-      run(
-        "git",
-        "-c",
-        "user.name=CI",
-        "-c",
-        "user.email=ci@melian.example",
-        "commit",
-        "-qm",
-        "fixture",
-      ).success,
-    ).toBe(true);
-    return run("git", "rev-parse", "HEAD").stdout.toString().trim();
-  }
   const validate = (candidate: string, parent: string) =>
     run(
       process.execPath,
@@ -958,8 +947,11 @@ function integrationProject() {
 
 test("hosted integration runs every registered suite for a docs-only candidate", () => {
   const { file, commit, validate } = integrationProject();
+  mkdirSync(file("docs"));
+  writeFileSync(file("docs/migrations.md"), "# Previous instructions\n");
   const base = commit();
-  writeFileSync(file("README.md"), "# PRIVATE-SENTINEL\n");
+  rmSync(file("docs/migrations.md"));
+  writeFileSync(file("docs/e2e.md"), "# PRIVATE-SENTINEL\n");
   const head = commit();
   const result = validate(head, base);
   expect(result.exitCode).toBe(0);
@@ -971,7 +963,7 @@ test("hosted integration runs every registered suite for a docs-only candidate",
     base,
     mergeBase: base,
     reason: "full",
-    changedFiles: 1,
+    changedFiles: 2,
     accepted: true,
     tests: rootTests.length + 1,
   });
@@ -986,6 +978,7 @@ test("integration cannot skip new product outputs, migrations or E2E without reg
     "src/demo/index.tsx",
     "db/migrations/001.sql",
     "tests/e2e/demo.spec.ts",
+    "docs/e2e/demo.spec.ts",
     "package.json",
   ]) {
     const { file, commit, validate } = integrationProject();

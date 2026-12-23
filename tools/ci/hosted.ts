@@ -16,7 +16,10 @@ function needsRegistration(commit: string): boolean {
     paths.some(
       (path) =>
         /^src\/.*\.[cm]?tsx?$/s.test(path) ||
-        /(?:^|[/.])(?:e2e|migrations|playwright\.config)(?:[./]|$)/.test(path),
+        (!/^docs\/.+\.md$/s.test(path) &&
+          /(?:^|[/.])(?:e2e|migrations|playwright\.config)(?:[./]|$)/.test(
+            path,
+          )),
     )
   )
     return true;

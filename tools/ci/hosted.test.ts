@@ -255,6 +255,24 @@ test("the actual final step rejects missing, failed, skipped or cancelled work a
     expect(decide({ ...valid, [key]: "c".repeat(40) })).not.toBe(0);
 });
 
+function fixtureGit(cwd: string, root: string) {
+  return (...args: string[]) => {
+    const result = Bun.spawnSync(
+      [
+        "/usr/bin/git",
+        "-c",
+        "user.name=CI",
+        "-c",
+        "user.email=ci@melian.example",
+        ...args,
+      ],
+      { cwd, env: { HOME: root, PATH: "/usr/bin:/bin" } },
+    );
+    if (!result.success) throw Error("fixture");
+    return result.stdout.toString().trim();
+  };
+}
+
 test("the PR runner binds an actual docs-only stack to its base and exports safe aggregates", () => {
   const root = mkdtempSync(join(tmpdir(), "melian-pr-"));
   try {
@@ -271,18 +289,7 @@ test("the PR runner binds an actual docs-only stack to its base and exports safe
           TMPDIR: root,
         },
       });
-    function git(...args: string[]) {
-      const result = invoke(
-        "/usr/bin/git",
-        "-c",
-        "user.name=CI",
-        "-c",
-        "user.email=ci@melian.example",
-        ...args,
-      );
-      if (!result.success) throw Error("fixture");
-      return result.stdout.toString().trim();
-    }
+    const git = fixtureGit(cwd, root);
     git("init", "-q");
     for (const dir of ["node_modules", "tools"])
       symlinkSync(resolve(dir), join(cwd, dir));
@@ -384,21 +391,7 @@ test("the workflow distinguishes a stack, strict fallback and a group queued beh
     const cwd = join(root, "repo");
     mkdirSync(cwd);
     const environment = { HOME: root, PATH: "/usr/bin:/bin" };
-    function git(...args: string[]) {
-      const result = Bun.spawnSync(
-        [
-          "/usr/bin/git",
-          "-c",
-          "user.name=CI",
-          "-c",
-          "user.email=ci@melian.example",
-          ...args,
-        ],
-        { cwd, env: environment },
-      );
-      if (!result.success) throw Error("fixture");
-      return result.stdout.toString().trim();
-    }
+    const git = fixtureGit(cwd, root);
     function commit(name: string) {
       git("commit", "--allow-empty", "-qm", name);
       return git("rev-parse", "HEAD");
