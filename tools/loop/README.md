@@ -22,6 +22,13 @@ node_modules/.bin/prettier --check '*.ts' tsconfig.json
 node_modules/@oven/bun-darwin-aarch64/bin/bun test
 ```
 
+The standalone architecture test scans this directory and requires all
+non-builtin imports to resolve inside it. Reproduce it from `tools/loop`
+with `node_modules/@oven/bun-darwin-aarch64/bin/bun --no-install ./boundaries.ts --standalone`.
+The [root validation command](../../README.md#fast-local-validation) scans
+all of `tools` with the root dependencies and two dependency manifests
+available. Neither run needs the other installation.
+
 Tests run the launcher against empty disposable Git repositories with a
 simulated gh and no global Bun on PATH. No credentials or Docker required.
 Verified on Darwin arm64 with Bun 1.3.14 and TypeScript 5.9.3. Linux is untested.

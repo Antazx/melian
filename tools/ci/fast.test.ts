@@ -73,10 +73,15 @@ test("check:fast reports type, lint, dependency and architecture failures in a d
     ])
       copyFileSync(file, join(project, file));
     symlinkSync(resolve("node_modules"), join(project, "node_modules"));
-    // Keep the tool import inside the fixture so only the product import crosses the boundary.
-    cpSync("node_modules/zod", join(project, "tools/node_modules/zod"), {
-      recursive: true,
-    });
+    // Real paths of imports must stay inside the fixture even with the shared CLI binaries.
+    for (const name of ["zod", "typescript"])
+      cpSync(
+        join("node_modules", name),
+        join(project, "tools/node_modules", name),
+        {
+          recursive: true,
+        },
+      );
     writeFileSync(
       join(project, "unknown.test.ts"),
       'import { test } from "bun:test";\ntest("fixture", () => { throw Error("synthetic-test-failure"); });\n',
@@ -86,6 +91,14 @@ test("check:fast reports type, lint, dependency and architecture failures in a d
       "# Test\n\n[Guide](missing.md)\n",
     );
     writeFileSync(join(project, "product.ts"), "export const message=42;\n");
+    const control = Bun.spawnSync(
+      [process.execPath, "--no-install", "./loop/boundaries.ts"],
+      {
+        cwd: join(project, "tools"),
+        env: { HOME: project, PATH: "/usr/bin:/bin" },
+      },
+    );
+    expect(control.exitCode).toBe(0);
     writeFileSync(
       join(project, "tools/ci/bad.ts"),
       'import { message } from "../../product";\nconst text: string = message;\nPromise.resolve(text);\n',
