@@ -1,5 +1,6 @@
 import { api, githubFields } from "./github";
 import { publish } from "./publication";
+import { integrate, reconcileIntegration } from "./integration";
 import {
   git,
   verifyTree,
@@ -15,6 +16,7 @@ import {
   reconcileExecution,
   progress,
   savePublication,
+  saveIntegration,
 } from "./implementation";
 import { reviewInstructions } from "./review";
 
@@ -111,7 +113,13 @@ function verifyTarget(input: string) {
   return target;
 }
 
-function verifyIssue(repo: string, requirements: string, owner?: string) {
+type Closure = { summary?: string };
+function verifyIssue(
+  repo: string,
+  requirements: string,
+  owner?: string,
+  closure?: Closure,
+) {
   const path = repo + "/issues/" + project.issue;
   const content = {
     repository_url: z.literal("https://api.github.com/" + repo),
@@ -122,7 +130,8 @@ function verifyIssue(repo: string, requirements: string, owner?: string) {
     ...content,
     number: z.literal(project.issue),
     pull_request: z.never().optional(),
-    state: z.literal("open"),
+    state: closure ? z.enum(["open", "closed"]) : z.literal("open"),
+    state_reason: z.string().nullable().optional(),
     assignees: owner
       ? z.tuple([githubFields({ login: z.literal(owner) })])
       : z.array(z.never()),
@@ -134,11 +143,28 @@ function verifyIssue(repo: string, requirements: string, owner?: string) {
     !/^## Acceptance criteria\s+[-*] \[ \] \S/m.test(issue.body)
   )
     throw Error();
+  if (issue.state === "closed" && issue.state_reason !== "completed")
+    throw Error();
+  let comment: number | undefined;
   const comments = z
-    .array(z.array(githubFields({ body: z.string() })))
+    .array(
+      z.array(
+        githubFields({
+          body: z.string(),
+          id: z.int().positive().optional(),
+          user: githubFields({ login: z.string() }).nullable().optional(),
+        }),
+      ),
+    )
     .min(1)
     .parse(api(path + "/comments", true))
-    .flat();
+    .flat()
+    .flatMap(({ body, user, id }) => {
+      if (body !== closure?.summary) return [{ body }];
+      if (comment || !id || user?.login !== owner) throw Error();
+      comment = id;
+      return [];
+    });
   const parent = githubFields({
     ...content,
     number: z.literal(project.parent),
@@ -147,7 +173,12 @@ function verifyIssue(repo: string, requirements: string, owner?: string) {
   z.array(z.array(z.never()))
     .min(1)
     .parse(api(path + "/dependencies/blocked_by", true));
-  return { comments: hash(comments), parentContext: hash(parent), issue };
+  return {
+    comments: hash(comments),
+    parentContext: hash(parent),
+    issue,
+    comment,
+  };
 }
 
 function grants() {
@@ -190,6 +221,7 @@ function grants() {
       readFileSync(join(import.meta.dir, "review.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "github.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "publication.ts"), "utf8"),
+      readFileSync(join(import.meta.dir, "integration.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "hosted.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "authority.ts"), "utf8"),
       readFileSync(join(import.meta.dir, "isolation.ts"), "utf8"),
@@ -221,6 +253,7 @@ function snapshot(
   owner?: string,
   id: string = crypto.randomUUID(),
   publishing = false,
+  closure?: Closure,
 ) {
   const target = verifyTarget(input);
   const { account, requirements, implementation, policy } = grants();
@@ -231,7 +264,12 @@ function snapshot(
     name: z.literal(project.base),
     commit: githubFields({ sha: z.string() }),
   }).parse(api(repo + "/branches/" + project.base));
-  const { issue, ...context } = verifyIssue(repo, requirements, owner);
+  const { issue, comment, ...context } = verifyIssue(
+    repo,
+    requirements,
+    owner,
+    closure,
+  );
   const record = mission.parse({
     ...project,
     id,
@@ -247,7 +285,25 @@ function snapshot(
     permissions: "read-only",
   });
   if (!publishing) clearTrackerWait();
-  return { record, issue, implementation };
+  return { record, issue, implementation, comment };
+}
+
+function observeIntegration(root: string, record: Mission, summary?: string) {
+  verifyGrants(record);
+  const observed = snapshot(
+    root,
+    record.account,
+    record.id,
+    true,
+    summary ? { summary } : {},
+  );
+  if (hash({ ...observed.record, revision: record.revision }) !== hash(record))
+    throw Error();
+  return {
+    tip: observed.record.revision,
+    closed: observed.issue.state === "closed",
+    comment: observed.comment,
+  };
 }
 
 const phaseSchema = z.enum([
@@ -489,6 +545,44 @@ async function runOperation(db: Database, args: string[]) {
       (action !== "claim" && !grant.implementation)
     )
       throw new Denied("grant");
+    const checkpoint = progress(db);
+    if (checkpoint?.integration && action !== "integrate") throw Error();
+    if (action === "integrate") {
+      if (!grant.permissions?.includes("integrate")) throw new Denied("grant");
+      if (phase !== "prepared" || !checkpoint || !grant.implementation?.review)
+        throw Error();
+      const result = await integrate({
+        current: checkpoint,
+        record,
+        target: root,
+        args: rest,
+        policy: grant.implementation.review,
+        seconds: grant.implementation.seconds,
+        authorize: () => {
+          verifyIdentity(record.account);
+          permit(checkpoint.candidate);
+        },
+        observe: (summary) => observeIntegration(root, record, summary),
+        refresh: (state) => savePublication(db, checkpoint, state),
+        save: (state) => saveIntegration(db, checkpoint, state),
+      });
+      clearTrackerWait();
+      if (result.next !== "complete") process.exitCode = 1;
+      let outcome: "integrated" | "closed" | "regression" | "failed" =
+        "integrated";
+      if (result.next === "complete") outcome = "closed";
+      if (result.next === "suspended") outcome = "regression";
+      if (result.next === "operator-review") outcome = "failed";
+      recordDecision(
+        db,
+        record,
+        action,
+        "validated",
+        outcome,
+        result.integration?.revision,
+      );
+      return { ...status(record, phase), ...result };
+    }
     if (action === "claim") {
       if (
         rest.length &&
@@ -598,6 +692,7 @@ async function runOperation(db: Database, args: string[]) {
     guard();
     const outcome = result.reason;
     if (
+      outcome === "integration" ||
       outcome === "publication" ||
       outcome === "running" ||
       outcome === "reviewing" ||
@@ -693,33 +788,47 @@ function controlMission(
       verifyGrants(record);
       const root = verifyTarget(target);
       if (hash(root) !== record.target) throw Error();
-      const observed = snapshot(
-        root,
-        phase === "eligible" ? undefined : record.account,
-        id,
-      );
-      if (hash(observed.record) !== hash(record)) throw Error();
-      if (phase === "prepared") {
-        reconcile = () =>
-          reconcileExecution(
-            db,
-            root,
-            record,
-            observed.implementation?.files ?? [],
-            reviewed,
-          );
+      const current = progress(db);
+      if (current?.integration) {
+        if (reviewed || phase !== "prepared") throw Error();
+        const state = reconcileIntegration({
+          current,
+          record,
+          observe: (summary) => observeIntegration(root, record, summary),
+        });
+        reconcile = () => {
+          saveIntegration(db, current, state);
+          return true;
+        };
       } else {
-        if (reviewed) throw Error();
-        const { path, branch } = destination(id);
-        const ref = "refs/heads/" + branch;
-        const exists = lstatSync(path, { throwIfNoEntry: false });
-        if (phase === "verifying" || (phase === "creating" && exists)) {
-          verifyTree(root, path, ref, record.revision);
-          confirmed = "prepared";
+        const observed = snapshot(
+          root,
+          phase === "eligible" ? undefined : record.account,
+          id,
+        );
+        if (hash(observed.record) !== hash(record)) throw Error();
+        if (phase === "prepared") {
+          reconcile = () =>
+            reconcileExecution(
+              db,
+              root,
+              record,
+              observed.implementation?.files ?? [],
+              reviewed,
+            );
         } else {
-          if (exists || git(root, "for-each-ref", "--format=%(refname)", ref))
-            throw Error();
-          if (phase === "claiming") confirmed = "claimed";
+          if (reviewed) throw Error();
+          const { path, branch } = destination(id);
+          const ref = "refs/heads/" + branch;
+          const exists = lstatSync(path, { throwIfNoEntry: false });
+          if (phase === "verifying" || (phase === "creating" && exists)) {
+            verifyTree(root, path, ref, record.revision);
+            confirmed = "prepared";
+          } else {
+            if (exists || git(root, "for-each-ref", "--format=%(refname)", ref))
+              throw Error();
+            if (phase === "claiming") confirmed = "claimed";
+          }
         }
       }
       guard(true);

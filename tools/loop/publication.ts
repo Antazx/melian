@@ -62,7 +62,7 @@ type Context = {
   save: (state: Publication) => Checkpoint;
 };
 
-function checkBranchAccess(branch: string) {
+export function checkBranchAccess(branch: string) {
   const [owner, name] = project.repository.split("/");
   const result = z
     .strictObject({
@@ -178,10 +178,11 @@ function digest(body: string) {
   return new Bun.CryptoHasher("sha256").update(body).digest("hex");
 }
 
-function identify(
+export function identify(
   value: unknown,
   record: Context["record"],
   state: Publication,
+  merged = false,
 ) {
   const repository = githubFields({ full_name: z.literal(project.repository) });
   const advancing = state.stage === "pushing" || state.stage === "pushed";
@@ -189,7 +190,7 @@ function identify(
   const pr = githubFields({
     number,
     node_id: node,
-    state: z.literal("open"),
+    state: z.literal(merged ? "closed" : "open"),
     draft: z.literal(!ready),
     title: z.literal(title),
     body: z.string(),
@@ -202,7 +203,7 @@ function identify(
     base: githubFields({
       repo: repository,
       ref: z.literal(project.base),
-      sha: z.literal(record.revision),
+      sha: merged ? sha : z.literal(record.revision),
     }),
   }).parse(value);
   if (

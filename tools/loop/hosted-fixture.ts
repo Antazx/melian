@@ -84,6 +84,94 @@ if (
     },
   });
 }
+if (method === "POST" && route === repo + "/issues/3/comments") {
+  const comments = z.array(z.array(z.unknown())).parse(read("reply-4"));
+  const comment = { body: value("body"), id: 71, user: { login: "operator" } };
+  comments.push([comment]);
+  writeFileSync(file("reply-4"), JSON.stringify(comments));
+  if (marked("interrupt-comment")) process.kill(process.ppid, "SIGKILL");
+  respond(comment);
+}
+if (method === "PATCH" && route === repo + "/issues/3") {
+  const ticket = {
+    ...z.looseObject({}).parse(read("ticket")),
+    state: value("state"),
+    state_reason: value("state_reason"),
+  };
+  writeFileSync(file("ticket"), JSON.stringify(ticket));
+  if (
+    marked(ticket.state === "closed" ? "interrupt-close" : "interrupt-reopen")
+  )
+    process.kill(process.ppid, "SIGKILL");
+  respond(ticket);
+}
+if (method === "gate") {
+  respond({
+    data: {
+      repository: {
+        nameWithOwner: "Antazx/melian",
+        mergeCommitAllowed: true,
+        viewerPermission: "WRITE",
+        pullRequest: {
+          id: "PR_42",
+          baseRefOid: revision("develop"),
+          headRefOid: revision(pull().head.ref),
+          mergeable: "MERGEABLE",
+          mergeStateStatus: "CLEAN",
+          isMergeQueueEnabled: false,
+          reviewDecision:
+            marked("review-required") && !marked("approved")
+              ? "REVIEW_REQUIRED"
+              : null,
+          latestOpinionatedReviews: {
+            pageInfo: { hasNextPage: false },
+            nodes: [],
+          },
+        },
+      },
+    },
+  });
+}
+if (method === "GET" && route === repo + "/pulls/42") {
+  respond({ merged: false, merge_commit_sha: null, ...pull() });
+}
+if (
+  method === "PUT" &&
+  route === repo + "/pulls/42/merge" &&
+  value("sha") === revision(pull().head.ref) &&
+  value("merge_method") === "merge"
+) {
+  const merged = Bun.spawnSync([
+    "/usr/bin/git",
+    "-C",
+    file("remote"),
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@ci.example",
+    "merge",
+    "--no-ff",
+    "--no-edit",
+    pull().head.ref,
+  ]);
+  if (merged.exitCode !== 0) throw Error();
+  const sha = revision("develop");
+  writeFileSync(
+    file("branch"),
+    JSON.stringify({ name: "develop", commit: { sha } }),
+  );
+  writeFileSync(
+    file("pr"),
+    JSON.stringify({
+      ...pull(),
+      state: "closed",
+      merged: true,
+      merge_commit_sha: sha,
+    }),
+  );
+  if (marked("interrupt-merge")) process.kill(process.ppid, "SIGKILL");
+  respond({ sha, merged: true });
+}
 const required = marked("required") && !marked("disappeared");
 if (
   route === repo + "/rules/branches/develop" &&

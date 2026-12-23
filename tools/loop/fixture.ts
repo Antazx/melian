@@ -124,9 +124,11 @@ case "$*" in
   fi;;
 "api --hostname github.com --method GET ${repo}/rules/branches/codex%2Fmission-"*)
   if test -f "$HOME/protected"; then echo '[[{"type":"creation"}]]'; else echo '[[]]'; fi;;
+"api --hostname github.com graphql -f query=query Integration "*)
+  exec "${process.execPath}" --no-install "${import.meta.dir}/hosted-fixture.ts" gate "$@";;
 "api --hostname github.com graphql -f query=mutation "*)
   exec "${process.execPath}" --no-install "${import.meta.dir}/hosted-fixture.ts" mutation "$@";;
-"api --hostname github.com --method "*" ${repo}/pulls"*|"api --hostname github.com --method GET ${repo}/actions/"*|"api --hostname github.com --method GET ${repo}/commits/"*|"api --hostname github.com --method GET ${repo}/rules/branches/develop"*)
+"api --hostname github.com --method POST ${issue}/comments "*|"api --hostname github.com --method PATCH ${issue} "*|"api --hostname github.com --method "*" ${repo}/pulls"*|"api --hostname github.com --method GET ${repo}/actions/"*|"api --hostname github.com --method GET ${repo}/commits/"*|"api --hostname github.com --method GET ${repo}/rules/branches/develop"*)
   shift 4
   exec "${process.execPath}" --no-install "${import.meta.dir}/hosted-fixture.ts" "$@";;
 "pr "*|"issue "*) touch "$HOME/unauthorized"; exit 0;;

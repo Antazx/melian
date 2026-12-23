@@ -124,7 +124,26 @@ const reply = z.union([
   z.strictObject({ kind: z.literal("handoff"), resume }),
   z.strictObject({ kind: z.literal("diagnosed"), finding }),
 ]);
+export const integration = z.strictObject({
+  stage: z.enum([
+    "merging",
+    "merged",
+    "checking",
+    "failed",
+    "commenting",
+    "commented",
+    "closing",
+    "done",
+    "reopening",
+    "regression",
+  ]),
+  revision: sha.optional(),
+  checks: reviewEvidence.shape.checks.optional(),
+  comment: z.int().positive().optional(),
+  regression: reviewEvidence.shape.checks.optional(),
+});
 const reason = z.enum([
+  "integration",
   "staging",
   "manual-changes",
   "running",
@@ -154,6 +173,20 @@ function publicationNext(state: z.infer<typeof publication>) {
 
 // A damaged checkpoint must never turn a blocked operation into a retry.
 const transition = z.discriminatedUnion("reason", [
+  z.object({
+    reason: z.literal("integration"),
+    integration,
+    publication,
+    review: reviewEvidence,
+    tree: sha,
+    evidence: ready,
+    next: z.enum([
+      "verify-integration",
+      "operator-review",
+      "complete",
+      "suspended",
+    ]),
+  }),
   z.object({
     reason: z.literal([
       "staging",
@@ -254,6 +287,9 @@ const checkpoint = z
       "reconcile-publication",
       "check-ci",
       "human-review",
+      "verify-integration",
+      "complete",
+      "suspended",
       "supervised-implementation",
       "local-diagnosis",
       "revisit-hypothesis",
@@ -293,6 +329,7 @@ const checkpoint = z
     evidence: ready.optional(),
     review: reviewEvidence.optional(),
     publication: publication.optional(),
+    integration: integration.optional(),
     reviewTrace: reviewTrace.optional(),
     feedback: feedback.optional(),
     skills: z.array(z.enum(skills)),
@@ -339,6 +376,24 @@ function save(db: Database, current: Checkpoint): Checkpoint {
     fingerprint(record),
   ]);
   return current;
+}
+
+export function saveIntegration(
+  db: Database,
+  current: Checkpoint,
+  state: z.infer<typeof integration>,
+): Checkpoint {
+  let next: Checkpoint["next"] = "verify-integration";
+  if (state.stage === "done") next = "complete";
+  if (state.stage === "failed") next = "operator-review";
+  if (state.stage === "regression" || state.stage === "reopening")
+    next = "suspended";
+  return save(db, {
+    ...current,
+    reason: "integration",
+    next,
+    integration: state,
+  });
 }
 
 export function savePublication(
