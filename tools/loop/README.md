@@ -414,6 +414,10 @@ the PR, revisions, checks by criterion, limitations and closure reason.
 The runner confirms the author, exact comment and ID before closing #3
 as completed, then confirms the operator and records the closure timestamp.
 A different closer or a subsequent change of closure time blocks recovery.
+After closure, a partial, failing or changed CI inventory requires operator
+review. The historical closure remains recorded. Explicit regression checks
+and recovery of a reopening still verify identity, scope and evidence even
+when late CI fails.
 The runner also refreshes hosted checks before the comment, before closure
 and during recovery, including after an external merge. It retains newly
 observed obligations even if the next API call fails. Only `next: complete` indicates

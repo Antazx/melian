@@ -176,8 +176,19 @@ export function integrationOutcome(
   }
 }
 
-function integrationNext(state: z.infer<typeof integration>) {
-  if (state.stage === "done") return "complete";
+function integrationNext(
+  state: z.infer<typeof integration>,
+  approved: z.infer<typeof hosted> | undefined,
+) {
+  if (state.stage === "done") {
+    if (
+      !approved ||
+      !["passed", "unavailable"].includes(approved.result) ||
+      JSON.stringify(state.ci) !== JSON.stringify(approved)
+    )
+      return "operator-review";
+    return "complete";
+  }
   if (state.stage === "failed") return "operator-review";
   if (state.stage === "regression" || state.stage === "reopening")
     return "suspended";
@@ -232,7 +243,8 @@ const transition = z.discriminatedUnion("reason", [
     })
     .refine((state) => {
       if (
-        state.next !== integrationNext(state.integration) ||
+        state.next !==
+          integrationNext(state.integration, state.publication.ci) ||
         state.publication.stage !== "ready" ||
         state.publication.candidate !== state.candidate ||
         state.review.result !== "passed"
@@ -461,7 +473,7 @@ export function integrationWriter(db: Database, checkpoint: Checkpoint) {
     current = save(db, {
       ...current,
       reason: "integration",
-      next: integrationNext(state),
+      next: integrationNext(state, current.publication?.ci),
       elapsedMs: current.elapsedMs + elapsed,
       startedAt,
       integration: state,

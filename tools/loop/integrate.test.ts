@@ -208,6 +208,14 @@ ${passing}`);
   });
   expect(p.integrate().code).toBe(0);
   expect(p.calls()).not.toContain("PUT ");
+  p.signal("required");
+  p.signal("failed");
+  expect(p.integrate().code).toBe(1);
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    next: "operator-review",
+    integration: { stage: "done", ci: { result: "failed" } },
+  });
+  expect(JSON.parse(p.run("report").out).next).toBe("operator-review");
   const confirm = (sha: string) => p.integrate("--confirm-regression", sha);
   expect(confirm(p.head).code).toBe(1);
   expect(p.calls()).not.toContain("state=open");
@@ -217,6 +225,7 @@ ${passing}`);
     integration: {
       stage: "regression",
       revision,
+      ci: { result: "failed" },
       regression: [{ result: "regression" }, { result: "unavailable" }],
     },
     next: "suspended",
@@ -397,3 +406,24 @@ for (const [effect, stage] of [
     60000,
   );
 }
+
+test("partial and changed green inventories after closure require operator review", () => {
+  const p = ready();
+  p.external();
+  expect(p.integrate().code).toBe(0);
+  p.signal("required");
+  p.signal("passed");
+  expect(p.integrate().code).toBe(1);
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    next: "operator-review",
+    integration: { stage: "done", ci: { result: "passed" } },
+  });
+  p.signal("new-rule");
+  p.signal("rules-outage");
+  expect(p.run("resume", p.id, p.target).code).toBe(1);
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    next: "operator-review",
+    integration: { stage: "done", ci: { result: "unverified" } },
+  });
+  expect(p.calls()).not.toContain("state=open");
+}, 60000);

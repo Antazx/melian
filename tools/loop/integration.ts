@@ -233,8 +233,12 @@ export function reconcileIntegration(
       return { ...prior, stage: "regression" as const };
     return prior;
   }
-  if (checkCI) {
+  // Reopening follows a confirmed local regression. Late hosted failures
+  // must not prevent observing that corrective action.
+  if (checkCI && prior.stage !== "reopening" && prior.stage !== "regression") {
     const inventory = prior.ci ?? pr.ci;
+    if (prior.stage === "done")
+      ctx.save({ ...prior, ci: { ...inventory, result: "unverified" } });
     const { path, branch } = destination(ctx.record.id);
     // Keep new obligations even when a subsequent read fails. Never replace
     // the approved inventory or forget a pending write while reconciling.
@@ -252,8 +256,10 @@ export function reconcileIntegration(
         (ci) => ctx.save({ ...prior, ci }),
       ),
     );
-    ctx.save({ ...prior, ci: fresh });
-    if (JSON.stringify(fresh) !== JSON.stringify(pr.ci)) throw Error();
+    if (JSON.stringify(fresh) !== JSON.stringify(pr.ci)) {
+      ctx.save({ ...prior, ci: fresh });
+      throw Error();
+    }
     return { ...verify(), ci: fresh };
   }
   return verify();
@@ -372,8 +378,9 @@ export async function integrate(ctx: Context) {
     const revision = pull(ctx, pr) ?? merge(ctx, pr);
     state = { stage: "merged", revision };
   }
-  // Direct recovery must respect the same previously observed obligations as resume.
-  const observed = reconcileIntegration(ctx, state);
+  // Approval and recovery require current CI. Explicit regression diagnosis
+  // still verifies the PR, closure, operator and exact revision.
+  const observed = reconcileIntegration(ctx, state, !regression);
   if (!observed) throw Error();
   state = observed;
   if (regression) {
