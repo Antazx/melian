@@ -146,10 +146,17 @@ environment variables and Bun's `--no-env-file` option. The command does not
 block network access. The [offline verifier](#offline-validation-on-macos-arm64)
 tests the root checks with a network denial policy. Run full validation where
 macOS allows loop tests to start their own sandbox.
-The root checks run sequentially. A separate required `hooks-tests` job
+Independent jobs share a limit of two workers by default. Set
+`MELIAN_FULL_JOBS=1` for serial execution or choose a ceiling from 1 to 4.
+At startup the runner reserves one logical CPU and 512 MiB of free memory,
+then budgets 512 MiB per worker, falling back to one worker on small machines.
+This estimate limits concurrent jobs. Each tool manages its own threads and
+memory allocations. Workers have separate temporary homes and JUnit paths.
+A separate required `hooks-tests` job
 runs the integration tests with the real scanner. It fails if the scanner
-is missing or modified. No check installs tools. The loop then checks
-formatting, types and tests with four test workers. Each root job has two minutes and each
+is missing or modified. No check installs tools. The loop checks formatting,
+types and tests. Its test job runs alone and caps Bun's worker pool at the
+same limit. Each root job has two minutes and each
 loop job ten minutes. To diagnose a failure, rerun `check:fast`,
 [hook integration](#optional-git-hooks) or the corresponding loop command.
 
@@ -159,7 +166,8 @@ a digest of tracked and non-ignored untracked working files, a fresh run ID,
 required jobs, suites, shards and expected JSON artifacts. Use a regular Git
 checkout with a commit and regular files. Changing the candidate or manifest
 during execution invalidates the run. Each artifact binds its outcome,
-reason, elapsed milliseconds and test counts to the candidate and the
+reason, queue time (`queueMs` since plan publication), execution time
+(`durationMs`) and test counts to the candidate and the
 SHA-256 of the exact manifest bytes. Keep the directory for inspection before
 the system clears temporary files. The system `/usr/bin/xmllint` verifies Bun's
 JUnit reports offline. Test counts include a row for each required file and
@@ -179,7 +187,20 @@ an unavailable metrics artifact after successful validation.
 
 Register new commands in [commands.ts](tools/ci/commands.ts) and required
 test files in [manifest.ts](tools/ci/manifest.ts). Bun also discovers new
-test files automatically. When introducing a product, replace its explicit
+test files automatically. Declare prerequisites in `execution[job].after`.
+All their workers must pass before the dependent job starts. Set
+`exclusive: true` for heavy inference. A timeout or failed prerequisite
+records an infrastructure failure and independent checks continue.
+On timeout the runner kills the worker's process group. If it cannot
+confirm shutdown within 1.5 seconds, it stops scheduling new work and
+blocks validation. A process that creates a separate session can leave
+the group. Run these checks only in a trusted checkout.
+The [runner tests](tools/ci/full.test.ts) exercise two and four shards of
+synthetic files in disposable repositories. Shard one discovers additional
+tests and excludes files assigned to other shards. Counts are merged only
+when every worker reports. Ordinary suites stay whole until
+[measurement justifies sharding](docs/adr/0002-review-deferred-ci-capabilities.md).
+When introducing a product, replace its explicit
 exclusion with required checks in the same change. A missing, empty or entirely
 skipped required file fails validation even when other tests pass. Local validation
 does not authorize a release.

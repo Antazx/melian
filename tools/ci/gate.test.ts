@@ -87,6 +87,7 @@ function fixture(plan = manifest.parse(originalPlan)) {
         shard,
         outcome,
         reason: required ? "completed" : "never-introduced",
+        queueMs: 0,
         durationMs: 1,
         counts: suite
           ? {
