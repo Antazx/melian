@@ -1,4 +1,12 @@
-import { afterAll, beforeAll, expect, setSystemTime, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  setSystemTime,
+  test,
+} from "bun:test";
 import {
   copyFileSync,
   mkdirSync,
@@ -57,12 +65,13 @@ beforeAll(() => {
   git("add", ".");
   git("commit", "-qm", "fixture");
   process.env["HOME"] = root;
-  process.chdir(cwd);
   setSystemTime(new Date(today));
 });
+// Bun records the JUnit file relative to the working directory between tests.
+beforeEach(() => process.chdir(cwd));
+afterEach(() => process.chdir(original));
 afterAll(() => {
   setSystemTime();
-  process.chdir(original);
   if (home === undefined) delete process.env["HOME"];
   else process.env["HOME"] = home;
   rmSync(root, { recursive: true });
