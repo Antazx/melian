@@ -35,6 +35,7 @@ const rootTests = [
   "tools/ci/hosted.test.ts",
   "tools/ci/impact.test.ts",
   "tools/ci/offline.test.ts",
+  "tools/ci/release.test.ts",
   "tools/ci/report.test.ts",
   "tools/ci/supply-chain.test.ts",
 ];
