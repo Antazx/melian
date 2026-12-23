@@ -59,6 +59,7 @@ test("synthetic", () => expect(Bun.file(process.env.MELIAN_MANIFEST).size).toBeG
   for (const name of [
     "tools/ci/fast.test.ts",
     "tools/bootstrap.test.ts",
+    "tools/ci/impact.test.ts",
     "tools/ci/offline.test.ts",
     "tools/ci/supply-chain.test.ts",
   ])
@@ -112,6 +113,7 @@ test("check:full declares the candidate, tests and absent products before execut
       "tools/bootstrap.test.ts",
       "tools/ci/fast.test.ts",
       "tools/ci/full.test.ts",
+      "tools/ci/impact.test.ts",
       "tools/ci/offline.test.ts",
       "tools/ci/supply-chain.test.ts",
     ],
@@ -140,7 +142,7 @@ test("check:full declares the candidate, tests and absent products before execut
   }
   expect(report("tests")).toMatchObject({
     outcome: "passed",
-    counts: { passed: 5, failed: 0, skipped: 0 },
+    counts: { passed: 6, failed: 0, skipped: 0 },
   });
   expect(report("local-filter")).toMatchObject({
     outcome: "intentionally_skipped",
@@ -171,7 +173,7 @@ test("a failing test changes the candidate and cannot leak its output into evide
     outcome: "failed",
     reason: "nonzero-exit",
     counts: {
-      passed: 5,
+      passed: 6,
       failed: 1,
       skipped: 0,
       additional: { passed: 0, failed: 1, skipped: 0 },
@@ -206,7 +208,7 @@ test("versioned evidence rejects malformed fields and distinguishes each outcome
     { version: 2 },
     { counts: { ...valid.counts, failed: 1 } },
     { counts: { ...valid.counts, passed: 0 } },
-    { counts: { ...valid.counts, passed: 6 } },
+    { counts: { ...valid.counts, passed: (valid.counts?.passed ?? 0) + 1 } },
     { counts: { ...valid.counts, byFile: [] } },
     { counts: null },
     { suite: "loop" },
@@ -265,7 +267,7 @@ test("each required file must actually run a test", () => {
     expect(root).toMatchObject({
       outcome: "failed",
       reason: "empty-suite",
-      counts: { passed: 4, failed: 0, skipped },
+      counts: { passed: 5, failed: 0, skipped },
     });
     expect(root.counts?.byFile).toContainEqual({
       file: "tools/ci/fast.test.ts",

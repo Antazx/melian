@@ -10,6 +10,7 @@ const requiredFiles = {
     "tools/bootstrap.test.ts",
     "tools/ci/fast.test.ts",
     "tools/ci/full.test.ts",
+    "tools/ci/impact.test.ts",
     "tools/ci/offline.test.ts",
     "tools/ci/supply-chain.test.ts",
   ],
@@ -37,14 +38,14 @@ const identity = {
   suite: z.enum(["root", "loop"]).nullable(),
   shard: z.int().positive().nullable(),
 };
-const obligation = z.strictObject({
+export const obligation = z.strictObject({
   ...identity,
   files: z.array(z.enum([...requiredFiles.root, ...requiredFiles.loop])),
   artifact: z.string().regex(/^[a-z-]+\.json$/),
   required: z.boolean(),
   reason: z.enum(["full", "never-introduced"]),
 });
-const obligations: z.infer<typeof obligation>[] = [];
+export const obligations: z.infer<typeof obligation>[] = [];
 for (const [job, command] of fullCommands) {
   const suite = commandDirectory(job) === "tools/loop" ? "loop" : "root";
   obligations.push({
@@ -179,7 +180,7 @@ export const evidence = z
     );
   });
 
-function git(...args: string[]) {
+export function git(...args: string[]): string {
   const result = Bun.spawnSync(["/usr/bin/git", ...args], {
     env: {
       PATH: "/usr/bin:/bin",

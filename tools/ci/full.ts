@@ -7,6 +7,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import type { affectedPlan } from "./impact";
 import type { z } from "zod";
 import { fullCommands, commandDirectory } from "./commands";
 import { parseJUnit } from "./junit";
@@ -109,9 +110,9 @@ function execute(
   }
 }
 
-function main(home: string) {
-  if (process.argv.length !== 2) throw Error();
-  const expected = fullPlan();
+type Selection = ReturnType<typeof fullPlan> | ReturnType<typeof affectedPlan>;
+
+function executePlan(expected: Selection, home: string) {
   const dir = mkdtempSync(join(tmpdir(), "melian-full-"));
   const file = join(dir, "manifest.json");
   const content = JSON.stringify(expected, null, 2) + "\n";
@@ -124,10 +125,14 @@ function main(home: string) {
     shard,
     artifact,
     required,
+    reason,
     files,
   } of expected.obligations) {
     const start = performance.now();
-    const verdict = execute(job, files, file, join(dir, job + ".xml"), home);
+    const verdict: Verdict =
+      reason === "outside-scope"
+        ? { outcome: "not_affected", reason, counts: null }
+        : execute(job, files, file, join(dir, job + ".xml"), home);
     const record = evidence.parse({
       version: 1,
       candidate: expected.candidate,
@@ -156,16 +161,22 @@ function main(home: string) {
   )
     throw Error();
 }
-try {
+export function runPlan(expected: Selection): void {
   const home = mkdtempSync(join(tmpdir(), "melian-full-home-"));
   try {
-    main(home);
+    executePlan(expected, home);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
-} catch {
-  console.error(
-    "check:full infrastructure_failure: invalid invocation, candidate, plan or evidence",
-  );
-  process.exitCode = 2;
 }
+
+if (import.meta.main)
+  try {
+    if (process.argv.length !== 2) throw Error();
+    runPlan(fullPlan());
+  } catch {
+    console.error(
+      "check:full infrastructure_failure: invalid invocation, candidate, plan or evidence",
+    );
+    process.exitCode = 2;
+  }

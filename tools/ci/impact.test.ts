@@ -1,0 +1,344 @@
+import { afterEach, expect, test } from "bun:test";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { affectedManifest } from "./impact";
+import { evidence, obligations as requiredJobs } from "./manifest";
+
+const fixtures: string[] = [];
+afterEach(() => {
+  for (const dir of fixtures.splice(0)) rmSync(dir, { recursive: true });
+});
+
+function project(baseRef = "") {
+  const cwd = mkdtempSync(join(tmpdir(), "melian-impact-"));
+  fixtures.push(cwd);
+  const file = (name: string) => join(cwd, name);
+  function put(path: string, value: string) {
+    mkdirSync(dirname(file(path)), { recursive: true });
+    writeFileSync(file(path), value);
+  }
+  function run(...cmd: string[]) {
+    return Bun.spawnSync(cmd, {
+      cwd,
+      env: {
+        GITHUB_BASE_REF: baseRef,
+        HOME: file("tmp"),
+        PATH: "/usr/bin:/bin",
+        TMPDIR: file("tmp"),
+      },
+    });
+  }
+  function git(...args: string[]) {
+    const result = run(
+      "git",
+      "-c",
+      "user.name=CI",
+      "-c",
+      "user.email=ci@melian.example",
+      ...args,
+    );
+    expect(result.exitCode).toBe(0);
+    return result.stdout.toString().trim();
+  }
+  function commit() {
+    git("add", ".");
+    git("commit", "-qm", "change");
+    return git("rev-parse", "HEAD");
+  }
+  mkdirSync(file("tmp"));
+  mkdirSync(file("tools/ci"), { recursive: true });
+  for (const name of [
+    "package.json",
+    ...new Bun.Glob("tools/ci/*.ts").scanSync("."),
+  ]) {
+    if (!name.endsWith(".test.ts")) copyFileSync(name, file(name));
+  }
+  mkdirSync(file("node_modules"));
+  for (const name of ["@oven", "typescript", "zod"])
+    symlinkSync(resolve("node_modules", name), file("node_modules/" + name));
+  put(".gitignore", "tmp/\nnode_modules\n");
+  put("README.md", "# Synthetic\n");
+  git("init", "-q");
+  const base = commit();
+  git("update-ref", "refs/remotes/origin/develop", base);
+  function check(name: string, ...args: string[]) {
+    return run(
+      process.execPath,
+      "--no-install",
+      "run",
+      "check:" + name,
+      ...args,
+    );
+  }
+  function preview(...args: string[]) {
+    const result = check("impact", ...args);
+    expect(result.exitCode).toBe(0);
+    return affectedManifest.parse(JSON.parse(result.stdout.toString()));
+  }
+  return { file, put, git, commit, base, check, preview };
+}
+
+test("documentation edits run only the announced docs job and record excluded jobs", () => {
+  const { base, put, check, preview } = project();
+  put("docs/usage.md", "# Usage\n");
+  const { impact, obligations } = preview();
+  expect(impact).toMatchObject({
+    base: "origin/develop",
+    mergeBase: base,
+    files: ["docs/usage.md"],
+    components: ["docs"],
+  });
+  expect(
+    obligations.filter((item) => item.required).map((item) => item.job),
+  ).toEqual(["docs"]);
+  const result = check("affected");
+  expect(result.exitCode).toBe(0);
+  const dir = result.stdout.toString().match(/^Evidence: (.+)$/m)?.[1];
+  if (!dir) throw Error("missing evidence");
+  const raw = (job: string) => readFileSync(join(dir, job + ".json"), "utf8");
+  expect(JSON.parse(raw("manifest"))).toMatchObject({ impact, obligations });
+  for (const [job, outcome] of [
+    ["docs", "passed"],
+    ["tests", "not_affected"],
+    ["local-filter", "intentionally_skipped"],
+  ] as const)
+    expect(evidence.parse(JSON.parse(raw(job))).outcome).toBe(outcome);
+  put("docs/usage.md", "# Usage\n[broken](missing.md)\n");
+  expect(check("affected").exitCode).toBe(1);
+});
+
+test("the selected parent excludes earlier layers and follows a moving base", () => {
+  const { put, git, commit, base, preview } = project();
+  put("package-lock.json", "{}\n");
+  const first = commit();
+  git("branch", "stack", first);
+  put("docs/second.md", "# Second\n");
+  const second = commit();
+  put("docs/third.md", "# Third\n");
+  expect(preview().impact).toMatchObject({
+    mergeBase: base,
+    reason: "global-input",
+  });
+  expect(preview("--base", "stack").impact).toMatchObject({
+    mergeBase: first,
+    files: ["docs/second.md", "docs/third.md"],
+    reason: "documentation",
+  });
+  git("update-ref", "refs/heads/stack", second, first);
+  expect(preview("--base", "stack").impact).toMatchObject({
+    mergeBase: second,
+    files: ["docs/third.md"],
+  });
+});
+
+test("both ends of a rename, deletion, staged addition and untracked file survive Git quoting", () => {
+  const { put, file, git, commit, preview } = project();
+  put("docs/old.md", "# Old\n");
+  put("docs/deleted.md", "# Remove\n");
+  const parent = commit();
+  git("mv", "docs/old.md", "docs/new name.md");
+  rmSync(file("docs/deleted.md"));
+  put("docs/staged.md", "# Staged\n");
+  git("add", "docs/staged.md");
+  put("docs/row\nbreak.md", "# Path\n");
+  expect(preview("--base", parent).impact.files).toEqual([
+    "docs/deleted.md",
+    "docs/new name.md",
+    "docs/old.md",
+    "docs/row\nbreak.md",
+    "docs/staged.md",
+  ]);
+});
+
+test("unknown scope, missing or shallow history and global inputs always require every job", () => {
+  const { put, base, preview } = project();
+  function full(
+    reason: "global-input" | "ambiguous" | "incomplete-history",
+    ...args: string[]
+  ) {
+    const plan = preview(...args);
+    expect(plan.impact.reason).toBe(reason);
+    expect(
+      plan.obligations.filter((item) => item.required).map((item) => item.job),
+    ).toEqual([
+      "format",
+      "lint",
+      "types",
+      "knip",
+      "docs",
+      "architecture",
+      "tests",
+      "loop-format",
+      "loop-types",
+      "loop-tests",
+    ]);
+  }
+  put("docs/a.md", "# A\n");
+  full("incomplete-history", "--base", "missing");
+  expect(preview("--base", "missing").impact.files).toEqual(["docs/a.md"]);
+  put("mystery.xyz", "synthetic");
+  full("ambiguous");
+  put("tools/ci/config.json", "{}");
+  full("global-input");
+  put(".git/shallow", base + "\n");
+  full("incomplete-history");
+});
+
+test("an isolated loop source runs its own suite and the architecture boundary", () => {
+  const { put, preview } = project();
+  put("tools/loop/status.ts", "export const status = 1;\n");
+  const plan = preview();
+  expect(plan.impact.components).toEqual(["tools/loop"]);
+  expect(
+    plan.obligations.filter((item) => item.required).map((item) => item.job),
+  ).toEqual([
+    "docs",
+    "architecture",
+    "loop-format",
+    "loop-types",
+    "loop-tests",
+  ]);
+});
+
+test("functional changes follow cyclic imports, fixture and contract owners and require the safety suite", () => {
+  const { put, commit, preview } = project();
+  put("fixtures/mail/case.json", "{}\n");
+  put("contracts/payment/schema.json", "{}\n");
+  put(
+    "src/rules/a.ts",
+    'import "../policy/b"; import "../../contracts/payment/schema.json";\n',
+  );
+  put("src/policy/b.ts", 'export * from "../rules/a";\n');
+  put("tests/policy/check.ts", 'import "../../fixtures/mail/case.json";\n');
+  put(
+    "src/billing/read.ts",
+    'import type { Charge } from "../payment/types";\n',
+  );
+  put("src/payment/types.ts", "export type Charge = number;\n");
+  put("src/other/main.ts", "export const isolated = true;\n");
+  const parent = commit();
+  put("fixtures/mail/case.json", '{"example":true}\n');
+  const plan = preview("--base", parent);
+  expect(plan.impact.components).toEqual([
+    "billing",
+    "mail",
+    "payment",
+    "policy",
+    "rules",
+  ]);
+  expect(
+    plan.obligations.filter((item) => item.required).map((item) => item.job),
+  ).toEqual([
+    "format",
+    "lint",
+    "types",
+    "knip",
+    "docs",
+    "architecture",
+    "tests",
+  ]);
+  expect(plan.obligations.find((item) => item.job === "tests")).toMatchObject({
+    job: "tests",
+    reason: "functional-safety",
+    required: true,
+  });
+  put("src/policy/b.ts", "import(variable);\n");
+  expect(preview("--base", parent).impact.reason).toBe("ambiguous");
+});
+
+test("deleting an obligation or touching a shared event cannot narrow validation", () => {
+  const { file, put, commit, preview } = project();
+  put("tests/adapter/retry.test.ts", "export {};\n");
+  const parent = commit();
+  rmSync(file("tests/adapter/retry.test.ts"));
+  expect(preview("--base", parent).impact.reason).toBe("ambiguous");
+  put("src/shared/events.ts", "export {};\n");
+  expect(preview("--base", parent).impact.reason).toBe("global-input");
+});
+
+test("a local staged reversal cannot hide a committed global change from push checks", () => {
+  const { put, git, commit, file, preview } = project();
+  put("package-lock.json", "{}\n");
+  commit();
+  rmSync(file("package-lock.json"));
+  git("add", "package-lock.json");
+  put("docs/new.md", "# New\n");
+  expect(preview().impact.reason).toBe("global-input");
+});
+
+test("functional selection executes a failing transversal safety test through the real runner", () => {
+  const { put, check, commit } = project();
+  for (const item of requiredJobs)
+    if (item.suite === "root")
+      for (const path of item.files)
+        put(path, 'import {test} from "bun:test";test("fixture",()=>{});\n');
+  put(
+    "tests/safety/isolation.test.ts",
+    'import {test} from "bun:test";test("isolation",()=>{throw Error("PRIVATE")});\n',
+  );
+  const base = commit();
+  put("src/adapter/delivery.ts", "export const channel = 1;\n");
+  const result = check("affected", "--base", base);
+  expect(result.exitCode).toBe(1);
+  const dir = result.stdout.toString().match(/^Evidence: (.+)$/m)?.[1];
+  if (!dir) throw Error("missing evidence");
+  const raw = readFileSync(join(dir, "tests.json"), "utf8");
+  expect(evidence.parse(JSON.parse(raw))).toMatchObject({
+    outcome: "failed",
+    counts: { additional: { failed: 1 } },
+  });
+  expect(result.stdout.toString() + raw).not.toContain("PRIVATE");
+});
+
+test("renaming a script to a document still selects its original global scope", () => {
+  const { put, git, commit, preview } = project();
+  put("tools/ci/task.ts", "export {};\n");
+  const parent = commit();
+  put("docs/more.md", "# More\n");
+  git("mv", "tools/ci/task.ts", "docs/renamed.md");
+  expect(preview("--base", parent).impact).toMatchObject({
+    files: ["docs/more.md", "docs/renamed.md", "tools/ci/task.ts"],
+    reason: "global-input",
+  });
+});
+
+test("a diverged PR compares with the common ancestor and excludes base-only changes", () => {
+  const { put, git, commit, base, preview } = project();
+  put("docs/head.md", "# Head\n");
+  commit();
+  git("switch", "-qc", "parent", base);
+  put("package-lock.json", "{}\n");
+  const parent = commit();
+  git("switch", "-q", "-");
+  expect(preview("--base", "parent").impact).toMatchObject({
+    baseHead: parent,
+    mergeBase: base,
+    files: ["docs/head.md"],
+    reason: "documentation",
+  });
+});
+
+test("the PR target is a remote-tracking ref and explicit base wins", () => {
+  const { put, git, commit, base, preview } = project("feature/parent");
+  put("package-lock.json", "{}\n");
+  const parent = commit();
+  git("update-ref", "refs/remotes/origin/feature/parent", parent);
+  put("docs/layer.md", "# Layer\n");
+  expect(preview().impact).toMatchObject({
+    baseHead: parent,
+    reason: "documentation",
+  });
+  expect(preview("--base", "origin/develop").impact).toMatchObject({
+    baseHead: base,
+    reason: "global-input",
+  });
+});
