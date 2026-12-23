@@ -37,6 +37,11 @@ test("reject a tool importing the filter directly or the demo through a helper",
     expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
     writeFileSync(shared, '/// <reference path="../filter.ts" />');
     expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
+    writeFileSync(shared, 'import.meta["require"]("../demo");');
+    expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
+    writeFileSync(join(root, "filter.d.ts"), "export type Verdict = string;");
+    writeFileSync(shared, '/// <reference types="../filter" />');
+    expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
     writeFileSync(shared, "export const preview = true;");
     expect(inspect(tools)).toEqual([0, ""]);
   } finally {

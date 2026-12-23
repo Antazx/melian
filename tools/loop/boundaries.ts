@@ -15,9 +15,25 @@ function checkImport(file: string, name: string) {
     resolved.startsWith("node:")
   )
     return;
+  checkPath(resolved);
+}
+
+function checkPath(resolved: string) {
   const path = realpathSync(resolved);
   if (!path.startsWith(tools + sep) && !path.startsWith(modules + sep))
     throw Error();
+}
+
+function isLoader(expression: ts.Expression) {
+  if (expression.kind === ts.SyntaxKind.ImportKeyword) return true;
+  if (ts.isIdentifier(expression)) return expression.text === "require";
+  if (ts.isPropertyAccessExpression(expression))
+    return expression.name.text === "require";
+  return (
+    ts.isElementAccessExpression(expression) &&
+    ts.isStringLiteralLike(expression.argumentExpression) &&
+    expression.argumentExpression.text === "require"
+  );
 }
 
 function checkSource(file: string) {
@@ -30,6 +46,16 @@ function checkSource(file: string) {
   for (const reference of source.referencedFiles) {
     checkImport(file, join(dirname(file), reference.fileName));
   }
+  for (const reference of source.typeReferenceDirectives) {
+    const { resolvedTypeReferenceDirective } = ts.resolveTypeReferenceDirective(
+      reference.fileName,
+      file,
+      {},
+      ts.sys,
+    );
+    if (!resolvedTypeReferenceDirective?.resolvedFileName) throw Error();
+    checkPath(resolvedTypeReferenceDirective.resolvedFileName);
+  }
   function visit(node: ts.Node) {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       if (node.moduleSpecifier) literal(node.moduleSpecifier);
@@ -38,14 +64,7 @@ function checkSource(file: string) {
     } else if (ts.isImportTypeNode(node)) {
       if (!ts.isLiteralTypeNode(node.argument)) throw Error();
       literal(node.argument.literal);
-    } else if (
-      ts.isCallExpression(node) &&
-      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(node.expression) &&
-          node.expression.text === "require") ||
-        (ts.isPropertyAccessExpression(node.expression) &&
-          node.expression.name.text === "require"))
-    ) {
+    } else if (ts.isCallExpression(node) && isLoader(node.expression)) {
       literal(node.arguments[0]);
     }
     ts.forEachChild(node, visit);
