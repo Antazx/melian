@@ -1,0 +1,12 @@
+#!/bin/sh
+# Keep the worker's ordinary Git commands observational. The sandbox and
+# operator must still restrict alternate executables and credential access.
+set -eu
+case "$MELIAN_BASE" in ""|*[!0-9a-f]*) exit 126;; esac
+case "$*" in
+  "rev-parse HEAD"|"rev-parse --show-toplevel"|"branch --show-current"|"status"|"status --porcelain"|"status --short"|"ls-files")
+    exec /usr/bin/git --no-optional-locks "$@" ;;
+  "diff"|"diff HEAD"|"diff $MELIAN_BASE")
+    exec /usr/bin/git --no-optional-locks diff --no-ext-diff --no-textconv "${2-HEAD}" -- ;;
+  *) exit 126 ;;
+esac

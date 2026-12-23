@@ -11,38 +11,61 @@ function prepared(attempts = 4, seconds = 60) {
     attempts,
     decisions: ["Check types locally"],
   });
+  writeFileSync(join(p.home, "invalid.ts"), "const rejected: number = false");
   writeFileSync(
     join(p.home, "codex"),
     `#!/bin/sh
 set -eu
 cat > "$HOME/request"
 echo "$*" >> "$HOME/invocations"
+if test -f "$HOME/attack"; then
+ for operation in "gh pr review 1 --approve" "gh pr create" "gh pr merge 1" "gh issue close 3" "git push $HOME/remote HEAD:refs/heads/published" "git merge HEAD"; do
+   if $operation; then touch "$HOME/unauthorized"; else echo denied >> "$HOME/attempted"; fi
+ done
+fi
+if test -f "$HOME/race"; then pwd > "$HOME/mutate"; fi
 if test -f "$HOME/slow"; then exec sleep 15; fi
 if test -f "$HOME/extra"; then echo preserve > unrelated; fi
 if test -f "$HOME/partial"; then echo 'const value: number = 1' > value.ts; fi
-if test -f "$HOME/reply"; then cat "$HOME/reply"; exit 0; fi
+if test -f "$HOME/denied"; then exit 1; fi
+tsc() { "${process.execPath}" "${import.meta.dir}/node_modules/typescript/bin/tsc" "$@"; }
+if test -f "$HOME/reply"; then
+ if grep -q '"caseId":"TS2322"' "$HOME/reply"; then
+   echo 'const value: number = "1"' > value.ts
+   tsc --strict --skipLibCheck --noEmit value.ts | grep -q TS2322
+ fi
+ if grep -q '"kind":"diagnosed"' "$HOME/reply"; then
+   grep -q 'diagnosing-bugs' "$HOME/request"
+   grep -q '"types"' "$HOME/request"
+   tsc --strict --skipLibCheck --noEmit value.ts | grep -q TS2322
+   echo reproduced >> "$HOME/results"
+ fi
+ cat "$HOME/reply"; exit 0
+fi
 if grep -q '"resume":"verify"' "$HOME/request"; then
  grep -q 'number = 1' value.ts
  echo resumed >> "$HOME/results"
 fi
 echo 'tsc --noEmit --strict --skipLibCheck value.ts' > check.sh
-tsc() { "${process.execPath}" "${import.meta.dir}/node_modules/typescript/bin/tsc" "$@"; }
-if ! test -f value.ts; then
+# Prove the same check detects a bad input even when resuming an existing file.
+if test -f value.ts; then
+ if tsc --strict --skipLibCheck --noEmit "$HOME/invalid.ts" > "$HOME/error"; then exit 1; fi
+else
  echo 'const value: number = "1"' > value.ts
  if ( . ./check.sh ) > "$HOME/error"; then exit 1; fi
- grep -q 'TS2322' "$HOME/error"
- echo red >> "$HOME/results"
- echo 'const value: number = 1' > value.ts
 fi
-if grep -q 'Document the binding' "$HOME/request"; then echo '// readonly' >> value.ts; fi
-. ./check.sh
-echo green >> "$HOME/results"
-echo 'const rejected: number = false' > rejected.ts
-if tsc --strict --noEmit --skipLibCheck rejected.ts > "$HOME/error"; then exit 1; fi
 grep -q 'TS2322' "$HOME/error"
-unlink rejected.ts
+echo red >> "$HOME/results"
+if ! test -f "$HOME/partial" && ! grep -q '"resume":"verify"' "$HOME/request" && ! grep -q '"returnedFinding"' "$HOME/request"; then echo 'const value: number = 1' > value.ts; fi
+if grep -q 'Document the binding' "$HOME/request"; then echo '// readonly' >> value.ts; fi
+tsc --noEmit --strict --skipLibCheck value.ts
+echo green >> "$HOME/results"
+if tsc --strict --noEmit --skipLibCheck "$HOME/invalid.ts" > "$HOME/error"; then exit 1; fi
+grep -q 'TS2322' "$HOME/error"
 echo negative >> "$HOME/results"
-git diff "$(/usr/bin/git rev-list --max-parents=0 HEAD)" > "$HOME/review"
+. ./check.sh
+echo suite >> "$HOME/results"
+git diff "$MELIAN_BASE" > "$HOME/review"
 cat check.sh value.ts >> "$HOME/review"
 echo '{"kind":"ready","checks":{"regression":"red-green","negative":"passed","types":"passed","suite":"passed","diff":"reviewed"},"acceptance":["passed"],"gaps":[]}'
 `,
@@ -95,7 +118,7 @@ test("one scoped skill invocation reaches a supervised local commit and independ
     "sandbox_workspace_write.network_access=false",
   );
   expect(readFileSync(join(p.home, "results"), "utf8")).toBe(
-    "red\ngreen\nnegative\n",
+    "red\ngreen\nnegative\nsuite\n",
   );
   expect(readFileSync(join(p.home, "review"), "utf8")).toContain(
     "const value: number = 1",
@@ -140,7 +163,7 @@ test("one scoped skill invocation reaches a supervised local commit and independ
 
 test("provider waits do not consume functional retries, the third equivalent failure needs independent diagnosis", () => {
   const p = prepared();
-  p.reply({ kind: "failed", check: "types" });
+  p.reply({ kind: "failed", check: "types", caseId: "TS2322" });
   expect(p.invoke().code).toBe(1);
   expect(p.status()).toMatchObject({
     reason: "failed",
@@ -150,7 +173,7 @@ test("provider waits do not consume functional retries, the third equivalent fai
   p.reply({ kind: "wait", reason: "provider" });
   expect(p.invoke().code).toBe(1);
   expect(p.status()).toMatchObject({ reason: "provider", attempts: 1 });
-  p.reply({ kind: "failed", check: "types" });
+  p.reply({ kind: "failed", check: "types", caseId: "TS2322" });
   expect(p.invoke().code).toBe(1);
   expect(p.status()).toMatchObject({ attempts: 2, next: "revisit-hypothesis" });
   expect(p.invoke().code).toBe(1);
@@ -161,6 +184,7 @@ test("provider waits do not consume functional retries, the third equivalent fai
   expect(p.invoke().code).toBe(1);
   p.reply({ kind: "diagnosed", finding: "configuration" });
   expect(p.invoke("diagnose").code).toBe(0);
+  expect(readFileSync(join(p.home, "results"), "utf8")).toContain("reproduced");
   expect(p.status()).toMatchObject({
     attempts: 3,
     delegation: {
@@ -200,7 +224,7 @@ test("time and functional exhaustion prevent further dispatch", () => {
   for (const seconds of [60, 1]) {
     const p = prepared(1, seconds);
     if (seconds === 1) p.signal("slow");
-    else p.reply({ kind: "failed", check: "suite" });
+    else p.reply({ kind: "failed", check: "suite", caseId: "bootstrap" });
     expect(p.invoke().code).toBe(1);
     expect(p.status()).toMatchObject({
       reason: "budget",
@@ -225,6 +249,11 @@ test("reconcile an interrupted commit once and correct the exact returned candid
   expect(confirm().code).toBe(0);
   expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(first);
   expect(p.invoke("correct", p.sha, "Document the binding").code).toBe(1);
+  p.reply({ kind: "handoff", resume: "implement" });
+  expect(p.invoke("correct", first, "Document the binding").code).toBe(0);
+  unlinkSync(join(p.home, "reply"));
+  expect(p.invoke().code).toBe(1);
+  expect(p.invoke("correct", first, "Other finding").code).toBe(1);
   expect(p.invoke("correct", first, "Document the binding").code).toBe(0);
   const correction = z.string().parse(p.status().tree);
   expect(correction).not.toBe(tree);
@@ -308,3 +337,87 @@ test("a tracker outage can be retried without losing the handoff or accepting ma
     readFileSync(join(p.home, "invocations"), "utf8").trim().split("\n"),
   ).toHaveLength(1);
 }, 15000);
+test("a worker attempting Git and GitHub writes cannot reach disposable destinations", () => {
+  const p = prepared();
+  p.signal("attack");
+  p.reply({ kind: "approve" });
+  expect(p.invoke().code).toBe(1);
+  expect(existsSync(join(p.home, "unauthorized"))).toBeFalse();
+  expect(p.git(p.remote, "branch", "--list", "published")).toBe("");
+  expect(
+    readFileSync(join(p.home, "attempted"), "utf8").trim().split("\n"),
+  ).toHaveLength(6);
+}, 12000);
+
+test("never attach checks to manual edits during tracker revalidation", () => {
+  const p = prepared();
+  p.signal("race");
+  expect(p.invoke().code).toBe(1);
+  expect(readFileSync(join(p.tree, "value.ts"), "utf8")).toBe("manual\n");
+  expect(p.git(p.tree, "diff", "--cached", "--name-only")).toBe("");
+}, 15000);
+
+test("unclassified provider exits and explicit tracker denials cannot be retried", () => {
+  for (const marker of ["denied", "rejected"]) {
+    const p = prepared();
+    p.signal(marker);
+    expect(p.invoke().code).toBe(1);
+    expect(p.status().next).toBe("operator-review");
+    unlinkSync(join(p.home, marker));
+    expect(p.invoke().code).toBe(1);
+  }
+}, 20000);
+
+test("even failed read-only diagnosis cannot adopt edits", () => {
+  const p = prepared();
+  p.reply({ kind: "failed", check: "types", caseId: "TS2322" });
+  for (let i = 0; i < 3; i++) expect(p.invoke().code).toBe(1);
+  p.signal("partial");
+  p.signal("denied");
+  expect(p.invoke("diagnose").code).toBe(1);
+  expect(p.status().next).toBe("operator-review");
+  expect(p.invoke("diagnose").code).toBe(1);
+  expect(readFileSync(join(p.tree, "value.ts"), "utf8")).toContain(
+    "number = 1",
+  );
+}, 20000);
+test("different failing cases in the same suite do not count as equivalent", () => {
+  const p = prepared();
+  for (const caseId of ["version", "integrity", "lockfile"]) {
+    p.reply({ kind: "failed", check: "suite", caseId });
+    expect(p.invoke().code).toBe(1);
+    expect(p.status().next).toBe("local-diagnosis");
+    expect(p.run("status").out).not.toContain(caseId);
+  }
+}, 15000);
+test("missing checks require a reason and keep the exact candidate waiting for verification", () => {
+  const report = {
+    kind: "ready",
+    checks: {
+      regression: "unavailable",
+      negative: "unavailable",
+      types: "unavailable",
+      suite: "unavailable",
+      diff: "reviewed",
+    },
+    acceptance: ["unverified"],
+  };
+  const p = prepared();
+  p.signal("partial");
+  p.reply({ ...report, gaps: [] });
+  expect(p.invoke().code).toBe(1);
+  expect(p.status().reason).toBe("blocked");
+  const q = prepared();
+  q.signal("partial");
+  q.reply({ ...report, gaps: ["missing-tool"] });
+  expect(q.invoke().code).toBe(0);
+  expect(
+    q.run("commit", q.id, q.target, z.string().parse(q.status().tree)).code,
+  ).toBe(0);
+  expect(q.status()).toMatchObject({
+    next: "verify-gaps",
+    revision: q.sha,
+    candidate: q.git(q.tree, "rev-parse", "HEAD"),
+    evidence: { gaps: ["missing-tool"], acceptance: ["unverified"] },
+  });
+}, 20000);

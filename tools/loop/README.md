@@ -154,9 +154,12 @@ trusted PATH, Git hooks and configuration in a controlled environment
 where candidate commands cannot access secrets, protected state, privileged
 tools or remote writes. Inspect project configuration first. The runner
 requests ephemeral Codex with apps, web search, nested agents and sandbox
-network disabled. It passes only HOME and PATH to the CLI. This does not
-prove OS isolation, block access to every file under HOME or verify termination
-of descendant processes. Keep unattended operation disabled. Use only disposable
+network disabled. The CLI receives HOME, a restricted command search path,
+the base SHA and a denial of Git transports. The runner puts its own
+`worker-bin` first on PATH to deny gh and allow only observational Git
+commands. These guards do not cover absolute executable paths, shell
+overrides or alternate clients. They cannot prove OS isolation, block
+access to every file under HOME or verify termination of descendants. Keep unattended operation disabled. Use only disposable
 synthetic targets until the environment has been independently verified.
 
 After claim, check the UUID, worktree and base. Each command runs once.
@@ -183,12 +186,16 @@ monetary cost are unavailable. Status is a local checkpoint.
 - For `implemented`, compare `revision` (base) and `candidate` (commit).
   Gaps require verification. Otherwise return control for independent review.
   A returned finding must name the current candidate. Use only a short,
-  sanitized finding suitable for shell history. Confirm the new tree separately.
+  sanitized finding suitable for shell history. If interrupted by a wait,
+  handoff or functional failure, repeat `correct` with the same candidate and
+  text. The runner checks its digest. Confirm the new tree separately.
 - For `handoff`, retryable waits or functional failures, follow `next` and
   manually repeat the supervised invocation when appropriate. A fresh process
   receives the checkpoint and must find the same pending edits. Respect
   provider delays and denials. Waits consume elapsed runtime only.
-  The third failure of the same check requires a separate read-only diagnosis.
+  The third failure with the same check and case ID in one correction cycle
+  requires a separate read-only diagnosis. Explicit denials or ambiguous
+  process exits require operator inspection.
   The diagnostic can return one classification and cannot delegate.
 - On `budget`, `running` after interruption, `scope`, `blocked` or
   `operator-review`, preserve the checkout and stop for inspection. Nonzero
@@ -210,6 +217,12 @@ history, interrupted commit, failure limits, renewal and forbidden reports.
 They prove the local protocol only. No live pilot, hosted CI, independent
 mission review or publication was exercised. The next experiment is to test
 independent review against the exact local candidate and returned findings.
+
+One project still uses one supervised runner and one tracker. There is no
+second consumer, measured capacity constraint or request for unattended
+recovery. Keep the runner internal and serial. Recheck the
+[extraction triggers](../../docs/adr/0009-keep-development-tools-extractable.md)
+at the next delivery or sooner if a trigger appears.
 
 ### Delivery review (#25)
 

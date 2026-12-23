@@ -11,7 +11,8 @@ open a PR, merge, close issues, contact services or spawn another agent.
 Return a scope wait for new requirements or conflicting instructions.
 
 1. Recheck HEAD, the approved files and any supplied recovery checkpoint.
-   Preserve edits. Apply $ponytail full, $melian-typescript and $melian-testing.
+   Preserve edits. Use `git diff $MELIAN_BASE` and read new files separately.
+   Apply $ponytail full, $melian-typescript and $melian-testing.
    Use the supplied acceptance criteria as the approved test boundary.
 2. Apply $tdd to one observable regression at a time. Verify it fails for
    the intended reason before making the minimal change. Run the same case
@@ -30,7 +31,9 @@ Return one JSON object only. Use these formats.
 - Completed work, with one result per criterion
   `{"kind":"ready","checks":{"regression":"red-green","negative":"passed","types":"passed","suite":"passed","diff":"reviewed"},"acceptance":["passed"],"gaps":[]}`
 - Functional failure
-  `{"kind":"failed","check":"types"}` with check regression, negative, types or suite.
+   `{"kind":"failed","check":"types","caseId":"TS2322"}` with check regression,
+  negative, types or suite. Use a stable diagnostic code or synthetic test ID
+  for the same failure. Never include raw errors.
 - Waiting
   `{"kind":"wait","reason":"provider"}` with reason provider, connectivity, approval or scope.
 - Renewal

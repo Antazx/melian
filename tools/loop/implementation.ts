@@ -1,18 +1,24 @@
 import type { Database } from "bun:sqlite";
 import { destination, git, verifyTree } from "./worktree";
 import { z } from "zod";
-import { readFileSync, lstatSync, realpathSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  readFileSync,
+  lstatSync,
+  realpathSync,
+} from "node:fs";
 import { join } from "node:path";
 
-const skills = [
+const primarySkills = [
   "loop-implement",
   "ponytail",
   "tdd",
   "melian-typescript",
   "melian-testing",
   "handoff",
-  "diagnosing-bugs",
 ] as const;
+const skills = [...primarySkills, "diagnosing-bugs"] as const;
 export const instructions = Object.fromEntries(
   skills.map((name) => [
     name,
@@ -85,7 +91,11 @@ const finding = z.enum([
 ]);
 const reply = z.union([
   ready,
-  z.strictObject({ kind: z.literal("failed"), check: failure }),
+  z.strictObject({
+    kind: z.literal("failed"),
+    check: failure,
+    caseId: z.string().min(1).max(128),
+  }),
   z.strictObject({ kind: z.literal("wait"), reason: wait }),
   z.strictObject({ kind: z.literal("handoff"), resume }),
   z.strictObject({ kind: z.literal("diagnosed"), finding }),
@@ -102,41 +112,101 @@ const reason = z.enum([
   "diagnosed",
   ...wait.options,
 ]);
-const checkpoint = z.strictObject({
-  reason,
-  prior: reason.optional(),
-  next: z.enum([
-    "operator-review",
-    "confirm-local-commit",
-    "reconcile-commit",
-    "independent-review",
-    "verify-gaps",
-    "supervised-implementation",
-    "local-diagnosis",
-    "revisit-hypothesis",
-    "independent-diagnosis",
-  ]),
-  attempts: z.int().nonnegative(),
-  failures: z.array(failure).max(10),
-  edits: z
-    .string()
-    .regex(/^[a-f0-9]{64}$/)
-    .optional(),
-  resume: resume.optional(),
-  delegation: z
-    .strictObject({
-      reason: z.literal("third-equivalent-failure"),
-      check: failure,
-      finding,
-      elapsedMs: z.int().nonnegative(),
-    })
-    .optional(),
-  candidate: sha,
-  tree: sha.optional(),
-  evidence: ready.optional(),
-  skills: z.array(z.enum(skills)),
-  elapsedMs: z.int().nonnegative(),
-});
+// A damaged checkpoint must never turn a blocked operation into a retry.
+const transition = z.discriminatedUnion("reason", [
+  z.object({
+    reason: z.literal(["running", "blocked", "budget", "scope"]),
+    next: z.literal("operator-review"),
+  }),
+  z.object({
+    reason: z.literal("proposed"),
+    next: z.literal("confirm-local-commit"),
+    tree: sha,
+    evidence: ready,
+  }),
+  z.object({
+    reason: z.literal("committing"),
+    next: z.literal("reconcile-commit"),
+    tree: sha,
+    evidence: ready,
+  }),
+  z.object({
+    reason: z.literal("implemented"),
+    next: z.enum(["independent-review", "verify-gaps"]),
+    tree: sha,
+    evidence: ready,
+  }),
+  z.object({
+    reason: z.literal("failed"),
+    next: z.enum([
+      "local-diagnosis",
+      "revisit-hypothesis",
+      "independent-diagnosis",
+    ]),
+  }),
+  z.object({
+    reason: z.literal(["provider", "approval", "diagnosed", "handoff"]),
+    next: z.literal("supervised-implementation"),
+  }),
+  z.object({
+    reason: z.literal("connectivity"),
+    next: z.enum(["operator-review", "supervised-implementation"]),
+  }),
+]);
+const checkpoint = z
+  .strictObject({
+    reason,
+    prior: reason.optional(),
+    next: z.enum([
+      "operator-review",
+      "confirm-local-commit",
+      "reconcile-commit",
+      "independent-review",
+      "verify-gaps",
+      "supervised-implementation",
+      "local-diagnosis",
+      "revisit-hypothesis",
+      "independent-diagnosis",
+    ]),
+    attempts: z.int().nonnegative(),
+    failures: z
+      .array(
+        z.strictObject({
+          check: failure,
+          digest: z.string().regex(/^[a-f0-9]{64}$/),
+        }),
+      )
+      .max(10),
+    edits: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    resume: resume.optional(),
+    delegation: z
+      .strictObject({
+        reason: z.literal("third-equivalent-failure"),
+        check: failure,
+        finding,
+        elapsedMs: z.int().nonnegative(),
+      })
+      .optional(),
+    findingDigest: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    candidate: sha,
+    tree: sha.optional(),
+    evidence: ready.optional(),
+    skills: z.array(z.enum(skills)),
+    elapsedMs: z.int().nonnegative(),
+  })
+  .refine((value) => {
+    if (value.prior && value.reason !== "connectivity") return false;
+    return transition.safeParse({
+      ...value,
+      reason: value.prior ?? value.reason,
+    }).success;
+  });
 type Checkpoint = z.infer<typeof checkpoint>;
 export function progress(db: Database): Checkpoint | undefined {
   if (
@@ -169,7 +239,15 @@ function invoke(
   prompt: string,
   timeout: number,
   diagnose: boolean,
+  base: string,
 ) {
+  const guards = join(import.meta.dir, "worker-bin");
+  for (const name of ["git", "gh"]) {
+    const command = join(guards, name);
+    if (!lstatSync(command).isFile()) throw Error();
+    accessSync(command, constants.X_OK);
+  }
+  const workerPath = guards + ":" + process.env["PATH"];
   const result = Bun.spawnSync(
     [
       "codex",
@@ -189,11 +267,22 @@ function invoke(
       "sandbox_workspace_write.network_access=false",
       "-c",
       'shell_environment_policy.inherit="none"',
+      "-c",
+      "shell_environment_policy.set.PATH=" + JSON.stringify(workerPath),
+      "-c",
+      "shell_environment_policy.set.MELIAN_BASE=" + JSON.stringify(base),
+      "-c",
+      'shell_environment_policy.set.GIT_ALLOW_PROTOCOL=""',
       "-",
     ],
     {
       cwd: path,
-      env: { HOME: process.env["HOME"], PATH: process.env["PATH"] },
+      env: {
+        HOME: process.env["HOME"],
+        PATH: workerPath,
+        MELIAN_BASE: base,
+        GIT_ALLOW_PROTOCOL: "",
+      },
       stdin: Buffer.from(prompt),
       stderr: "ignore",
       timeout,
@@ -251,7 +340,7 @@ function confirm(
   path: string,
   previous: Checkpoint,
   requested: string,
-  base: string,
+  record: Assignment,
   verify: (head: string) => void,
 ) {
   if (previous.tree !== requested || !previous.evidence) throw Error();
@@ -268,9 +357,9 @@ function confirm(
       path,
       "commit",
       "-m",
-      previous.candidate !== base
-        ? "Address supervised findings for #3"
-        : "Implement supervised ticket #3",
+      previous.candidate !== record.revision
+        ? "Address supervised findings for #" + record.issue
+        : "Implement supervised ticket #" + record.issue,
     );
   } else if (previous.reason !== "committing") throw Error();
   const candidate = git(path, "rev-parse", "HEAD");
@@ -284,9 +373,42 @@ function confirm(
   return save(db, {
     ...previous,
     candidate,
+    findingDigest: undefined,
     reason: "implemented",
     next: previous.evidence.gaps.length ? "verify-gaps" : "independent-review",
   });
+}
+
+function fingerprint(text: string) {
+  return new Bun.CryptoHasher("sha256").update(text).digest("hex");
+}
+function authorize(args: string[], previous: Checkpoint | undefined) {
+  if (args[0] !== "--supervised") throw Error();
+  if (args[1] === "diagnose") {
+    if (args.length !== 2 || previous?.next !== "independent-diagnosis")
+      throw Error();
+    return;
+  }
+  const canResume =
+    !previous ||
+    [
+      "supervised-implementation",
+      "local-diagnosis",
+      "revisit-hypothesis",
+    ].includes(previous.next);
+  if (args[1] === "correct") {
+    if (!previous || args.length !== 4 || args[2] !== previous.candidate)
+      throw Error();
+    const text = z.string().trim().min(1).max(1000).parse(args[3]);
+    if (
+      previous.reason !== "implemented" &&
+      (!canResume || previous.findingDigest !== fingerprint(text))
+    )
+      throw Error();
+    return text;
+  }
+  if (!canResume || previous?.findingDigest || args.length !== 1) throw Error();
+  return;
 }
 
 export function execute(
@@ -305,30 +427,9 @@ export function execute(
   const verify = (head: string) =>
     verifyTree(target, path, "refs/heads/" + branch, head);
   const diagnose = args[1] === "diagnose";
-  const correction = args[1] === "correct";
-  if (command === "implement") {
-    if (args[0] !== "--supervised") throw Error();
-    if (correction) {
-      if (
-        previous?.reason !== "implemented" ||
-        args.length !== 4 ||
-        args[2] !== previous.candidate
-      )
-        throw Error();
-    } else if (diagnose) {
-      if (args.length !== 2 || previous?.next !== "independent-diagnosis")
-        throw Error();
-    } else if (
-      args.length !== 1 ||
-      (previous &&
-        ![
-          "supervised-implementation",
-          "local-diagnosis",
-          "revisit-hypothesis",
-        ].includes(previous.next))
-    )
-      throw Error();
-  }
+
+  const returnedFinding =
+    command === "implement" ? authorize(args, previous) : undefined;
   let scope: Scope;
   try {
     scope = checkScope();
@@ -352,19 +453,9 @@ export function execute(
   const { policy, title, specification } = scope;
   if (command === "commit") {
     if (!previous || args.length !== 1) throw Error();
-    return confirm(
-      db,
-      path,
-      previous,
-      sha.parse(args[0]),
-      record.revision,
-      verify,
-    );
+    return confirm(db, path, previous, sha.parse(args[0]), record, verify);
   }
 
-  const returnedFinding = correction
-    ? z.string().trim().min(1).max(1000).parse(args[3])
-    : undefined;
   const candidate = previous?.candidate ?? record.revision;
   verify(candidate);
   if (pending(path, policy.files).edits !== previous?.edits) throw Error();
@@ -378,19 +469,14 @@ export function execute(
     next: "operator-review",
     candidate,
     attempts: previous?.attempts ?? 0,
-    failures: previous?.failures ?? [],
+    failures:
+      previous?.reason === "implemented" ? [] : (previous?.failures ?? []),
+    findingDigest: returnedFinding
+      ? fingerprint(returnedFinding)
+      : previous?.findingDigest,
     elapsedMs: previous?.elapsedMs ?? 0,
     delegation: previous?.delegation,
-    skills: diagnose
-      ? ["diagnosing-bugs"]
-      : [
-          "loop-implement",
-          "ponytail",
-          "tdd",
-          "melian-typescript",
-          "melian-testing",
-          "handoff",
-        ],
+    skills: diagnose ? ["diagnosing-bugs"] : [...primarySkills],
   };
   if (!diagnose && active.failures.length)
     active.skills.push("diagnosing-bugs");
@@ -430,11 +516,15 @@ export function execute(
   const start = performance.now();
   const elapsed = () => Math.ceil(performance.now() - start);
   try {
-    const result = invoke(path, prompt, remaining, diagnose);
+    const result = invoke(path, prompt, remaining, diagnose, record.revision);
     const duration = elapsed();
     const current = { ...active, elapsedMs: active.elapsedMs + duration };
     if (duration >= remaining)
       return save(db, { ...current, reason: "budget" });
+    verify(candidate);
+    const observed = pending(path, policy.files);
+    if ((diagnose && observed.edits !== previous?.edits) || !result)
+      throw Error();
     try {
       checkScope();
     } catch (error) {
@@ -445,83 +535,16 @@ export function execute(
     }
     verify(candidate);
     const { changed, edits } = pending(path, policy.files);
-    if (!result)
-      return save(db, {
-        ...current,
-        reason: "provider",
-        edits,
-        next: diagnose ? "independent-diagnosis" : "supervised-implementation",
-      });
-    if (diagnose) {
-      const last = active.failures.at(-1);
-      if (result.kind !== "diagnosed" || !last || edits !== previous?.edits)
-        throw Error();
-      return save(db, {
-        ...current,
-        reason: "diagnosed",
-        edits,
-        next: "supervised-implementation",
-        delegation: {
-          reason: "third-equivalent-failure",
-          check: last,
-          finding: result.finding,
-          elapsedMs: duration,
-        },
-      });
-    }
-    switch (result.kind) {
-      case "diagnosed":
-        throw Error();
-      case "handoff":
-        return save(db, {
-          ...current,
-          edits,
-          reason: "handoff",
-          resume: result.resume,
-          next: "supervised-implementation",
-        });
-      case "wait":
-        return save(db, {
-          ...current,
-          edits,
-          reason: result.reason,
-          next:
-            result.reason === "scope"
-              ? "operator-review"
-              : "supervised-implementation",
-        });
-      case "failed": {
-        const failures = [...current.failures, result.check];
-        const count = failures.filter((code) => code === result.check).length;
-        const attempts = current.attempts + 1;
-        const failed = { ...current, edits, failures, attempts };
-        if (count === 3)
-          return save(db, {
-            ...failed,
-            reason: "failed",
-            next: "independent-diagnosis",
-          });
-        if (attempts >= policy.attempts)
-          return save(db, { ...failed, reason: "budget" });
-        return save(db, {
-          ...failed,
-          reason: "failed",
-          next: count === 1 ? "local-diagnosis" : "revisit-hypothesis",
-        });
-      }
-      case "ready": {
-        if (result.acceptance.length !== acceptance.length) throw Error();
-        const tree = stage(path, policy.files, changed);
-        return save(db, {
-          ...current,
-          reason: "proposed",
-          next: "confirm-local-commit",
-          tree,
-          evidence: result,
-          attempts: active.attempts + 1,
-        });
-      }
-    }
+    if (edits !== observed.edits) throw Error();
+    return resolveReport(db, current, result, {
+      path,
+      diagnose,
+      changed,
+      edits,
+      policy,
+      criteria: acceptance.length,
+      duration,
+    });
   } catch {
     save(db, {
       ...active,
@@ -529,5 +552,92 @@ export function execute(
       elapsedMs: active.elapsedMs + elapsed(),
     });
     throw Error();
+  }
+}
+
+function resolveReport(
+  db: Database,
+  current: Checkpoint,
+  result: z.infer<typeof reply>,
+  run: {
+    path: string;
+    diagnose: boolean;
+    changed: string[];
+    edits: string | undefined;
+    policy: Scope["policy"];
+    criteria: number;
+    duration: number;
+  },
+): Checkpoint {
+  const { path, diagnose, changed, edits, policy, criteria, duration } = run;
+  if (diagnose) {
+    const last = current.failures.at(-1);
+    if (result.kind !== "diagnosed" || !last) throw Error();
+    return save(db, {
+      ...current,
+      reason: "diagnosed",
+      edits,
+      next: "supervised-implementation",
+      delegation: {
+        reason: "third-equivalent-failure",
+        check: last.check,
+        finding: result.finding,
+        elapsedMs: duration,
+      },
+    });
+  }
+  switch (result.kind) {
+    case "diagnosed":
+      throw Error();
+    case "handoff":
+      return save(db, {
+        ...current,
+        edits,
+        reason: "handoff",
+        resume: result.resume,
+        next: "supervised-implementation",
+      });
+    case "wait":
+      return save(db, {
+        ...current,
+        edits,
+        reason: result.reason,
+        next:
+          result.reason === "scope"
+            ? "operator-review"
+            : "supervised-implementation",
+      });
+    case "failed": {
+      const digest = fingerprint(JSON.stringify([result.check, result.caseId]));
+      const failures = [...current.failures, { check: result.check, digest }];
+      const count = failures.filter((event) => event.digest === digest).length;
+      const attempts = current.attempts + 1;
+      const failed = { ...current, edits, failures, attempts };
+      if (count === 3)
+        return save(db, {
+          ...failed,
+          reason: "failed",
+          next: "independent-diagnosis",
+        });
+      if (attempts >= policy.attempts)
+        return save(db, { ...failed, reason: "budget" });
+      return save(db, {
+        ...failed,
+        reason: "failed",
+        next: count === 1 ? "local-diagnosis" : "revisit-hypothesis",
+      });
+    }
+    case "ready": {
+      if (result.acceptance.length !== criteria) throw Error();
+      const tree = stage(path, policy.files, changed);
+      return save(db, {
+        ...current,
+        reason: "proposed",
+        next: "confirm-local-commit",
+        tree,
+        evidence: result,
+        attempts: current.attempts + 1,
+      });
+    }
   }
 }

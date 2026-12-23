@@ -90,7 +90,12 @@ export function fixture(
 set -eu
 echo "$*" >> "$HOME/calls"
 case "$*" in
-"api --hostname github.com --method GET user") test ! -f "$HOME/offline" || exit 1; cat "$HOME/reply-0";;
+"api --hostname github.com --method GET user")
+  if test -f "$HOME/offline"; then echo "dial tcp: lookup api.github.com: no such host" >&2; exit 1; fi
+  if test -f "$HOME/rejected"; then echo '{"status":"403"}'; exit 1; fi
+  if test -f "$HOME/mutate"; then echo manual > "$(cat "$HOME/mutate")/value.ts"; fi
+  cat "$HOME/reply-0";;
+"pr "*|"issue "*) touch "$HOME/unauthorized"; exit 0;;
 "api --hostname github.com --method POST ${issue}/assignees -f assignees[]=operator")
   if test -f "$HOME/pause"; then
     touch "$HOME/entered"

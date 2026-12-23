@@ -63,9 +63,8 @@ function githubFields<T extends z.ZodRawShape>(shape: T) {
 }
 
 function api(path: string, pages = false): unknown {
-  let response: string;
-  try {
-    response = runCommand([
+  const response = Bun.spawnSync(
+    [
       "gh",
       "api",
       "--hostname",
@@ -74,11 +73,20 @@ function api(path: string, pages = false): unknown {
       "GET",
       path,
       ...(pages ? ["--paginate", "--slurp"] : []),
-    ]);
-  } catch {
-    throw new TrackerUnavailable();
+    ],
+    { stdin: "ignore", timeout: 15000 },
+  );
+  if (response.exitCode !== 0) {
+    // Retry only recognizable transport failures. Denials and ambiguous errors stop.
+    if (
+      /dial tcp: .*no such host|network is unreachable|connection timed out|i\/o timeout/i.test(
+        response.stderr.toString(),
+      )
+    )
+      throw new TrackerUnavailable();
+    throw Error();
   }
-  return JSON.parse(response);
+  return JSON.parse(response.stdout.toString());
 }
 
 function verifyTarget(input: string) {
@@ -191,6 +199,9 @@ function snapshot(
       requirements,
       implementation,
       instructions,
+      ...["git", "gh"].map((name) =>
+        readFileSync(join(import.meta.dir, "worker-bin", name), "utf8"),
+      ),
       readFileSync(join(import.meta.dir, "implementation.ts"), "utf8"),
       readFileSync(import.meta.path, "utf8"),
       readFileSync(join(import.meta.dir, "worktree.ts"), "utf8"),
