@@ -21,6 +21,7 @@ import { manifest, evidence } from "./manifest";
 
 const rootTests = [
   "tools/bootstrap.test.ts",
+  "tools/ci/benchmark.test.ts",
   "tools/ci/fast.test.ts",
   "tools/ci/full.test.ts",
   "tools/ci/gate.test.ts",
