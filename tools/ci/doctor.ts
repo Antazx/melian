@@ -8,6 +8,7 @@ import {
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { analyze, metrics, thresholds } from "./doctor-history";
+import { deferred } from "../loop/delivery";
 import { historyDirectory } from "./metrics";
 
 const policyFile = "tools/ci/doctor.json";
@@ -40,10 +41,12 @@ const review = z.discriminatedUnion("decision", [
     nextReview: z.iso.date(),
   }),
 ]);
+const deliveryTopic = z.enum(deferred.map((item) => item.capability));
 const policySchema = z.strictObject({
   version: z.literal(1),
   thresholds,
   reviews: z.partialRecord(topic, review),
+  signals: z.partialRecord(deliveryTopic, z.iso.date()).optional(),
 });
 
 function live(): Record<z.infer<typeof prerequisites>, boolean> {
@@ -80,12 +83,17 @@ function live(): Record<z.infer<typeof prerequisites>, boolean> {
   };
 }
 
-function diagnose(folder: string | undefined, record: boolean) {
+type ReviewStatus = "scheduled" | "warning" | "escalated" | "overdue";
+function diagnose(
+  folder: string | undefined,
+  record: boolean,
+  signals: string[] = [],
+) {
   if (!lstatSync(policyFile).isFile()) throw Error();
   const policy = policySchema.parse(
     JSON.parse(readFileSync(policyFile, "utf8")),
   );
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Date(Date.now()).toISOString().slice(0, 10);
   const { evidence, readings } = analyze(folder, policy.thresholds);
   for (const [name, ready] of Object.entries(live()))
     evidence[name] = ready ? "triggered" : "waiting";
@@ -94,9 +102,36 @@ function diagnose(folder: string | undefined, record: boolean) {
   );
   for (const name of openings)
     policy.reviews[name] = { opened: today, decision: "open" };
-  const reviews: Record<string, { status: string; since: string }> = {};
+  const decisions: Record<string, z.infer<typeof review>> = {
+    ...policy.reviews,
+  };
+  const triggered = [];
+  for (const item of deferred) {
+    const name = item.capability;
+    let since = policy.signals?.[name];
+    if (since && since > today) throw Error();
+    if (since && since < item.reviewedOn) since = undefined;
+    if (!since && signals.includes(item.signal) && today < item.nextReview) {
+      since = today;
+      triggered.push(name);
+      policy.signals ??= {};
+      policy.signals[name] = since;
+    }
+    const due = since ?? item.nextReview;
+    evidence[name] = today >= due ? "triggered" : "waiting";
+    decisions[name] = review.parse({
+      opened: item.reviewedOn,
+      evaluated: item.reviewedOn,
+      decision: "deferred",
+      reason: item.reason,
+      nextReview: item.nextReview,
+    });
+    if (since && since < item.nextReview)
+      decisions[name] = { opened: since, decision: "open" };
+  }
+  const reviews: Record<string, { status: ReviewStatus; since: string }> = {};
   let releaseBlocked = false;
-  for (const [name, review] of Object.entries(policy.reviews)) {
+  for (const [name, review] of Object.entries(decisions)) {
     if (review.opened > today) throw Error();
     let since = review.opened;
     if (review.decision !== "open") {
@@ -111,7 +146,7 @@ function diagnose(folder: string | undefined, record: boolean) {
       }
     }
     const age = (Date.parse(today) - Date.parse(since)) / 86400000;
-    let status = "warning";
+    let status: ReviewStatus = "warning";
     if (age >= 7) status = "escalated";
     if (age >= 14) {
       status = "overdue";
@@ -119,12 +154,18 @@ function diagnose(folder: string | undefined, record: boolean) {
     }
     reviews[name] = { status, since };
   }
-  if (record && openings.length) {
+  if (record && (openings.length || triggered.length)) {
     const temp = policyFile + "." + crypto.randomUUID();
     writeFileSync(temp, JSON.stringify(policy, null, 2) + "\n", { flag: "wx" });
     renameSync(temp, policyFile);
   }
-  return { reviews, releaseBlocked, evidence, readings, openings };
+  return {
+    reviews,
+    releaseBlocked,
+    evidence,
+    readings,
+    openings: [...openings, ...triggered],
+  };
 }
 
 export function fullDiagnosis(): string {
@@ -139,7 +180,12 @@ function defaultHistory() {
 
 if (import.meta.main) {
   try {
+    const args = process.argv.slice(2);
+    const signals = deferred
+      .map((item) => item.signal)
+      .filter((signal) => args.includes(signal));
     const { values } = parseArgs({
+      args: args.filter((arg) => !deferred.some((item) => item.signal === arg)),
       options: {
         history: { type: "string" },
         release: { type: "boolean" },
@@ -150,6 +196,7 @@ if (import.meta.main) {
     const report = diagnose(
       values.history ?? defaultHistory(),
       values.record ?? false,
+      signals,
     );
     console.log(JSON.stringify(report));
     if (values.release && report.releaseBlocked) process.exitCode = 1;

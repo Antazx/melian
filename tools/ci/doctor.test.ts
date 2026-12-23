@@ -18,21 +18,32 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true });
 });
 
-function fixture() {
+const now = Date.parse("2026-12-29T12:00:00Z");
+function fixture(when = now, missingHome = false) {
   const cwd = mkdtempSync(join(tmpdir(), "melian-doctor-"));
   roots.push(cwd);
   const write = (file: string, value: unknown) =>
     writeFileSync(join(cwd, file), JSON.stringify(value));
+  const clock = join(cwd, "clock.ts");
+  writeFileSync(clock, "Date.now=()=>" + when);
   const run = (...args: string[]) => {
     const result = Bun.spawnSync(
       [
         process.execPath,
         "--no-install",
         "--no-env-file",
+        "--preload",
+        clock,
         resolve(import.meta.dir, "doctor.ts"),
         ...args,
       ],
-      { cwd, env: { HOME: cwd, PATH: "/usr/bin:/bin" } },
+      {
+        cwd,
+        env: {
+          HOME: missingHome ? join(clock, "missing") : cwd,
+          PATH: "/usr/bin:/bin",
+        },
+      },
     );
     return {
       code: result.exitCode,
@@ -49,7 +60,7 @@ function fixture() {
 test("a fresh checkout cannot erase an outstanding review or turn a reminder into a PR failure", () => {
   const { write, run, policy } = fixture();
   const day = (ago: number) =>
-    new Date(Date.now() - ago * 86400000).toISOString().slice(0, 10);
+    new Date(now - ago * 86400000).toISOString().slice(0, 10);
   for (const [age, status] of [
     [0, "warning"],
     [6, "warning"],
@@ -190,7 +201,7 @@ test("only five breaches in the latest twenty comparable runs trigger per-run re
       sharding: "triggered",
       types: "triggered",
       waiting: "triggered",
-      caching: "triggered",
+      caching: "below",
       modelCaching: "insufficient",
     },
     reviews: { types: { status: "warning" } },
@@ -267,6 +278,14 @@ test("weekly discrepancies are immediate, repeated model downloads and avoidable
       avoidableFull: "triggered",
     },
   });
+  for (let i = 3; i < 7; i++) write("history/" + i + ".json", full(i));
+  expect(report()).toMatchObject({
+    evidence: {
+      selectorMiss: "triggered",
+      modelCaching: "triggered",
+      avoidableFull: "triggered",
+    },
+  });
   write("history/2.json", { ...full(2), modelDownloads: 0 });
   expect(report()).toMatchObject({ evidence: { modelCaching: "below" } });
 });
@@ -330,4 +349,87 @@ test("failed full comparisons can expose a selector miss but never establish a s
   });
   write("history/conflict.json", row);
   expect(run("--history", history)).toMatchObject({ code: 2, output: "" });
+});
+
+test("the five delivery decisions share the scheduled deadline and react to early signals", () => {
+  const { run, policy, cwd } = fixture();
+  const report: unknown = JSON.parse(run().output);
+  for (const name of [
+    "extraction",
+    "concurrency",
+    "provider-interface",
+    "scheduled-recovery",
+    "distribution-or-dashboard",
+  ])
+    expect(report).toMatchObject({
+      reviews: { [name]: { status: "scheduled", since: "2026-12-30" } },
+    });
+  expect(JSON.parse(run("--second-consumer").output)).toMatchObject({
+    reviews: { extraction: { status: "warning", since: "2026-12-29" } },
+  });
+  const before = fixture(Date.parse("2027-01-12"));
+  expect(before.run("--release").code).toBe(0);
+  expect(run("--second-consumer", "--record").code).toBe(0);
+  copyFileSync(join(cwd, policy), join(before.cwd, policy));
+  expect(before.run("--release").code).toBe(1);
+  expect(fixture(Date.parse("2027-01-13")).run("--release").code).toBe(1);
+});
+
+test("an absent home preserves scheduled and overdue reviews", () => {
+  const { run, policy, write } = fixture(now, true);
+  write(policy, {
+    ...defaults,
+    reviews: { waiting: { decision: "open", opened: "2026-12-01" } },
+  });
+  const result = run("--release");
+  expect(result.code).toBe(1);
+  expect(JSON.parse(result.output)).toMatchObject({
+    reviews: { waiting: { status: "overdue" } },
+    evidence: { waiting: "insufficient" },
+  });
+});
+
+test("only subsequent observed work on the same candidate counts as repeated", () => {
+  const { cwd, write, run } = fixture();
+  const history = join(cwd, "history");
+  mkdirSync(history);
+  const report = (): unknown => JSON.parse(run("--history", history).output);
+  for (let i = 0; i < 20; i++)
+    write("history/" + i + ".json", {
+      ...sample(i),
+      candidate: null,
+      deterministicBuildMs: 90000,
+    });
+  expect(report()).toMatchObject({
+    evidence: { caching: "insufficient", buildCaching: "insufficient" },
+  });
+  for (let i = 0; i < 20; i++) {
+    const row = sample(i);
+    const candidate = (i < 6 ? Math.floor(i / 2) : i)
+      .toString(16)
+      .padStart(64, "0");
+    if (i > 5 || i % 2 === 0)
+      row.jobs.forEach((j) => {
+        j.durationMs = 10;
+      });
+    write("history/" + i + ".json", {
+      ...row,
+      candidate,
+      deterministicBuildMs: 90000,
+    });
+  }
+  for (let i = 20; i < 28; i++)
+    write("history/" + i + ".json", { ...sample(i), candidate: null });
+  const readings: unknown = expect.arrayContaining([
+    expect.objectContaining({ metric: "caching", samples: 20, breaches: 3 }),
+    expect.objectContaining({
+      metric: "buildCaching",
+      samples: 20,
+      breaches: 3,
+    }),
+  ]);
+  expect(report()).toMatchObject({
+    evidence: { caching: "below", buildCaching: "below" },
+    readings,
+  });
 });

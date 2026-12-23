@@ -39,7 +39,7 @@ Only a committed opening preserves the date across clones. If recording
 a prior observation manually, use its original UTC day. Checks never
 stage or commit files. Keep reasons concise and omit private information.
 
-The ledger keys are the topic names in `evidence`. An open entry has
+The CI ledger keys are the topic names in `evidence`. An open entry has
 `"decision": "open"` and an `opened` date. Preserve that date during
 evaluation. For example, a postponed review could have this entry.
 
@@ -67,17 +67,34 @@ to `warning` on the due day, `escalated` seven days later and `overdue`
 after fourteen days. Removing local history or a prerequisite cannot
 clear the ledger. Edit the reviewed decision in Git to resolve it.
 
+## Review development tools
+
+The doctor and `loop report` share the five [delivery decisions](../tools/loop/delivery.ts)
+from [ADR 0009](adr/0009-keep-development-tools-extractable.md).
+They remain due on 2026-12-30 until reevaluated. The same seven-day
+escalation and fourteen-day release deadline apply to them, including
+in a fresh clone without any run history.
+
+Use `--second-consumer`, `--second-provider`, `--repeated-waits`,
+`--unattended-recovery` or `--local-limit` as soon as the corresponding
+[delivery signal](../tools/loop/README.md#delivery-review-32) is observed.
+For example, `ci:doctor --second-consumer --record` saves the first
+early signal in `doctor.json` under `signals`. Commit it. On evaluation,
+update the corresponding decision in `delivery.ts` and remove its early
+signal in the same commit. These reviews never change permissions.
+
 ## Interpret the evidence
 
 Read `readings` for the cohort, sample and breach counts. Each unique
 run contributes once. Timings use successful executions, grouped by the
 [report comparison criteria](ci-reports.md#reading-the-numbers). A missing
 or partial window reports `insufficient`. The versioned defaults count
-five breaches in the latest twenty comparable runs for these triggers.
+five breaches in the latest twenty comparable observations for each
+trigger. Missing observations cannot displace measured values.
 
 - Type checks above 15 seconds and the longest ready job wait above 30 seconds.
-- A suite or deterministic build above 30 seconds when its candidate
-  appears more than once in the window. This prompts evaluation of
+- A suite or deterministic build above 30 seconds on subsequent runs of
+  the same candidate. Unknown candidates are excluded. This prompts evaluation of
   cacheability. It never authorizes reuse of a test result.
 - Model downloads and estimated avoidable full work greater than zero.
   The latter needs an earlier affected selection for the same candidate

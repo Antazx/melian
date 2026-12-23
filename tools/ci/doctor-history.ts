@@ -1,9 +1,6 @@
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { testSuite } from "./manifest";
-import { avoidable, measurement, type Measurement } from "./metrics";
+import { avoidable, comparisonKey, history, type Measurement } from "./metrics";
 
 const limit = z.int().positive();
 export const thresholds = z
@@ -16,23 +13,6 @@ export const thresholds = z
     typesMs: limit,
   })
   .refine((t) => t.breaches <= t.window);
-
-function load(folder: string | undefined) {
-  const unique = new Map<string, Measurement>();
-  if (folder && existsSync(folder))
-    for (const file of readdirSync(folder)) {
-      if (!file.endsWith(".json")) continue;
-      const path = join(folder, file);
-      if (!lstatSync(path).isFile()) throw Error();
-      const row = measurement.parse(JSON.parse(readFileSync(path, "utf8")));
-      const previous = unique.get(row.run);
-      if (previous && !isDeepStrictEqual(previous, row)) throw Error();
-      if (Date.parse(row.recordedAt) <= Date.now()) unique.set(row.run, row);
-    }
-  return [...unique.values()].sort(
-    (a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt),
-  );
-}
 
 export const metrics = z.enum([
   "sharding",
@@ -65,15 +45,37 @@ function successful(row: Measurement) {
   );
 }
 
+type Evidence = Record<
+  string,
+  "waiting" | "triggered" | "below" | "insufficient"
+>;
+
+function repetitions(
+  rows: Measurement[],
+  duration: (row: Measurement) => number | undefined,
+) {
+  const first = new Map<string, number>();
+  const values: number[] = [];
+  for (const row of rows.toReversed()) {
+    const ms = duration(row);
+    if (row.candidate === null || ms === undefined) continue;
+    const before = first.get(row.candidate);
+    const timestamp = Date.parse(row.recordedAt);
+    values.push(before !== undefined && before < timestamp ? ms : 0);
+    if (before === undefined) first.set(row.candidate, timestamp);
+  }
+  return values.reverse();
+}
+
 export function analyze(
   folder: string | undefined,
   limits: z.infer<typeof thresholds>,
-) {
+): { evidence: Evidence; readings: Reading[] } {
   const groups = new Map<string, Measurement[]>();
   const paired = new Map<string, Measurement[]>();
   const candidateKey = (row: Measurement) =>
     JSON.stringify([row.cohort, row.candidate]);
-  for (const row of load(folder)) {
+  for (const row of history(folder, Date.now())) {
     if (
       row.gate === "invalid_evidence" ||
       row.gate === "infrastructure_failure"
@@ -85,8 +87,7 @@ export function analyze(
       pairs.push(row);
       paired.set(key, pairs);
     }
-    const scope = row.jobs.map((j) => j.job + ":" + j.outcome).sort();
-    const key = JSON.stringify([row.cohort, row.mode, row.gate, scope]);
+    const key = comparisonKey(row);
     const peers = groups.get(key) ?? [];
     peers.push(row);
     groups.set(key, peers);
@@ -99,10 +100,11 @@ export function analyze(
     const recent = rows.slice(0, limits.window);
     function measure(
       metric: Metric,
-      values: number[],
+      observations: number[],
       threshold: number,
       job?: string,
     ) {
+      const values = observations.slice(0, limits.window);
       const samples = values.length;
       const breaches = values.filter((value) => value > threshold).length;
       const reading: Reading = {
@@ -115,16 +117,20 @@ export function analyze(
       };
       if (job) reading.job = job;
       if (metric === "sharding" && samples === limits.window) {
-        const p95 = values.sort((a, b) => a - b)[Math.ceil(samples * 0.95) - 1];
+        const p95 = values.toSorted((a, b) => a - b)[
+          Math.ceil(samples * 0.95) - 1
+        ];
         if (p95 === undefined) throw Error();
         reading.p95Ms = p95;
         reading.triggered = p95 > threshold;
       }
       readings.push(reading);
     }
-    const comparisons = recent.flatMap((row) =>
-      row.selectorMiss === undefined ? [] : [row.selectorMiss],
-    );
+    const comparisons = rows
+      .flatMap((row) =>
+        row.selectorMiss === undefined ? [] : [row.selectorMiss],
+      )
+      .slice(0, limits.window);
     if (comparisons.length) {
       const breaches = comparisons.filter(Boolean).length;
       readings.push({
@@ -137,10 +143,10 @@ export function analyze(
       });
     }
     if (!successful(current)) continue;
-    const downloads = recent.flatMap((row) => row.modelDownloads ?? []);
+    const downloads = rows.flatMap((row) => row.modelDownloads ?? []);
     if (downloads.length) measure("modelCaching", downloads, 0);
     if (mode === "full") {
-      const estimates = recent.flatMap((row) => {
+      const estimates = rows.flatMap((row) => {
         const matches =
           paired
             .get(candidateKey(row))
@@ -152,16 +158,7 @@ export function analyze(
       });
       if (estimates.length) measure("avoidableFull", estimates, 0);
     }
-    const repeats = recent.map(
-      (row, i) =>
-        row.candidate !== null &&
-        recent.some((other, j) => i !== j && other.candidate === row.candidate),
-    );
-    const builds = recent.flatMap((row, i) =>
-      row.deterministicBuildMs === undefined
-        ? []
-        : [repeats[i] ? row.deterministicBuildMs : 0],
-    );
+    const builds = repetitions(rows, (row) => row.deterministicBuildMs);
     if (builds.length) measure("buildCaching", builds, limits.repeatMs);
     measure(
       "waiting",
@@ -170,21 +167,19 @@ export function analyze(
     );
     for (const job of current.jobs) {
       if (job.outcome !== "passed") continue;
-      const times = recent.flatMap((row) =>
-        row.jobs
-          .filter((other) => other.job === job.job)
-          .map((other) => other.durationMs),
-      );
+      const duration = (row: Measurement) =>
+        row.jobs.find((other) => other.job === job.job)?.durationMs;
+      const times = recent.flatMap((row) => duration(row) ?? []);
       if (job.job in testSuite) {
         measure("sharding", times, limits.suiteP95Ms, job.job);
-        const repeated = times.map((ms, i) => (repeats[i] ? ms : 0));
+        const repeated = repetitions(rows, duration);
         measure("caching", repeated, limits.repeatMs, job.job);
       }
       if (job.job === "types" || job.job === "loop-types")
         measure("types", times, limits.typesMs, job.job);
     }
   }
-  const evidence: Record<string, string> = {};
+  const evidence: Evidence = {};
   for (const name of metrics.options) {
     const matches = readings.filter((r) => r.metric === name);
     evidence[name] = "insufficient";

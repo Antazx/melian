@@ -109,6 +109,7 @@ export function repository(
       );
       for (const name of [
         "tools/loop/imports.ts",
+        "tools/loop/delivery.ts",
         "package.json",
         "tools/ci/docs.ts",
         "tools/ci/impact.ts",
@@ -125,7 +126,13 @@ export function repository(
         "tools/ci/commands.ts",
       ])
         copyFileSync(name, join(cwd, name));
-      must("add", "package.json", "tools/ci", "tools/loop/imports.ts");
+      must(
+        "add",
+        "package.json",
+        "tools/ci",
+        "tools/loop/imports.ts",
+        "tools/loop/delivery.ts",
+      );
       write(
         ".git/info/exclude",
         "node_modules\n.melian-tools\nLibrary/Caches/\n",

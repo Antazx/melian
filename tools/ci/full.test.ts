@@ -60,6 +60,7 @@ function project(
   for (const path of [
     "package.json",
     "tools/ci/full.ts",
+    "tools/loop/delivery.ts",
     "tools/ci/doctor.ts",
     "tools/ci/doctor-history.ts",
     "tools/ci/doctor.json",
@@ -421,6 +422,26 @@ test("historical measurements stay outside the checkout and hosted runs produce 
   const inside = project();
   inside.check();
   expect(existsSync(inside.file(".local"))).toBe(false);
+});
+
+test("an absent HOME does not turn a successful full check into a doctor failure", () => {
+  const home = mkdtempSync(join(tmpdir(), "melian-missing-home-"));
+  fixtures.push(home);
+  writeFileSync(join(home, "regular-file"), "");
+  const { file, execute } = project([], {
+    HOME: join(home, "regular-file", "absent"),
+  });
+  writeFileSync(
+    file("tools/ci/commands.ts"),
+    'export const fullCommands=[["tests","test"]]; export function commandDirectory(){return ".";}',
+  );
+  const { result, directory } = execute();
+  expect(result.exitCode).toBe(0);
+  expect(existsSync(directory + ".metrics.json")).toBe(true);
+  expect(result.stderr.toString()).toContain(
+    "Local metrics history unavailable",
+  );
+  expect(result.stdout.toString()).toContain('"sharding":"insufficient"');
 });
 
 test("format cache reuses only identical successful static work and always executes tests", () => {

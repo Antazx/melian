@@ -1,11 +1,11 @@
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { testSuite } from "./manifest";
 import {
   avoidable,
   historyDirectory,
-  measurement,
+  readMeasurement,
+  history,
+  comparisonKey,
   type Measurement,
 } from "./metrics";
 
@@ -17,33 +17,17 @@ const budgetsMs = {
   integration: 300000,
   release: 900000,
 };
-function read(path: string): Measurement {
-  if (!lstatSync(path).isFile()) throw Error();
-  return measurement.parse(JSON.parse(readFileSync(path, "utf8")));
-}
-
 function comparable(current: Measurement, folder: string | undefined) {
-  const runs = new Map<string, Measurement>();
   // Full-run frequency spans all concurrency settings on this platform.
   const platform = (row: Measurement) => ({
     ...row.cohort,
     fastJobs: undefined,
   });
-  if (!folder || !existsSync(folder)) return [];
-  for (const name of readdirSync(folder)) {
-    if (!name.endsWith(".json")) continue;
-    const row = read(join(folder, name));
-    if (
-      row.run === current.run ||
-      Date.parse(row.recordedAt) > Date.parse(current.recordedAt) ||
-      !isDeepStrictEqual(platform(row), platform(current))
-    )
-      continue;
-    const previous = runs.get(row.run);
-    if (previous && !isDeepStrictEqual(previous, row)) throw Error();
-    runs.set(row.run, row);
-  }
-  return [...runs.values()];
+  return history(folder, Date.parse(current.recordedAt)).filter(
+    (row) =>
+      row.run !== current.run &&
+      isDeepStrictEqual(platform(row), platform(current)),
+  );
 }
 
 function status(row: Measurement) {
@@ -75,19 +59,9 @@ function report(current: Measurement, folder: string | undefined) {
     }
     return total;
   }
-  const scope = (r: Measurement) =>
-    r.jobs
-      .filter((job) => job.outcome !== "not_affected")
-      .map((job) => job.job + ":" + job.outcome)
-      .sort();
+  const key = comparisonKey(current);
   const samples = prior
-    .filter(
-      (row) =>
-        row.mode === current.mode &&
-        row.gate === current.gate &&
-        row.cohort.fastJobs === current.cohort.fastJobs &&
-        isDeepStrictEqual(scope(row), scope(current)),
-    )
+    .filter((row) => comparisonKey(row) === key)
     .map((row) => row.durationMs)
     .sort((a, b) => a - b);
   const percentile = (q: number) =>
@@ -198,7 +172,7 @@ function main() {
     !["json", "html", "terminal"].includes(format)
   )
     throw Error();
-  const run = read(path);
+  const run = readMeasurement(path);
   const folder =
     history ??
     (run.cohort.location === "local" ? historyDirectory() : undefined);
