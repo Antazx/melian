@@ -1,15 +1,25 @@
 import { test, expect } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { fixture } from "./fixture";
 test("the launcher rejects a missing or modified Bun before executing it", () => {
   const { home } = fixture();
   copyFileSync("loop", join(home, "loop"));
-  const launch = () => Bun.spawnSync(["/bin/sh", "./loop", "status"], { cwd: home });
+  const launch = () =>
+    Bun.spawnSync(["/bin/sh", "./loop", "status"], { cwd: home });
   expect(launch().success).toBe(false);
   const bin = join(home, "node_modules/@oven/bun-darwin-aarch64/bin");
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "bun"), "#!/bin/sh\ntouch ran\necho 1.3.14\n", { mode: 0o700 });
+  writeFileSync(join(bin, "bun"), "#!/bin/sh\ntouch ran\necho 1.3.14\n", {
+    mode: 0o700,
+  });
   expect(launch().success).toBe(false);
   expect(existsSync(join(home, "ran"))).toBe(false);
 });

@@ -111,12 +111,20 @@ const targets = {
   changedBranches: 85,
   criticalLines: 95,
 } as const;
+const rootShards = z
+  .enum(["2", "4"])
+  .optional()
+  .safeParse(process.env["MELIAN_TEST_SHARDS"]);
+
 export function partition<T extends ExpectedJob>(
   jobs: T[],
   policy = execution,
 ): T[] {
   return jobs.flatMap((item) => {
-    const parts = z.literal([1, 2, 4]).parse(policy[item.job]?.shards ?? 1);
+    const requested = item.job === "tests" ? Number(rootShards.data ?? 1) : 1;
+    const parts = z
+      .literal([1, 2, 4])
+      .parse(policy[item.job]?.shards ?? requested);
     if (!item.required || parts === 1) return [item];
     if (item.job !== "tests" || parts > item.files.length) throw Error();
     return Array.from({ length: parts }, (_, index) => {
@@ -144,7 +152,9 @@ export const manifest = z.strictObject({
   candidate,
   obligations: z
     .array(obligation)
-    .refine((items) => isDeepStrictEqual(items, localPlan)),
+    .refine(
+      (items) => rootShards.success && isDeepStrictEqual(items, localPlan),
+    ),
 });
 // A provider may partition a suite. Rebuild the expected identities from
 // the registry and require every registered file exactly once.

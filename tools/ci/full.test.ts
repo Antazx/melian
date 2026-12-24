@@ -492,6 +492,12 @@ function scheduledProject(limit: string) {
   return { file, check, worker, events, environment };
 }
 
+function metrics(directory: string) {
+  return measurement.parse(
+    JSON.parse(readFileSync(directory + ".metrics.json", "utf8")),
+  );
+}
+
 test("dedicated hosted workers use the available cores within the memory budget", () => {
   const { file, execute } = project([], {
     GITHUB_ACTIONS: "true",
@@ -506,13 +512,7 @@ test("dedicated hosted workers use the available cores within the memory budget"
     os.freemem = () => 512 * 1024 ** 2;
   `,
   );
-  function metrics() {
-    const { directory } = execute();
-    return measurement.parse(
-      JSON.parse(readFileSync(directory + ".metrics.json", "utf8")),
-    );
-  }
-  const sample = metrics();
+  const sample = metrics(execute().directory);
   expect(sample.cohort.fullJobs).toBe(3);
   expect(sample.testShards).toBe(4);
   expect(
@@ -525,7 +525,7 @@ test("dedicated hosted workers use the available cores within the memory budget"
     file("tools/ci/commands.ts"),
     "os.totalmem = () => 3 * 1024 ** 3;",
   );
-  expect(metrics().cohort.fullJobs).toBe(1);
+  expect(metrics(execute().directory).cohort.fullJobs).toBe(1);
 });
 
 test("full validation overlaps independent jobs in isolated homes with the same verdicts as serial execution", () => {
@@ -534,10 +534,6 @@ test("full validation overlaps independent jobs in isolated homes with the same 
   const ordered = ["format start", "format end", "lint start", "lint end"];
   expect(events()).toEqual(ordered);
   expect(serial.report("lint").queueMs).toBeGreaterThan(0);
-  const metrics = (directory: string) =>
-    measurement.parse(
-      JSON.parse(readFileSync(directory + ".metrics.json", "utf8")),
-    );
   expect(metrics(serial.directory).cohort).toMatchObject({ fullJobs: 1 });
   writeFileSync(file("tmp/events"), "");
   writeFileSync(file("tmp/barrier"), "");
@@ -655,7 +651,13 @@ test("a timeout stops the entire worker group before the next exclusive job", ()
 }, 15000);
 
 test("a malformed shard count cannot remove a required suite from the plan", () => {
-  const { file, run } = project();
+  const settings: Record<string, string> = { MELIAN_TEST_SHARDS: "PRIVATE" };
+  const { file, run } = project([], settings);
+  const invalid = run(process.execPath, "--no-install", "run", "check:full");
+  expect(invalid.exitCode).toBe(2);
+  expect(invalid.stdout.toString()).not.toContain("Evidence:");
+  expect(invalid.stderr.toString()).not.toContain("PRIVATE");
+  delete settings["MELIAN_TEST_SHARDS"];
   appendFileSync(
     file("tools/ci/commands.ts"),
     "execution.tests = { shards: 0 };\n",

@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 export const commands = [
   [
     "format",
@@ -46,15 +44,8 @@ type Policy = {
   timeoutMs?: number;
   shards?: 2 | 4;
 };
-
-const shards = z
-  .enum(["2", "4"])
-  .optional()
-  .parse(process.env["MELIAN_TEST_SHARDS"]);
-const split: Policy = shards ? { shards: shards === "4" ? 4 : 2 } : {};
-
 export const execution: Readonly<Record<string, Policy>> = {
-  tests: { timeoutMs: 240_000, ...split },
+  tests: { timeoutMs: 240_000 },
   "loop-tests": { exclusive: true, timeoutMs: 1_200_000 },
 } satisfies Partial<Record<Job, Policy>>;
 
