@@ -92,6 +92,8 @@ async function run() {
         item.shard,
         "failures by file",
         failures.join(","),
+        "additional",
+        row.counts.additional.failed,
       );
     }
     return {

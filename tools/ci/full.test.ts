@@ -1137,6 +1137,19 @@ test("hosted integration runs every registered suite for a docs-only candidate",
   ).toMatchObject({ mode: "full", gate: "passed" });
 }, 15000);
 
+test("hosted failures count registered and additional cases without revealing their input", () => {
+  const { file, commit, validate } = integrationProject();
+  const base = commit();
+  const failure =
+    'import {test} from "bun:test";test("PRIVATE",()=>{throw Error("PRIVATE")});';
+  writeFileSync(file("tools/bootstrap.test.ts"), failure);
+  writeFileSync(file("PRIVATE.test.ts"), failure);
+  const result = validate(commit(), base);
+  expect(result.exitCode).toBe(1);
+  const diagnostic = result.stderr.toString().trim();
+  expect(diagnostic).toMatch(/^tests 1 failures by file 1(,0)+ additional 1$/);
+});
+
 test("integration cannot skip new product outputs, migrations or E2E without registered checks", () => {
   for (const path of [
     "src/.private/index.ts",
