@@ -12,7 +12,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { gateManifest, manifest, partition } from "./manifest";
+import { registry, partition } from "./manifest";
+const { gateManifest, manifest } = registry(false);
 
 const checkout = mkdtempSync(join(tmpdir(), "melian-gate-git-"));
 const options = {

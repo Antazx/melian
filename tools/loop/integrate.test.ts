@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { z } from "zod";
-import { runAt } from "./fixture";
-import { readFileSync, writeFileSync } from "node:fs";
+import { fixture,runAt } from "./fixture";
+import { mkdirSync,copyFileSync,readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { candidate, passing } from "./candidate";
 
@@ -141,6 +141,24 @@ test("recover after merge, evidence and closure, without repeating a write", () 
   expect(p.calls().match(/PATCH .*\/issues\/3 /g)).toHaveLength(1);
   expect(p.calls()).not.toMatch(/(POST|PUT|PATCH) .*\/issues\/(?!3\b)/);
   expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.head);
+  const resumeSnapshot=p.run("status").out;
+  expect(p.run("archive", p.id).code).toBe(0);
+  expect(p.run("status").code).toBe(1);
+  const repo="repos/Antazx/melian";
+  const {closedAt}=JSON.parse(resumeSnapshot).integration;
+  const next=fixture({},undefined,{
+   [repo+"/issues/4/dependencies/blocked_by"]:[[{number:3,repository_url:"https://api.github.com/"+repo,state:"closed",state_reason:"completed",closed_at:closedAt}]],
+   [repo+"/compare/"+revision+"..."+"a".repeat(40)]:{status:"ahead",merge_base_commit:{sha:revision}},
+  },undefined,undefined,{issue:4,parent:2});
+  const policy=join(next.state,"policy.json");
+  const approved=JSON.parse(readFileSync(policy,"utf8"));
+  approved.scope.prerequisites=[{issue:3,mission:p.id}];
+  writeFileSync(policy,JSON.stringify(approved));
+  expect(next.start().code).toBe(1);
+  const completedDir="completed-"+p.id;
+  mkdirSync(join(next.state,completedDir),{mode:0o700});
+  copyFileSync(join(p.state,completedDir,"mission.sqlite"),join(next.state,completedDir,"mission.sqlite"));
+  expect(next.start().code).toBe(0);
 }, 60000);
 
 test("late CI obligations and a changed develop block integration", () => {
@@ -191,6 +209,7 @@ test("failed checks on the actual external merge preserve evidence and block clo
     failures: [{ operation: "integrate", outcome: "failed" }],
   });
   expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.head);
+  expect(p.run("archive", p.id).code).toBe(1);
 }, 60000);
 
 test("external merge needs no second merge, regression needs explicit confirmation on that revision", () => {

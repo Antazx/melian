@@ -184,8 +184,8 @@ JUnit reports offline. Test counts include a row for each required file and
 a separate aggregate for additional files. Raw test output is excluded.
 
 Full checks report `passed`, `failed` or `infrastructure_failure`.
-The Local filter and Static demo are explicitly `intentionally_skipped`
-because neither has been introduced. The result schema also distinguishes
+The Local filter build and safety cases become required when its source or
+test suite appears. The Static demo remains `intentionally_skipped`. The result schema also distinguishes
 `not_affected` and `flaky`. Full runs execute every required job by default.
 The [private format cache](docs/ci-cache.md) can report `cached` for loop
 formatting on trusted local runs. All tests still execute. Exit 0 requires all

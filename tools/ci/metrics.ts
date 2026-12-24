@@ -39,7 +39,9 @@ const jobMeasurement = jobResult({
   )
     return false;
   const absent = products.some((product) => product === row.job);
-  if (absent !== (outcome === "intentionally_skipped")) return false;
+  if (!absent && outcome === "intentionally_skipped") return false;
+  if (row.job === "static-demo" && outcome !== "intentionally_skipped")
+    return false;
   if (
     (outcome === "not_affected" || outcome === "intentionally_skipped") &&
     (row.queueMs !== 0 || row.cpuUs !== null || row.peakBytes !== null)

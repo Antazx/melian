@@ -3,7 +3,7 @@
 Use a trusted runner checkout separate from the target clone. Run commands
 from this directory with a trusted PATH, HOME, Git configuration and gh
 session. Never load shell settings or dependencies from the target.
-The only supported scope is Antazx/melian #3 under #2, targeting develop.
+Each mission targets one approved child in Antazx/melian and integrates into develop.
 Start and status are read-only on GitHub. Only an explicitly approved claim
 can add the verified operator as assignee. Implementation and publication each require
 separate supervised invocations. Integration requires an explicit grant and
@@ -37,12 +37,12 @@ Verified on Darwin arm64 with Bun 1.3.14 and TypeScript 5.9.3. Linux is untested
 
 Use a normal standalone clone with exactly one fetch and push URL,
 `https://github.com/Antazx/melian.git`. Use authenticated gh with API
-pagination and slurp support. Review the title and full body of #3 including
+pagination and slurp support. Review the title and full body of the child including
 the acceptance checklist. Compute the revision from the same reviewed data.
 The command below prints JSON for review and its digest, without writing policy.
 
 ```sh
-gh api --hostname github.com --method GET repos/Antazx/melian/issues/3 |
+gh api --hostname github.com --method GET repos/Antazx/melian/issues/67 |
   node -e 'const {title,body}=JSON.parse(require("fs").readFileSync(0,"utf8")); const text=JSON.stringify([title,body]); console.log(text,require("crypto").createHash("sha256").update(text).digest("hex"))'
 ```
 
@@ -53,13 +53,13 @@ below before starting if authorized. Substitute the independently
 authorized GitHub login and approved digest. Keep permissions at 0600.
 
 ```json
-{"account":"YOUR_LOGIN","requirements":"APPROVED_SHA256"}
+{"account":"YOUR_LOGIN","requirements":"APPROVED_SHA256","scope":{"issue":67,"parent":66,"prerequisites":[]}}
 ```
 
 Only after authorization, run the following with an absolute clone path.
 
 ```sh
-./loop start 3 /absolute/path/to/clean-clone
+./loop start 67 /absolute/path/to/clean-clone
 ./loop status
 ```
 
@@ -72,9 +72,21 @@ deleted content. Status reads locally even when GitHub is offline. A nonzero
 exit means stop and inspect the policy, eligibility, connectivity and existing
 state. Preserve existing or damaged state. Use the recovery steps below for a pending claim.
 
-The pilot expects no native prerequisites. Any listed dependency, even
-a closed issue, blocks startup until integration evidence can be verified
+List every native prerequisite as an object with its numeric `issue` and
+archived `mission` UUID. Each must still be closed as completed at the
+recorded time, with its verified integration present in the current base
 under [ADR 0005](../../docs/adr/0005-verify-ticket-completion.md).
+Changed dependencies, missing proof or a reopened issue block work.
+
+Once status shows `complete`, retain the final report and run
+`./loop archive MISSION_UUID`. The exclusive operation moves the private
+policy, recovery snapshots and mission database into `completed-MISSION_UUID`.
+It leaves the project incident controls and archive store in place. Never
+overwrite an active policy. Provision the next reviewed policy after archive.
+For the synthetic filter use `verify-filter.sh` for criteria 1–4 with the
+pinned Bun, TypeScript, Bun and Node types, bun-types, undici-types and Zod
+archives. It provisions the subset in scratch, checks types, runs the
+filter suite and exercises the bundled entry point offline.
 
 ## Claim and prepare a worktree
 
@@ -88,7 +100,7 @@ Replace the placeholder with that exact mission UUID.
 ./loop status
 ```
 
-The approval covers one additive GitHub assignment request for #3. GitHub
+The approval covers one additive GitHub assignment request for the approved child. GitHub
 cannot reserve an unassigned issue atomically. The runner checks ownership
 before and after the request and again before handoff. An unexpected owner,
 multiple assignees or changed scope stops preparation. The project SQLite
@@ -135,10 +147,10 @@ fetch failure and preservation of local changes. No live assignment is tested.
 ## One supervised implementation
 
 Use a reviewed runner checkout including its `.agents/skills` directory.
-The two-key policy permits preparation only. For implementation add this
+The minimal policy permits preparation only. For implementation add this
 `implementation` property to the private policy **before start**. Replace
 the synthetic example with the exact approved paths and relevant decisions
-from the parent and ADRs. No dependency is permitted in this pilot.
+from the parent and ADRs. Pin dependencies in the scope above.
 
 ```json
 {
@@ -458,7 +470,7 @@ on the next delivery.
 
 Before starting the pilot, include `integrate` in the protected policy's
 `permissions` array alongside `claim`, `implement`, `commit`, `review` and
-`publish`. Grant it only for the full lifecycle of #3, including posting
+`publish`. Grant it only for the full lifecycle of the selected child, including posting
 evidence, closing and reopening after a confirmed regression. The operator
 reviews the PR and authorizes one merge of the exact reviewed candidate
 into the frozen base. Substitute the numeric PR and full 40-character SHAs.
@@ -480,7 +492,7 @@ afterwards and withholds closure on any discrepancy.
 
 When someone else merged the PR, omit the approval. The same command
 continues a confirmed integration after recovery. It can post the evidence
-and close #3. It cannot initiate a merge.
+and close the selected child. It cannot initiate a merge.
 
 ```sh
 ./loop integrate MISSION_UUID /absolute/path/to/clone
@@ -496,7 +508,7 @@ and runs the policy checks in the read-only sandbox with the original
 base and the **merge SHA**. Results must match the independent review.
 Explicit bootstrap gaps stay unavailable. The fixed comment identifies
 the PR, revisions, checks by criterion, limitations and closure reason.
-The runner confirms the author, exact comment and ID before closing #3
+The runner confirms the author, exact comment and ID before closing the selected child
 as completed, then confirms the operator and records the closure timestamp.
 A different closer or a subsequent change of closure time blocks recovery.
 After closure, a partial, failing or changed CI inventory requires operator
@@ -528,7 +540,7 @@ An unavailable tool, process error or timeout cannot trigger reopening.
 Integration checks and rechecks share the mission budget. An interrupted
 check is charged through its first recovery observation.
 Confirmation preserves both results, suspends the mission and reopens
-only #3 if the runner had closed it. A nonzero exit indicates the
+only that child if the runner had closed it. A nonzero exit indicates the
 suspension. Investigate and prepare a separately authorized correction
 without rewriting history.
 

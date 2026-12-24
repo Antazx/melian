@@ -18,7 +18,9 @@ import { dirname, join, resolve } from "node:path";
 import { probe } from "./coverage-probe";
 import { measurement } from "./metrics";
 import { parseJUnit } from "./junit";
-import { manifest, evidence, fullPlan } from "./manifest";
+import { registry, evidenceFor, fullPlan } from "./manifest";
+const { manifest, localPlan } = registry(false);
+const evidence = evidenceFor(localPlan);
 import { checkedShardCoverage, rootShards } from "./shards-fixture";
 
 test("LCOV control exercises only the true branch", () => {
@@ -1429,4 +1431,61 @@ test("hosted integration rejects replaying a full receipt for another ancestor o
   expect(existsSync(file("tmp/melian-evidence.json"))).toBe(false);
   expect(validate(head, oldBase).exitCode).toBe(0);
   expect(readFileSync(checkedBase, "utf8")).toBe(oldBase);
+}, 15000);
+
+test("hosted filter validation binds a runnable bundle and critical coverage to the PR", () => {
+  const { file, commit, validate } = integrationProject();
+  const base = commit();
+  mkdirSync(file("src/filter"), { recursive: true });
+  mkdirSync(file("tests/filter"), { recursive: true });
+  for (const name of [
+    "LICENSE",
+    "NOTICE",
+    "package-lock.json",
+    "tools/ci/filter-build.ts",
+  ])
+    copyFileSync(name, file(name));
+  writeFileSync(
+    file("src/filter/filter.ts"),
+    "export const warning = 'Posible fraude';",
+  );
+  writeFileSync(
+    file("src/filter/index.ts"),
+    'import {warning} from "./filter"; console.log(warning);',
+  );
+  writeFileSync(
+    file("tests/filter/filter.test.ts"),
+    'import {expect,test} from "bun:test"; import {warning} from "../../src/filter/filter";' +
+      [
+        "filter-invoice",
+        "filter-payment-domain",
+        "filter-opted-in",
+        "filter-urgent-sms",
+        "filter-instructions",
+        "filter-truncated",
+        "filter-false-negative",
+        "filter-invalid-event",
+        "filter-invalid-prediction",
+        "filter-timeout",
+        "filter-restart",
+      ]
+        .map(
+          (id) =>
+            'test("' + id + '",()=>expect(warning).toBe("Posible fraude"));',
+        )
+        .join("\n"),
+  );
+  const head = commit();
+  const result = validate(head, base);
+  expect(result.exitCode).toBe(0);
+  const bytes = readFileSync(file("tmp/local-filter/filter.js"));
+  expect(
+    JSON.parse(readFileSync(file("tmp/melian-evidence.json"), "utf8")),
+  ).toMatchObject({
+    head,
+    base,
+    accepted: true,
+    filter: { sha256: Bun.SHA256.hash(bytes, "hex") },
+    coverage: { criticalLines: { hit: 1, total: 1 } },
+  });
 }, 15000);

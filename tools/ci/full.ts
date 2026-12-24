@@ -84,7 +84,10 @@ async function execute(
 ): Promise<Verdict> {
   const { job, files } = task;
   const report = join(home, "result.xml");
-  const command = fullCommands.find(([id]) => id === job);
+  const command =
+    job === "local-filter" && task.required
+      ? (["local-filter", "./tools/ci/filter-build.ts"] as const)
+      : fullCommands.find(([id]) => id === job);
   if (!command && !products.some((product) => product === job)) throw Error();
   if (!command)
     return {

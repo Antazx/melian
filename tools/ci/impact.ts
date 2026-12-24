@@ -90,15 +90,18 @@ function select(
   });
 }
 
-export const affectedManifest = manifest
-  .extend({
-    impact: scope.refine(consistentScope),
-    obligations: z.array(selected),
-  })
-  .refine((plan) => plan.candidate.coverageBase === plan.impact.mergeBase)
-  .refine((plan) =>
-    matchesObligations(plan.obligations, select(plan.impact, obligations)),
-  );
+export const affectedManifest = affectedSchema(obligations);
+export function affectedSchema(jobs: typeof obligations) {
+  return manifest
+    .extend({
+      impact: scope.refine(consistentScope),
+      obligations: z.array(selected),
+    })
+    .refine((plan) => plan.candidate.coverageBase === plan.impact.mergeBase)
+    .refine((plan) =>
+      matchesObligations(plan.obligations, select(plan.impact, jobs)),
+    );
+}
 
 function resolveBase(base: string): string {
   let oid = base.toLowerCase();

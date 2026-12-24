@@ -14,10 +14,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { affectedManifest, affectedPlan } from "./impact";
+import { affectedSchema, affectedPlan } from "./impact";
 import { runValidation } from "./validation";
 import { measurement } from "./metrics";
-import { evidence, evidenceFor, obligations as requiredJobs } from "./manifest";
+import { registry, evidenceFor } from "./manifest";
+const { obligations: requiredJobs, localPlan } = registry(false);
+const evidence = evidenceFor(localPlan);
+const affectedManifest = affectedSchema(requiredJobs);
 import { checkedShardCoverage } from "./shards-fixture";
 
 const fixtures: string[] = [];

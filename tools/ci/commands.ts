@@ -50,7 +50,7 @@ export const execution: Readonly<Record<string, Policy>> = {
 } satisfies Partial<Record<Job, Policy>>;
 
 export function commandDirectory(
-  job: (typeof fullCommands)[number][0],
+  job: (typeof fullCommands)[number][0] | "local-filter",
 ): "." | "tools" | "tools/loop" {
   if (job === "architecture") return "tools";
   return job.startsWith("loop-") ? "tools/loop" : ".";

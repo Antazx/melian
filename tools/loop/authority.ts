@@ -7,8 +7,6 @@ import { z } from "zod";
 export const project = {
   repository: "Antazx/melian",
   base: "develop",
-  issue: 3,
-  parent: 2,
 } as const;
 export const directory = join(
   homedir(),
@@ -222,7 +220,7 @@ const sha = z.string().regex(/^[0-9a-f]{40}$/);
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const entry = z.strictObject({
   mission: z.uuid(),
-  ticket: z.literal(project.issue),
+  ticket: z.int().positive(),
   target: z.literal(project.repository),
   executor: z.enum(["runner", "implementer", "diagnostician", "reviewer"]),
   operation: z.enum([
