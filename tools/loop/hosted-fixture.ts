@@ -248,7 +248,7 @@ if (route === repo + "/actions/runs?head_sha=" + sha + "&per_page=100")
     workflow_runs: visible
       ? [
           {
-            id: 80,
+            id: marked("other-run") ? 180 : 80,
             workflow_id: 70,
             head_branch: branch,
             event: "pull_request",

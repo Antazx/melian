@@ -548,16 +548,19 @@ verified closure. The parent and other tickets remain untouched.
 GitHub can return an empty `pull_requests` list for an Actions run after
 merge. Only after confirming the merged PR, the runner accepts an empty
 list for a run ID in that PR's approved inventory. The candidate, branch,
-event, complete inventory and fresh results must still match. An explicit
-link to a different PR never qualifies.
+event, complete inventory and fresh results must still match. A nonempty
+list must still include the verified PR.
 
 If an earlier runner stopped at a recorded merge because of this missing
 link, retain its checkout and protected policy. Verify the merge and both
 parents. From a separate, independently reviewed and tested runner checkout
-use the original runner directory and full recorded merge SHA.
+inspect the fingerprint of a clean copy of the exact reviewed recovery
+commit. Keep the approved value separately. Never compute the approval
+argument from the executing checkout at integration time.
 
 ```sh
-./loop integrate MISSION_UUID /absolute/path/to/clone --verify-merged-with /previous/trusted/tools/loop MERGE_SHA
+./loop fingerprint /reviewed/copy/tools/loop
+./loop integrate MISSION_UUID /absolute/path/to/clone --verify-merged-with /previous/trusted/tools/loop MERGE_SHA APPROVED_FINGERPRINT
 ```
 
 This one invocation can verify acceptance, post evidence and confirm closure.

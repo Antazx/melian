@@ -4,6 +4,9 @@ import { z } from "zod";
 import { fixture, runAt } from "./fixture";
 import {
   renameSync,
+  cpSync,
+  symlinkSync,
+  appendFileSync,
   mkdirSync,
   copyFileSync,
   readFileSync,
@@ -325,13 +328,62 @@ test("a merged PR can lose its run link only for previously verified runs", () =
   p.signal("wrong-pr");
   expect(p.integrate().code).toBe(1);
   renameSync(join(p.home, "wrong-pr"), join(p.home, "detached-run"));
+  const root = join(p.home, "recovery");
+  const runner = join(root, "tools/loop");
+  cpSync(import.meta.dir, runner, {
+    recursive: true,
+    filter: (path) => !path.endsWith("/node_modules"),
+  });
+  symlinkSync(
+    join(import.meta.dir, "node_modules"),
+    join(runner, "node_modules"),
+  );
+  for (const name of ["AGENTS.md", ".agents"])
+    symlinkSync(join(import.meta.dir, "../..", name), join(root, name));
+  const engine = join(runner, "hosted.ts");
+  appendFileSync(engine, "\n// Reviewed recovery version\n");
+  const approved = z
+    .string()
+    .parse(JSON.parse(p.run("fingerprint", runner).out));
   const finish = (sha: string) =>
-    p.integrate("--verify-merged-with", import.meta.dir, sha);
-  expect(finish(p.head).code).toBe(1);
-  expect(p.calls()).not.toContain("PATCH ");
-  expect(finish(revision).code).toBe(0);
+    Bun.spawnSync(
+      [
+        process.execPath,
+        "--no-install",
+        "mission.ts",
+        "integrate",
+        p.id,
+        p.target,
+        "--verify-merged-with",
+        import.meta.dir,
+        sha,
+        approved,
+      ],
+      { cwd: runner, env: p.env },
+    ).exitCode;
+  expect(finish(p.head)).toBe(1);
+  const reviewed = readFileSync(engine);
+  appendFileSync(engine, "// Unapproved edit\n");
+  expect(finish(revision)).toBe(1);
+  expect(p.posts()).toBe(2);
+  writeFileSync(engine, reviewed);
+  expect(finish(revision)).toBe(0);
   expect(JSON.parse(p.run("report").out).next).toBe("complete");
   expect(p.calls()).not.toContain("PUT ");
+}, 60000);
+
+test("an unknown run without a PR link blocks closure after merge", () => {
+  const p = ready(passing, true);
+  p.external();
+  p.signal("detached-run");
+  p.signal("other-run");
+  expect(p.integrate().code).toBe(1);
+  expect(JSON.parse(p.run("status").out).integration.ci).toMatchObject({
+    result: "missing",
+    runs: [],
+    seen: expect.arrayContaining(["run-180", "run-80"]),
+  });
+  expect(p.posts()).toBe(2);
 }, 60000);
 
 test("a successful hosted merge still requires the operator's unchanged evidence comment", () => {

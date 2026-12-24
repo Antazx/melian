@@ -652,11 +652,12 @@ async function runOperation(db: Database, args: string[]) {
       throw new Denied("runtime");
     const checkpoint = progress(db);
     if (action === "integrate" && rest[0] === "--verify-merged-with") {
-      const [, previous, revision] = z
+      const [, previous, revision, approvedPolicy] = z
         .tuple([
           z.literal("--verify-merged-with"),
           z.string().min(1),
           z.string().regex(/^[a-f0-9]{40}$/),
+          digest,
         ])
         .parse(rest);
       if (
@@ -670,7 +671,8 @@ async function runOperation(db: Database, args: string[]) {
       // runner for this call and recheck both grants before each side effect.
       originalRunner = realpathSync(previous);
       verifyGrants(record, originalRunner);
-      activeRecord = { ...record, policy: grants().policy };
+      if (grants().policy !== approvedPolicy) throw new Denied("grant");
+      activeRecord = { ...record, policy: approvedPolicy };
       recordDecision(
         db,
         record,
@@ -1327,6 +1329,15 @@ async function main() {
       );
       return writeMission((db) => ({ ...inspect(db), ...suspended() }));
     });
+  }
+  if (
+    existing &&
+    command === "fingerprint" &&
+    issueArgument &&
+    target === undefined
+  ) {
+    guard();
+    return grants(realpathSync(issueArgument)).policy;
   }
   if (command === "status" && issueArgument === undefined) {
     const incident = suspended();
