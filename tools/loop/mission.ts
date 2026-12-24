@@ -1136,75 +1136,98 @@ function initializeMission(
 
 // Reuse the confirmed assignment only. Never transfer an edit, verdict or publication.
 function restart(id: string, target: string, args: string[]) {
-  const [, runner, base] = z
-    .tuple([
-      z.literal("--approve-restart"),
-      z.string().min(1),
-      z.string().regex(/^[a-f0-9]{40}$/),
-    ])
-    .parse(args);
-  guard(true);
-  if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined) throw Error();
   using lock = workerLock();
   using db = new Database(file, { readwrite: true });
   integrity(db);
   const { record, phase } = load(db);
-  const current = progress(db);
   const prior = latestBackup();
-  if (
-    record.id !== id ||
-    phase !== "prepared" ||
-    held(db) !== "stopped" ||
-    current?.reason !== "scope" ||
-    current.candidate !== record.revision ||
-    current.attempts !== 0 ||
-    current.tree ||
-    current.review ||
-    current.publication ||
-    current.integration ||
-    !prior.current ||
-    prior.id !== id ||
-    grants(realpathSync(runner)).policy !== record.policy
-  )
-    throw Error();
-  const old = destination(id);
-  verifyTree(
-    verifyTarget(target),
-    old.path,
-    "refs/heads/" + old.branch,
-    record.revision,
-  );
-  const fresh = snapshot(target, record.account).record;
-  const approved = verifyGrants(fresh);
-  if (
-    fresh.revision !== base ||
-    (approved.permissions && !approved.permissions.includes("claim")) ||
-    hash({ ...fresh, id, revision: record.revision, policy: record.policy }) !==
-      hash(record)
-  )
-    throw Error();
-  // The same protected policy must match both runners at the point of transfer.
-  if (grants(runner).policy !== record.policy) throw Error();
-  guard(true);
+  if (!prior.current || prior.id !== record.id) throw Error();
   protect(db);
-  backup(db, () => {
-    if (held(db) !== "stopped" || load(db).record.id !== id) throw Error();
-    const prefix = "prior_" + z.uuid().parse(id).replaceAll("-", "") + "_";
-    for (const table of [
-      "mission",
-      "execution",
-      "operator_control",
-      "audit",
-      "checkpoint",
-    ])
-      db.run("ALTER TABLE " + table + " RENAME TO " + prefix + table);
-    db.run("ALTER TABLE recovery.snapshots RENAME TO " + prefix + "snapshots");
-    db.run(
-      "CREATE TABLE recovery.snapshots(data BLOB NOT NULL, digest TEXT NOT NULL, current TEXT)",
+  try {
+    const [, runner, base] = z
+      .tuple([
+        z.literal("--approve-restart"),
+        z.string().min(1),
+        z.string().regex(/^[a-f0-9]{40}$/),
+      ])
+      .parse(args);
+    guard(true);
+    if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined)
+      throw new Denied("runtime");
+    const current = progress(db);
+
+    if (
+      record.id !== id ||
+      phase !== "prepared" ||
+      held(db) !== "stopped" ||
+      current?.reason !== "scope" ||
+      current.candidate !== record.revision ||
+      current.attempts !== 0 ||
+      current.tree ||
+      current.review ||
+      current.publication ||
+      current.integration ||
+      base === record.revision
+    )
+      throw Error();
+    const previous = realpathSync(runner);
+    if (grants(previous).policy !== record.policy) rejectIncident("tampering");
+    const old = destination(id);
+    verifyTree(
+      verifyTarget(target),
+      old.path,
+      "refs/heads/" + old.branch,
+      record.revision,
     );
-    initializeMission(db, fresh, "claimed");
-  });
-  return status(fresh, "claimed");
+    const fresh = snapshot(target, record.account).record;
+    const approved = verifyGrants(fresh);
+    if (
+      fresh.revision !== base ||
+      (approved.permissions && !approved.permissions.includes("claim")) ||
+      hash({
+        ...fresh,
+        id,
+        revision: record.revision,
+        policy: record.policy,
+      }) !== hash(record)
+    )
+      throw Error();
+    // The same protected policy must match both runners at the point of transfer.
+    if (grants(previous).policy !== record.policy) rejectIncident("tampering");
+    guard(true);
+    backup(db, () => {
+      if (held(db) !== "stopped" || load(db).record.id !== id) throw Error();
+      const prefix = "prior_" + z.uuid().parse(id).replaceAll("-", "") + "_";
+      for (const table of [
+        "mission",
+        "execution",
+        "operator_control",
+        "audit",
+        "checkpoint",
+      ])
+        db.run("ALTER TABLE " + table + " RENAME TO " + prefix + table);
+      db.run(
+        "ALTER TABLE recovery.snapshots RENAME TO " + prefix + "snapshots",
+      );
+      db.run(
+        "CREATE TABLE recovery.snapshots(data BLOB NOT NULL, digest TEXT NOT NULL, current TEXT)",
+      );
+      initializeMission(db, fresh, "claimed");
+    });
+    return status(fresh, "claimed");
+  } catch (error) {
+    // Use the previous runner's vocabulary so it can still inspect a denial.
+    backup(db, () =>
+      recordDecision(
+        db,
+        record,
+        "unknown",
+        error instanceof Denied ? error.reason : "invalid",
+        "blocked",
+      ),
+    );
+    throw error;
+  }
 }
 
 async function main() {

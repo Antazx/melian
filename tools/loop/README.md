@@ -106,7 +106,8 @@ runner directory available for fingerprint comparison.
 This transition requires a stopped scope wait, zero charged attempts,
 the original HEAD and a current backup. It verifies the old grant and
 rechecks ownership, requirements, comments, parent, prerequisites and
-the specified develop revision. It retains the old tables and snapshots
+a new develop revision matching the approved SHA. Rejections are recorded
+using the prior runner’s `unknown` operation for compatibility. It retains the old tables and snapshots
 privately under their prior UUID in the same SQLite transaction. Only the
 confirmed assignment carries over. Check status after interruption and
 use the new UUID for a clean worktree and fresh reviews. Never use this

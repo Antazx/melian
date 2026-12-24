@@ -476,9 +476,30 @@ test("a stopped precommit scope wait can start fresh without a second assignment
     p.run("restart", p.id, p.target, "--approve-restart", runner, base);
   expect(restart().code).toBe(1);
   expect(p.run("stop", p.id).code).toBe(0);
+  expect(restart().code).toBe(1);
+  expect(JSON.parse(p.run("audit").out).at(-1)).toMatchObject({
+    decision: "deny",
+    outcome: "blocked",
+  });
+  writeFileSync(join(p.remote, "base"), "integrated verifier fix");
+  p.git(
+    p.remote,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@ci.example",
+    "commit",
+    "-am",
+    "fix",
+  );
+  const base = p.git(p.remote, "rev-parse", "HEAD");
+  writeFileSync(
+    join(p.home, "branch"),
+    JSON.stringify({ name: "develop", commit: { sha: base } }),
+  );
   expect(restart("a".repeat(40)).code).toBe(1);
-  expect(restart(p.sha, p.home).code).toBe(1);
-  const outcome = restart();
+  expect(restart(base, p.home).code).toBe(1);
+  const outcome = restart(base);
   expect(outcome.code).toBe(0);
   const fresh = z
     .object({ id: z.uuid(), reason: z.literal("claimed") })
@@ -492,3 +513,28 @@ test("a stopped precommit scope wait can start fresh without a second assignment
   );
   expect(p.status().next).toBe("supervised-implementation");
 }, 20000);
+
+test("a modified grant during replacement needs incident resolution", () => {
+  const p = prepared();
+  p.reply({ kind: "wait", reason: "scope" });
+  expect(p.invoke().code).toBe(1);
+  expect(p.run("stop", p.id).code).toBe(0);
+  const path = join(p.state, "policy.json");
+  const original = readFileSync(path, "utf8");
+  writeFileSync(path, original.replace('"operator"', '"other"'));
+  expect(
+    p.run(
+      "restart",
+      p.id,
+      p.target,
+      "--approve-restart",
+      import.meta.dir,
+      "a".repeat(40),
+    ).code,
+  ).toBe(1);
+  writeFileSync(path, original);
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    incident: "tampering",
+    next: "resolve-incident",
+  });
+}, 15000);
