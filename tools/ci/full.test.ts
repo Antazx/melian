@@ -399,6 +399,30 @@ test("each required file must actually run a test", () => {
   }
 });
 
+test("failed JUnit cases identify the first position within each file without copying test text", () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="4" failures="3" skipped="0" assertions="4">
+<testsuite file="review.test.ts" tests="1" failures="1" skipped="0" assertions="1">
+<testcase file="review.test.ts" name="PRIVATE" assertions="1"><failure/></testcase>
+</testsuite>
+<testsuite file="implement.test.ts" tests="3" failures="2" skipped="0" assertions="3">
+<testcase file="implement.test.ts" assertions="1"/>
+<testcase file="implement.test.ts" assertions="1"><failure/></testcase>
+<testcase file="implement.test.ts" assertions="1"><failure/></testcase>
+</testsuite>
+</testsuites>`;
+  const result = parseJUnit(
+    xml,
+    ["tools/loop/implement.test.ts", "tools/loop/review.test.ts"],
+    "tools/loop",
+  );
+  expect(result.byFile).toMatchObject([
+    { failed: 2, firstFailure: 2 },
+    { failed: 1, firstFailure: 1 },
+  ]);
+  expect(JSON.stringify(result)).not.toContain("PRIVATE");
+});
+
 test("JUnit must be complete and agree with the individual cases, suites and totals", () => {
   const { run, file } = project();
   const result = run(

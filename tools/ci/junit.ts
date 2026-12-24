@@ -59,6 +59,10 @@ export function parseJUnit(
     const selected = `@file='${local}'`;
     known.push(selected);
     fields.push(...measures(`//testcase[${selected}]`));
+    // Count only cases in this file, including those in earlier nested suites.
+    fields.push(
+      `count((//testcase[${selected}][failure])[1]/preceding::testcase[${selected}])`,
+    );
   }
   // Aggregate discovered tests outside the declared list without exposing their paths.
   const additional = known.length
@@ -96,7 +100,13 @@ export function parseJUnit(
   }
   return counts.parse({
     ...takeCounts(),
-    byFile: files.map((file) => ({ file, ...takeCounts() })),
+    byFile: files.map((file) => {
+      const totals = takeCounts();
+      const before = Number(values.shift());
+      return totals.failed
+        ? { file, ...totals, firstFailure: before + 1 }
+        : { file, ...totals };
+    }),
     additional: takeCounts(),
   });
 }
