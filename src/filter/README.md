@@ -32,9 +32,14 @@ bounds asynchronous waiting. It cannot interrupt synchronous CPU work.
 For retries, pass `tracking` with a caller-owned Bun SQLite `database` and
 a locally generated `referencia` of the form `evt_${crypto.randomUUID()}`.
 Reopen the same database and resupply the same reference and message.
-Only the reference and completion flag persist. Completed references skip
-inference and delivery. A crash between an external alert and commit can
-still repeat that alert.
+Use a trusted connection in autocommit mode throughout the call. Only the
+reference and completion flag persist. Unevaluated references remain pending.
+After evaluation, the filter commits a conditional claim before calling the
+synchronous alert callback. Completed references skip inference and delivery.
+
+This gives at-most-once delivery per tracked reference. An interruption
+after display cannot repeat the alert on retry. A crash after the claim
+but before display, or a callback failure before display, can lose the alert.
 
 This synthetic parser does not implement MIME or authenticate senders.
 There is no live model, mailbox, network fetch, browser or Hermes delivery.

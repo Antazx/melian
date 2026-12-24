@@ -67,9 +67,13 @@ type Predict = (() => Promise<unknown>) | undefined;
 type Prediction = z.infer<typeof prediction>;
 type Config = z.infer<typeof configuration>;
 
-export function deliverEvent(input: unknown, ports: Ports) {
+function renderEvent(input: unknown) {
   const validated = event.parse(input);
-  ports.alert(templates[validated.categoria]);
+  return templates[validated.categoria];
+}
+
+export function deliverEvent(input: unknown, ports: Ports) {
+  ports.alert(renderEvent(input));
 }
 
 function observe(
@@ -192,43 +196,51 @@ export async function filterMessage(
     recibido,
     motivos: signals,
   };
-  function finish(): FilterResult {
+  if (!predictions) {
     if (state?.delivered()) return duplicate;
-    if (!predictions) {
-      if (!state || state.fresh) {
-        deliverEvent(
-          {
-            ...envelope,
-            estado: "sin evaluar",
-            categoria: "pendiente",
-            aviso: "revision",
-          },
-          ports,
-        );
-      }
-      return {
-        ...details,
-        decision: "pending",
-        estado: "sin evaluar",
-        predictions,
-      };
+    if (!state || state.fresh) {
+      deliverEvent(
+        {
+          ...envelope,
+          estado: "sin evaluar",
+          categoria: "pendiente",
+          aviso: "revision",
+        },
+        ports,
+      );
     }
-    const decision = decide(observed, predictions, consent);
-    const evaluated = { ...envelope, estado: "evaluado" };
-    if (decision === "alert")
-      deliverEvent(
-        { ...evaluated, categoria: "posible_fraude", aviso: "inmediato" },
-        ports,
-      );
-    if (decision === "review")
-      deliverEvent(
-        { ...evaluated, categoria: "revision", aviso: "revision" },
-        ports,
-      );
-    state?.database
-      .query("UPDATE delivery SET delivered = 1 WHERE referencia = ?")
-      .run(referencia);
-    return { ...details, decision, estado: "evaluado", predictions };
+    return {
+      ...details,
+      decision: "pending",
+      estado: "sin evaluar",
+      predictions,
+    };
   }
-  return state ? state.database.transaction(finish).immediate() : finish();
+  const decision = decide(observed, predictions, consent);
+  const evaluated = { ...envelope, estado: "evaluado" };
+  let alert: string | undefined;
+  if (decision === "alert")
+    alert = renderEvent({
+      ...evaluated,
+      categoria: "posible_fraude",
+      aviso: "inmediato",
+    });
+  if (decision === "review")
+    alert = renderEvent({
+      ...evaluated,
+      categoria: "revision",
+      aviso: "revision",
+    });
+
+  if (state) {
+    // Commit the claim before a callback that may display and then fail.
+    const claim = state.database
+      .query(
+        "UPDATE delivery SET delivered = 1 WHERE referencia = ? AND delivered = 0",
+      )
+      .run(referencia);
+    if (claim.changes !== 1) return duplicate;
+  }
+  if (alert !== undefined) ports.alert(alert);
+  return { ...details, decision, estado: "evaluado", predictions };
 }

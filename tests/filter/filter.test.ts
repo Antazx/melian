@@ -331,3 +331,52 @@ test("filter-restart", async () => {
     rmSync(directory, { recursive: true });
   }
 });
+
+test("filter-interrupted-delivery", async () => {
+  const directory = mkdtempSync(join(homedir(), "melian-test-"));
+  const path = join(directory, "state.sqlite");
+  const referencia = `evt_${crypto.randomUUID()}`;
+  const { ports, alerts, attempts } = capture();
+  const predict = () => Promise.resolve(negative);
+  const interrupted = new Error("interrupted");
+  const visible: unknown[] = [];
+  let database = new Database(path, { create: true });
+  try {
+    const failure = await filterMessage(
+      sms,
+      predict,
+      {
+        alert(text) {
+          ports.alert(text);
+          const observer = new Database(path, { readonly: true });
+          try {
+            visible.push(
+              observer
+                .query("SELECT * FROM delivery WHERE referencia = ?")
+                .get(referencia),
+            );
+          } finally {
+            observer.close();
+          }
+          throw interrupted;
+        },
+      },
+      { tracking: { database, referencia } },
+    ).catch((error: unknown) => error);
+    expect(failure).toBe(interrupted);
+    database.close();
+    database = new Database(path);
+    const retry = await filterMessage(sms, predict, ports, {
+      tracking: { database, referencia },
+    });
+    expect({ visible, retry, alerts, attempts }).toEqual({
+      visible: [{ referencia, delivered: 1 }],
+      retry: { decision: "duplicate", referencia },
+      alerts: [["Posible fraude"]],
+      attempts: [],
+    });
+  } finally {
+    database.close();
+    rmSync(directory, { recursive: true });
+  }
+});
