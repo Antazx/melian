@@ -35,7 +35,10 @@ function revision(branch: string) {
 }
 function pull() {
   const pr = z
-    .looseObject({ head: z.looseObject({ ref: z.string() }) })
+    .looseObject({
+      merged: z.boolean().optional(),
+      head: z.looseObject({ ref: z.string() }),
+    })
     .parse(read("pr"));
   return { ...pr, head: { ...pr.head, sha: revision(pr.head.ref) } };
 }
@@ -249,7 +252,11 @@ if (route === repo + "/actions/runs?head_sha=" + sha + "&per_page=100")
             workflow_id: 70,
             head_branch: branch,
             event: "pull_request",
-            pull_requests: [{ number: marked("wrong-pr") ? 43 : 42 }],
+            pull_requests:
+              marked("detached-run") ||
+              (marked("detach-after-merge") && pull().merged === true)
+                ? []
+                : [{ number: marked("wrong-pr") ? 43 : 42 }],
             ...outcome,
           },
         ]

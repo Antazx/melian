@@ -319,9 +319,25 @@ ${passing}`);
   expect(p.git(p.remote, "rev-parse", "develop")).toBe(revision);
 }, 60000);
 
+test("a merged PR can lose its run link only for previously verified runs", () => {
+  const p = ready(passing, true);
+  const revision = p.external();
+  p.signal("wrong-pr");
+  expect(p.integrate().code).toBe(1);
+  renameSync(join(p.home, "wrong-pr"), join(p.home, "detached-run"));
+  const finish = (sha: string) =>
+    p.integrate("--verify-merged-with", import.meta.dir, sha);
+  expect(finish(p.head).code).toBe(1);
+  expect(p.calls()).not.toContain("PATCH ");
+  expect(finish(revision).code).toBe(0);
+  expect(JSON.parse(p.run("report").out).next).toBe("complete");
+  expect(p.calls()).not.toContain("PUT ");
+}, 60000);
+
 test("a successful hosted merge still requires the operator's unchanged evidence comment", () => {
   const p = ready(passing, true);
   p.signal("interrupt-comment");
+  p.signal("detach-after-merge");
   p.approve();
   const file = join(p.home, "reply-4");
   const original = readFileSync(file, "utf8");

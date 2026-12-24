@@ -627,9 +627,12 @@ async function runOperation(db: Database, args: string[]) {
   if (command === "implement" && rest[1] === "diagnose") action = "diagnose";
   let authorized = false;
   let evidence = record.requirements;
+  let originalRunner = import.meta.dir;
+  let activeRecord = record;
   function permit(reference = record.requirements) {
     guard();
-    verifyGrants(record);
+    verifyGrants(record, originalRunner);
+    if (activeRecord !== record) verifyGrants(activeRecord);
     authorized = true;
     evidence = reference;
     recordDecision(db, record, action, "validated", "pending", evidence);
@@ -647,13 +650,42 @@ async function runOperation(db: Database, args: string[]) {
     if (hash(root) !== record.target) throw Error();
     if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined)
       throw new Denied("runtime");
-    const grant = verifyGrants(record);
+    const checkpoint = progress(db);
+    if (action === "integrate" && rest[0] === "--verify-merged-with") {
+      const [, previous, revision] = z
+        .tuple([
+          z.literal("--verify-merged-with"),
+          z.string().min(1),
+          z.string().regex(/^[a-f0-9]{40}$/),
+        ])
+        .parse(rest);
+      if (
+        checkpoint?.integration?.revision !== revision ||
+        !["merged", "checking", "commenting", "commented", "closing"].includes(
+          checkpoint.integration.stage,
+        )
+      )
+        throw Error();
+      // Keep the original policy and ledger intact. Pin the reviewed recovery
+      // runner for this call and recheck both grants before each side effect.
+      originalRunner = realpathSync(previous);
+      verifyGrants(record, originalRunner);
+      activeRecord = { ...record, policy: grants().policy };
+      recordDecision(
+        db,
+        record,
+        action,
+        "validated",
+        "pending",
+        activeRecord.policy,
+      );
+    }
+    const grant = verifyGrants(record, originalRunner);
     if (
       (grant.permissions && !grant.permissions.includes(action)) ||
       (action !== "claim" && !grant.implementation)
     )
       throw new Denied("grant");
-    const checkpoint = progress(db);
     if (checkpoint?.integration && action !== "integrate") throw Error();
     if (action === "integrate") {
       if (!grant.permissions?.includes("integrate")) throw new Denied("grant");
@@ -661,9 +693,9 @@ async function runOperation(db: Database, args: string[]) {
         throw Error();
       const result = await integrate({
         current: checkpoint,
-        record,
+        record: activeRecord,
         target: root,
-        args: rest,
+        args: activeRecord === record ? rest : [],
         policy: grant.implementation.review,
         handoff: grant.implementation.handoff,
         seconds: grant.implementation.seconds,
@@ -671,7 +703,7 @@ async function runOperation(db: Database, args: string[]) {
           verifyIdentity(record.account);
           permit(checkpoint.candidate);
         },
-        observe: (summary) => observeIntegration(root, record, summary),
+        observe: (summary) => observeIntegration(root, activeRecord, summary),
         refresh: (state) => savePublication(db, checkpoint, state),
         save: integrationWriter(db, checkpoint),
       });

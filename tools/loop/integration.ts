@@ -258,6 +258,7 @@ export function reconcileIntegration(
         inventory.expected,
         inventory.seen,
         (ci) => ctx.save({ ...prior, ci }),
+        pr.ci.runs.map((run) => run.id),
       ),
     );
     if (JSON.stringify(fresh) !== JSON.stringify(pr.ci)) {
