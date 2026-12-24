@@ -2,16 +2,14 @@ import { dirname } from "node:path";
 const manifest = process.env["MELIAN_MANIFEST"];
 if (!manifest) throw Error();
 const bundle = dirname(manifest) + ".filter.js";
-const build = Bun.spawnSync([
-  process.execPath,
-  "--no-install",
-  "--no-env-file",
-  "build",
-  "src/filter/index.ts",
-  "--target=bun",
-  "--outfile=" + bundle,
-]);
-if (!build.success) throw Error();
+const build = await Bun.build({
+  entrypoints: ["./src/filter/index.ts"],
+  root: process.cwd(),
+  target: "bun",
+});
+const [entry] = build.outputs;
+if (!build.success || build.outputs.length !== 1 || !entry) throw Error();
+await Bun.write(bundle, entry);
 const smoke = Bun.spawnSync(
   [process.execPath, "--no-install", "--no-env-file", bundle],
   { timeout: 5000 },

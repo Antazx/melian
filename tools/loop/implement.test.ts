@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { test, expect } from "bun:test";
 import {
   readFileSync,
@@ -466,3 +467,112 @@ test("missing checks require a reason and keep the exact candidate waiting for v
     evidence: { gaps: ["missing-tool"], acceptance: ["unverified"] },
   });
 }, 20000);
+
+test("a stopped precommit scope wait can start fresh without a second assignment or lost edits", () => {
+  const p = prepared();
+  p.workerSignal("partial");
+  p.reply({ kind: "wait", reason: "scope" });
+  expect(p.invoke().code).toBe(1);
+  const restart = (base = p.sha, runner = import.meta.dir) =>
+    p.run("restart", p.id, p.target, "--approve-restart", runner, base);
+  expect(restart().code).toBe(1);
+  expect(p.run("stop", p.id).code).toBe(0);
+  expect(restart().code).toBe(1);
+  expect(JSON.parse(p.run("audit").out).at(-1)).toMatchObject({
+    decision: "deny",
+    outcome: "blocked",
+  });
+  writeFileSync(join(p.remote, "base"), "integrated verifier fix");
+  p.git(
+    p.remote,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@ci.example",
+    "commit",
+    "-am",
+    "fix",
+  );
+  const base = p.git(p.remote, "rev-parse", "HEAD");
+  writeFileSync(
+    join(p.home, "branch"),
+    JSON.stringify({ name: "develop", commit: { sha: base } }),
+  );
+  expect(restart("a".repeat(40)).code).toBe(1);
+  expect(restart(base, p.home).code).toBe(1);
+  const outcome = restart(base);
+  expect(outcome.code).toBe(0);
+  const fresh = z
+    .object({ id: z.uuid(), reason: z.literal("claimed") })
+    .parse(JSON.parse(outcome.out));
+  expect(fresh.id).not.toBe(p.id);
+  expect(restart().code).toBe(1);
+  expect(p.run("claim", fresh.id, p.target).code).toBe(0);
+  expect(p.posts()).toBe(1);
+  expect(readFileSync(join(p.tree, "value.ts"), "utf8")).toContain(
+    "number = 1",
+  );
+  expect(p.status().next).toBe("supervised-implementation");
+}, 20000);
+
+for (const malformed of [false, true])
+  test(
+    "a modified grant during replacement needs incident resolution: " +
+      (malformed ? "malformed" : "changed"),
+    () => {
+      const p = prepared();
+      p.reply({ kind: "wait", reason: "scope" });
+      expect(p.invoke().code).toBe(1);
+      expect(p.run("stop", p.id).code).toBe(0);
+      const path = join(p.state, "policy.json");
+      const original = readFileSync(path, "utf8");
+      writeFileSync(
+        path,
+        malformed
+          ? original.slice(0, -2)
+          : original.replace('"operator"', '"other"'),
+      );
+      expect(
+        p.run(
+          "restart",
+          p.id,
+          p.target,
+          "--approve-restart",
+          import.meta.dir,
+          "a".repeat(40),
+        ).code,
+      ).toBe(1);
+      writeFileSync(path, original);
+      expect(JSON.parse(p.run("status").out)).toMatchObject({
+        incident: "tampering",
+        next: "resolve-incident",
+      });
+    },
+    15000,
+  );
+
+test("a damaged checkpoint cannot rotate the current recovery copy on restart", () => {
+  const p = prepared();
+  p.reply({ kind: "wait", reason: "scope" });
+  expect(p.invoke().code).toBe(1);
+  expect(p.run("stop", p.id).code).toBe(0);
+  const path = join(p.state, "recovery.sqlite");
+  const snapshot = readFileSync(path);
+  {
+    using db = new Database(join(p.state, "mission.sqlite"), {
+      readwrite: true,
+    });
+    db.run("UPDATE execution SET proof='broken'");
+  }
+  expect(
+    p.run(
+      "restart",
+      p.id,
+      p.target,
+      "--approve-restart",
+      import.meta.dir,
+      "a".repeat(40),
+    ).code,
+  ).toBe(1);
+  expect(readFileSync(path).equals(snapshot)).toBe(true);
+}, 15000);

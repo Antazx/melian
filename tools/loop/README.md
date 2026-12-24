@@ -90,6 +90,29 @@ pinned Bun, TypeScript, Bun and Node types, bun-types, undici-types and Zod
 archives. It provisions the subset in scratch, checks types, runs the
 filter suite and exercises the bundled entry point offline.
 
+## Replace a stopped precommit mission
+
+If a platform correction is needed before the first functional attempt,
+return a scope wait and stop the old mission. Inspect and preserve its
+worktree. After the correction is reviewed and integrated, use the new
+trusted runner with the unchanged protected policy and the old trusted
+runner directory available for fingerprint comparison.
+
+```sh
+./loop restart OLD_UUID /absolute/path/to/clone --approve-restart /previous/trusted/tools/loop NEW_DEVELOP_SHA
+./loop claim NEW_UUID /absolute/path/to/clone
+```
+
+This transition requires a stopped scope wait, zero charged attempts,
+the original HEAD and a current backup. It verifies the old grant and
+rechecks ownership, requirements, comments, parent, prerequisites and
+a new develop revision matching the approved SHA. Rejections are recorded
+using the prior runner’s `unknown` operation for compatibility. It retains the old tables and snapshots
+privately under their prior UUID in the same SQLite transaction. Only the
+confirmed assignment carries over. Check status after interruption and
+use the new UUID for a clean worktree and fresh reviews. Never use this
+operation to resume a committed, reviewed or published candidate.
+
 ## Claim and prepare a worktree
 
 Use a trusted standalone clone and trusted Git configuration, hooks and

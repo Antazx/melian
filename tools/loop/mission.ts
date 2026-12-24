@@ -49,6 +49,7 @@ import {
   missionFile as file,
   project,
   initializeControl,
+  workerLock,
   trackerWait,
   clearTrackerWait,
   guard,
@@ -258,7 +259,7 @@ function verifyIssue(
   };
 }
 
-function grants() {
+function grants(runner = import.meta.dir) {
   const path = join(directory, "policy.json");
   const info = lstatSync(path);
   if (
@@ -294,28 +295,28 @@ function grants() {
       instructions,
       reviewInstructions,
       ...["git", "gh"].map((name) =>
-        readFileSync(join(import.meta.dir, "worker-bin", name), "utf8"),
+        readFileSync(join(runner, "worker-bin", name), "utf8"),
       ),
-      readFileSync(join(import.meta.dir, "report.ts"), "utf8"),
-      readFileSync(join(import.meta.dir, "recovery.ts"), "utf8"),
-      readFileSync(join(import.meta.dir, "implementation.ts"), "utf8"),
-      readFileSync(join(import.meta.dir, "review.ts"), "utf8"),
-      readFileSync(join(import.meta.dir, "github.ts"), "utf8"),
-      readFileSync(join(import.meta.dir, "publication.ts"), "utf8"),
-      readFileSync(join(import.meta.dir, "integration.ts"), "utf8"),
-      readFileSync(join(import.meta.dir, "hosted.ts"), "utf8"),
-      readFileSync(join(import.meta.dir, "authority.ts"), "utf8"),
-      readFileSync(join(import.meta.dir, "isolation.ts"), "utf8"),
-      readFileSync(join(import.meta.dir, "handoff.ts"), "utf8"),
-      readFileSync(import.meta.path, "utf8"),
-      readFileSync(join(import.meta.dir, "worktree.ts"), "utf8"),
+      readFileSync(join(runner, "report.ts"), "utf8"),
+      readFileSync(join(runner, "recovery.ts"), "utf8"),
+      readFileSync(join(runner, "implementation.ts"), "utf8"),
+      readFileSync(join(runner, "review.ts"), "utf8"),
+      readFileSync(join(runner, "github.ts"), "utf8"),
+      readFileSync(join(runner, "publication.ts"), "utf8"),
+      readFileSync(join(runner, "integration.ts"), "utf8"),
+      readFileSync(join(runner, "hosted.ts"), "utf8"),
+      readFileSync(join(runner, "authority.ts"), "utf8"),
+      readFileSync(join(runner, "isolation.ts"), "utf8"),
+      readFileSync(join(runner, "handoff.ts"), "utf8"),
+      readFileSync(join(runner, "mission.ts"), "utf8"),
+      readFileSync(join(runner, "worktree.ts"), "utf8"),
     ]),
   };
 }
 
-function verifyGrants(record: Mission) {
+function verifyGrants(record: Mission, runner = import.meta.dir) {
   try {
-    const approved = grants();
+    const approved = grants(runner);
     if (
       approved.scope.issue === record.issue &&
       approved.scope.parent === record.parent &&
@@ -1101,6 +1102,142 @@ function archive(id: string) {
   return { id, state: "archived" };
 }
 
+function initializeMission(
+  db: Database,
+  record: Mission,
+  phase: "eligible" | "claimed",
+) {
+  db.run("CREATE TABLE mission(id INTEGER PRIMARY KEY, record TEXT NOT NULL)");
+
+  db.run(
+    "CREATE TABLE execution(record TEXT NOT NULL, proof TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+  );
+  db.run(
+    "CREATE TABLE audit(event TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+  );
+  db.run(
+    "CREATE TABLE operator_control(decision TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+  );
+  recordDecision(
+    db,
+    record,
+    phase === "claimed" ? "restart" : "start",
+    "validated",
+    phase,
+  );
+  db.run("INSERT INTO mission VALUES(1, ?)", [JSON.stringify(record)]);
+  db.run(
+    "CREATE TABLE checkpoint(phase TEXT NOT NULL, decision TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+  );
+  db.run("INSERT INTO checkpoint(phase,decision) VALUES (?,'confirmed')", [
+    phase,
+  ]);
+}
+
+// Reuse the confirmed assignment only. Never transfer an edit, verdict or publication.
+function restart(id: string, target: string, args: string[]) {
+  using lock = workerLock();
+  using db = new Database(file, { readwrite: true });
+  integrity(db);
+  const { record, phase } = load(db);
+  const prior = latestBackup();
+  if (!prior.current || prior.id !== record.id) throw Error();
+  // Never rotate a good snapshot with damaged live state on a denial.
+  const current = progress(db);
+  audit(db);
+  protect(db);
+  try {
+    const [, runner, base] = z
+      .tuple([
+        z.literal("--approve-restart"),
+        z.string().min(1),
+        z.string().regex(/^[a-f0-9]{40}$/),
+      ])
+      .parse(args);
+    guard(true);
+    if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined)
+      throw new Denied("runtime");
+
+    if (
+      record.id !== id ||
+      phase !== "prepared" ||
+      held(db) !== "stopped" ||
+      current?.reason !== "scope" ||
+      current.candidate !== record.revision ||
+      current.attempts !== 0 ||
+      current.tree ||
+      current.review ||
+      current.publication ||
+      current.integration ||
+      base === record.revision
+    )
+      throw Error();
+    const previous = realpathSync(runner);
+    if (
+      !lstatSync(join(previous, "mission.ts"), {
+        throwIfNoEntry: false,
+      })?.isFile()
+    )
+      throw Error();
+    verifyGrants(record, previous);
+    const old = destination(id);
+    verifyTree(
+      verifyTarget(target),
+      old.path,
+      "refs/heads/" + old.branch,
+      record.revision,
+    );
+    const fresh = snapshot(target, record.account).record;
+    const approved = verifyGrants(fresh);
+    if (
+      fresh.revision !== base ||
+      (approved.permissions && !approved.permissions.includes("claim")) ||
+      hash({
+        ...fresh,
+        id,
+        revision: record.revision,
+        policy: record.policy,
+      }) !== hash(record)
+    )
+      throw Error();
+    // The same protected policy must match both runners at the point of transfer.
+    verifyGrants(record, previous);
+    guard(true);
+    backup(db, () => {
+      if (held(db) !== "stopped" || load(db).record.id !== id) throw Error();
+      const prefix = "prior_" + z.uuid().parse(id).replaceAll("-", "") + "_";
+      for (const table of [
+        "mission",
+        "execution",
+        "operator_control",
+        "audit",
+        "checkpoint",
+      ])
+        db.run("ALTER TABLE " + table + " RENAME TO " + prefix + table);
+      db.run(
+        "ALTER TABLE recovery.snapshots RENAME TO " + prefix + "snapshots",
+      );
+      db.run(
+        "CREATE TABLE recovery.snapshots(data BLOB NOT NULL, digest TEXT NOT NULL, current TEXT)",
+      );
+      initializeMission(db, fresh, "claimed");
+    });
+    return status(fresh, "claimed");
+  } catch (error) {
+    // Use the previous runner's vocabulary so it can still inspect a denial.
+    backup(db, () =>
+      recordDecision(
+        db,
+        record,
+        "unknown",
+        error instanceof Denied ? error.reason : "invalid",
+        "blocked",
+      ),
+    );
+    throw error;
+  }
+}
+
 async function main() {
   process.umask(0o077);
   const [command, issueArgument, target, ...rest] = process.argv.slice(2);
@@ -1233,6 +1370,8 @@ async function main() {
     target === undefined
   )
     return exclusive(() => archive(issueArgument));
+  if (existing && command === "restart" && issueArgument && target)
+    return exclusive(() => restart(issueArgument, target, rest));
   if (existing && issueArgument) {
     if ((command === "pause" || command === "stop") && target === undefined) {
       return writeMission((db) => controlMission(db, command, issueArgument));
@@ -1269,27 +1408,7 @@ async function main() {
     initializeControl();
     using db = new Database(file, { create: true });
     db.transaction(() => {
-      db.run(
-        "CREATE TABLE mission(id INTEGER PRIMARY KEY, record TEXT NOT NULL)",
-      );
-
-      db.run(
-        "CREATE TABLE execution(record TEXT NOT NULL, proof TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
-      );
-      db.run(
-        "CREATE TABLE audit(event TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
-      );
-      db.run(
-        "CREATE TABLE operator_control(decision TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
-      );
-      recordDecision(db, record, "start", "validated", "eligible");
-      db.run("INSERT INTO mission VALUES(1, ?)", [JSON.stringify(record)]);
-      db.run(
-        "CREATE TABLE checkpoint(phase TEXT NOT NULL, decision TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
-      );
-      db.run(
-        "INSERT INTO checkpoint(phase,decision) VALUES ('eligible','confirmed')",
-      );
+      initializeMission(db, record, "eligible");
       protect(db, true);
     })();
     backup(db);
