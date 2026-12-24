@@ -52,10 +52,9 @@ network access and carries alerts off-device. Verify delivery separately.
 
 ## First implementation and acceptance tests
 
-The repository starts with documentation only. Check the current tree before
-running commands. When bootstrapping, pin Bun and dependencies, commit the
-lockfile and document verified commands in the README. Use strict TypeScript
-and runtime validation at every external boundary.
+Inspect the current tree before running commands. Keep Bun and dependencies
+pinned, commit the lockfile and document verified commands in the README.
+Use strict TypeScript and runtime validation at every external boundary.
 
 - Build one path from a synthetic message through rules, stubbed inference,
   policy and event validation to a local alert. Use reserved `.example` domains.
@@ -150,10 +149,15 @@ Apply these rules even when no skill is invoked.
   `dangerouslySetInnerHTML` for messages, load sender URLs or persist
   payloads in browser storage. Treat third-party examples as guidance.
   Do not run suggested downloads or adopt Next.js assumptions by default.
-- When bootstrapping the application, add typed ESLint rules, Prettier,
-  Knip and affected tests alongside type checking. Plan GitHub Actions for
-  pull requests and Dependabot for dependency updates. Until configured,
-  report missing checks explicitly. Never claim an unrun check passed.
+- Include application code and tests in typed ESLint, Prettier, Knip,
+  type checking and affected checks.
+- Use [CI acceptance](docs/ci-acceptance.md) for setup, check selection,
+  suite registration, failures and release rehearsals. Run targeted tests
+  while editing. Verify the final candidate against its fetched PR base.
+- After publishing a PR, follow its Actions run through completion. Verify
+  the head, base and `ci-gate` before reporting success. Report missing or
+  cancelled checks and unavailable external evidence explicitly. Revalidate
+  when either revision changes. Never claim an unrun check passed.
 
 ## Agent skills
 
