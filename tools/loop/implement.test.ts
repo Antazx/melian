@@ -466,3 +466,29 @@ test("missing checks require a reason and keep the exact candidate waiting for v
     evidence: { gaps: ["missing-tool"], acceptance: ["unverified"] },
   });
 }, 20000);
+
+test("a stopped precommit scope wait can start fresh without a second assignment or lost edits", () => {
+  const p = prepared();
+  p.workerSignal("partial");
+  p.reply({ kind: "wait", reason: "scope" });
+  expect(p.invoke().code).toBe(1);
+  const restart = (base = p.sha, runner = import.meta.dir) =>
+    p.run("restart", p.id, p.target, "--approve-restart", runner, base);
+  expect(restart().code).toBe(1);
+  expect(p.run("stop", p.id).code).toBe(0);
+  expect(restart("a".repeat(40)).code).toBe(1);
+  expect(restart(p.sha, p.home).code).toBe(1);
+  const outcome = restart();
+  expect(outcome.code).toBe(0);
+  const fresh = z
+    .object({ id: z.uuid(), reason: z.literal("claimed") })
+    .parse(JSON.parse(outcome.out));
+  expect(fresh.id).not.toBe(p.id);
+  expect(restart().code).toBe(1);
+  expect(p.run("claim", fresh.id, p.target).code).toBe(0);
+  expect(p.posts()).toBe(1);
+  expect(readFileSync(join(p.tree, "value.ts"), "utf8")).toContain(
+    "number = 1",
+  );
+  expect(p.status().next).toBe("supervised-implementation");
+}, 20000);
