@@ -23,6 +23,10 @@ export const commands = [
   ],
 ] as const;
 
+export const filterCommand = [
+  "local-filter",
+  "./tools/ci/filter-build.ts",
+] as const;
 export const fullCommands = [
   ...commands,
   ["hooks-tests", "test", "./tools/ci/hooks.integration.ts"],

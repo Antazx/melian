@@ -152,6 +152,13 @@ jobs:
         run: |
           report="$RUNNER_TEMP/melian-summary.md"
           if test -f "$report" && ! test -L "$report"; then
+            if jq -e '.filter != null' "$RUNNER_TEMP/melian-evidence.json" >/dev/null; then
+              for name in filter.js LICENSE NOTICE; do
+                file="$RUNNER_TEMP/local-filter/$name"
+                test -f "$file" && test -s "$file" && ! test -L "$file" || exit 1
+              done
+              test "$(shasum -a 256 "$RUNNER_TEMP/local-filter/filter.js" | cut -d ' ' -f 1)" = "$(jq -er .filter.sha256 "$RUNNER_TEMP/melian-evidence.json")" || exit 1
+            fi
             cat "$report" >> "$GITHUB_STEP_SUMMARY"
             if test "$NPM_HIT" = true; then
               echo 'npm download cache hit' >> "$GITHUB_STEP_SUMMARY"
@@ -174,7 +181,9 @@ jobs:
           path: |
             ${{ runner.temp }}/melian-evidence.json
             ${{ runner.temp }}/melian-metrics.json
-            ${{ runner.temp }}/local-filter/
+            ${{ runner.temp }}/local-filter/filter.js
+            ${{ runner.temp }}/local-filter/LICENSE
+            ${{ runner.temp }}/local-filter/NOTICE
           if-no-files-found: error
           retention-days: 7
 

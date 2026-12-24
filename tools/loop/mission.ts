@@ -86,6 +86,14 @@ const mission = z.strictObject({
   repository: z.literal(project.repository),
   issue: ticket,
   parent: ticket,
+  prerequisites: z
+    .array(
+      z.strictObject({
+        issue: ticket,
+        revision: z.string().regex(/^[a-f0-9]{40}$/),
+      }),
+    )
+    .optional(),
   base: z.literal(project.base),
   revision: z.string().regex(/^[a-f0-9]{40}$/),
   requirements: digest,
@@ -222,7 +230,7 @@ function verifyIssue(
     .parse(api(path + "/dependencies/blocked_by", true))
     .flat();
   if (blockers.length !== scope.prerequisites.length) throw Error();
-  for (const prerequisite of scope.prerequisites) {
+  const prerequisites = scope.prerequisites.map((prerequisite) => {
     const blocker = blockers.find((b) => b.number === prerequisite.issue);
     if (!blocker) throw Error();
     const archived = completed(
@@ -239,8 +247,10 @@ function verifyIssue(
       status: z.enum(["identical", "ahead"]),
       merge_base_commit: githubFields({ sha: z.literal(revision) }),
     }).parse(api(repo + "/compare/" + revision + "..." + tip));
-  }
+    return { issue: prerequisite.issue, revision };
+  });
   return {
+    prerequisites,
     comments: hash(comments),
     parentContext: hash(parent),
     issue,
@@ -981,13 +991,13 @@ function controlMission(
   }
 }
 
-function latestBackup() {
+function latestBackup(path?: string) {
   return readBackup((db) => {
     const { record } = load(db);
     progress(db);
     audit(db);
     return record.id;
-  });
+  }, path);
 }
 
 function completed(path: string, id: string) {
@@ -1018,21 +1028,73 @@ function completed(path: string, id: string) {
   return { record, integration: checkpoint.integration };
 }
 
-function archive(id: string) {
+async function archive(id: string) {
   guard();
+  if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined || damaged())
+    throw Error();
+  const { record } = completed(file, id);
+  const destination = join(directory, "completed-" + z.uuid().parse(id));
+  const folder = lstatSync(destination, { throwIfNoEntry: false });
   if (
-    process.env["MELIAN_LOOP_READ_ONLY"] !== undefined ||
-    damaged() ||
-    !hasArchive() ||
-    !latestBackup().current
+    folder &&
+    (!folder.isDirectory() ||
+      folder.uid !== process.getuid?.() ||
+      folder.mode & 0o077)
   )
     throw Error();
-  completed(file, id);
-  const destination = join(directory, "completed-" + z.uuid().parse(id));
-  mkdirSync(destination, { mode: 0o700 });
-  // Keep the active database in place until the other evidence is preserved.
-  for (const name of ["policy.json", "recovery.sqlite", "mission.sqlite"])
-    renameSync(join(directory, name), join(destination, name));
+  function locate(name: string) {
+    const src = join(directory, name);
+    const dest = join(destination, name);
+    const moved = lstatSync(dest, { throwIfNoEntry: false });
+    if (moved && lstatSync(src, { throwIfNoEntry: false })) throw Error();
+    return { src, dest, path: moved ? dest : src };
+  }
+  const policy = locate("policy.json");
+  const backup = locate("recovery.sqlite");
+  const snapshot = latestBackup(backup.path);
+  if (!snapshot.current || snapshot.id !== id) throw Error();
+  const info = lstatSync(policy.path);
+  if (
+    !info.isFile() ||
+    info.uid !== process.getuid?.() ||
+    info.mode & 0o077 ||
+    info.nlink !== 1
+  )
+    throw Error();
+  const bytes = readFileSync(policy.path, "utf8");
+  const proof = hash(bytes);
+  const intent = (() => {
+    using db = new Database(file, { readonly: true });
+    return audit(db).at(-1);
+  })();
+  if (intent?.operation === "archive" && intent.outcome === "archiving") {
+    if (intent.evidence !== proof) rejectIncident("tampering");
+  } else {
+    if (folder) throw Error();
+    // The completed pilot predates ticket scopes. Its old grant can only be retired.
+    if (
+      record.issue === 3 &&
+      record.parent === 2 &&
+      record.prerequisites === undefined
+    ) {
+      const old = JSON.parse(bytes);
+      if (
+        old.account !== record.account ||
+        old.requirements !== record.requirements ||
+        old.scope !== undefined
+      )
+        rejectIncident("tampering");
+    } else verifyGrants(record);
+    await writeMission((db) =>
+      recordDecision(db, record, "archive", "validated", "archiving", proof),
+    );
+  }
+  if (!folder) mkdirSync(destination, { mode: 0o700 });
+  // Move the live database last. A retry resolves each earlier move by identity.
+  for (const item of [policy, backup, locate("mission.sqlite")]) {
+    guard();
+    if (item.path === item.src) renameSync(item.src, item.dest);
+  }
   return { id, state: "archived" };
 }
 
@@ -1161,7 +1223,12 @@ async function main() {
       return { state: "reactivated" };
     });
   }
-  if (existing && command === "archive" && issueArgument && target === undefined)
+  if (
+    existing &&
+    command === "archive" &&
+    issueArgument &&
+    target === undefined
+  )
     return exclusive(() => archive(issueArgument));
   if (existing && issueArgument) {
     if ((command === "pause" || command === "stop") && target === undefined) {

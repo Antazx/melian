@@ -82,7 +82,9 @@ Once status shows `complete`, retain the final report and run
 `./loop archive MISSION_UUID`. The exclusive operation moves the private
 policy, recovery snapshots and mission database into `completed-MISSION_UUID`.
 It leaves the project incident controls and archive store in place. Never
-overwrite an active policy. Provision the next reviewed policy after archive.
+overwrite an active policy. If interrupted, rerun the same archive command.
+The runner checks the recorded policy digest and backup identity before
+finishing pending moves. Provision the next reviewed policy after archive.
 For the synthetic filter use `verify-filter.sh` for criteria 1–4 with the
 pinned Bun, TypeScript, Bun and Node types, bun-types, undici-types and Zod
 archives. It provisions the subset in scratch, checks types, runs the

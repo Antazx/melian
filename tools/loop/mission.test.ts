@@ -138,7 +138,8 @@ test("an approved body still needs acceptance criteria", () => {
   writeFileSync(
     join(state, "policy.json"),
     JSON.stringify({
-      account: "operator",scope:{issue:3,parent:2,prerequisites:[]},
+      account: "operator",
+      scope: { issue: 3, parent: 2, prerequisites: [] },
       requirements:
         "4d3739d4fd52f7b5bd0ca941e989ee33aa615fd3835cc2e18ef8e779b4cab705",
     }),

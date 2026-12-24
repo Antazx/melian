@@ -18,7 +18,13 @@ import { dirname, join, resolve } from "node:path";
 import { probe } from "./coverage-probe";
 import { measurement } from "./metrics";
 import { parseJUnit } from "./junit";
-import { registry, evidenceFor, fullPlan } from "./manifest";
+import {
+  registry,
+  evidenceFor,
+  fullPlan,
+  belowTarget,
+  safetyCases,
+} from "./manifest";
 const { manifest, localPlan } = registry(false);
 const evidence = evidenceFor(localPlan);
 import { checkedShardCoverage, rootShards } from "./shards-fixture";
@@ -1082,10 +1088,10 @@ test("check:full blocks a passing job that leaves an unplanned report", () => {
   });
 });
 
-function integrationProject() {
+function integrationProject(settings: Record<string, string> = {}) {
   const home = mkdtempSync(join(tmpdir(), "melian-integration-"));
   fixtures.push(home);
-  const { file, run, commit } = project([], { HOME: home });
+  const { file, run, commit } = project([], { HOME: home, ...settings });
   for (const name of ["hosted", "validation"]) {
     const path = "tools/ci/" + name + ".ts";
     copyFileSync(path, file(path));
@@ -1094,6 +1100,7 @@ function integrationProject() {
     file("tools/ci/commands.ts"),
     `
     export const execution = {};
+    export const filterCommand=["local-filter","./tools/ci/filter-build.ts"];
     export const fullCommands = [["tests", "test"], ["hooks-tests", "test", "./tools/ci/hooks.integration.ts"]];
     export function commandDirectory() {return ".";}
   `,
@@ -1433,8 +1440,71 @@ test("hosted integration rejects replaying a full receipt for another ancestor o
   expect(readFileSync(checkedBase, "utf8")).toBe(oldBase);
 }, 15000);
 
+const filterTest = "tests/filter/filter.test.ts";
+const filterIds = safetyCases
+  .filter((item) => item.file === filterTest)
+  .map((item) => item.id);
+test("each required filter case must run with assertions and critical coverage must reach 95%", () => {
+  const required = registry(true).obligations.find(
+    (job) => job.job === "tests",
+  );
+  expect(required?.safety).toEqual([...filterIds, "ci-forced-false-negative"]);
+  expect(filterIds).toHaveLength(11);
+  const result = {
+    changedLines: "unavailable-no-base",
+    changedBranches: "unavailable",
+  } as const;
+  expect(
+    belowTarget({ ...result, criticalLines: { hit: 94, total: 100 } }),
+  ).toBe(true);
+  expect(
+    belowTarget({ ...result, criticalLines: { hit: 95, total: 100 } }),
+  ).toBe(false);
+  function report(ids: string[]) {
+    const rows = ids
+      .map(
+        (id) =>
+          '<testcase name="' +
+          id +
+          '" file="' +
+          filterTest +
+          '" assertions="1"/>',
+      )
+      .join("");
+    const totals =
+      ' tests="' +
+      ids.length +
+      '" failures="0" skipped="0" assertions="' +
+      ids.length +
+      '"';
+    return (
+      '<?xml version="1.0" encoding="UTF-8"?>\n<testsuites name="bun test"' +
+      totals +
+      '><testsuite file="' +
+      filterTest +
+      '"' +
+      totals +
+      ">" +
+      rows +
+      "</testsuite></testsuites>"
+    );
+  }
+  expect(parseJUnit(report(filterIds), [filterTest], ".").passed).toBe(
+    filterIds.length,
+  );
+  for (const id of filterIds)
+    expect(() =>
+      parseJUnit(
+        report(filterIds.filter((other) => other !== id)),
+        [filterTest],
+        ".",
+      ),
+    ).toThrow();
+});
 test("hosted filter validation binds a runnable bundle and critical coverage to the PR", () => {
-  const { file, commit, validate } = integrationProject();
+  const { file, commit, validate } = integrationProject({
+    MELIAN_TEST_SHARDS: "4",
+  });
   const base = commit();
   mkdirSync(file("src/filter"), { recursive: true });
   mkdirSync(file("tests/filter"), { recursive: true });
@@ -1456,19 +1526,7 @@ test("hosted filter validation binds a runnable bundle and critical coverage to 
   writeFileSync(
     file("tests/filter/filter.test.ts"),
     'import {expect,test} from "bun:test"; import {warning} from "../../src/filter/filter";' +
-      [
-        "filter-invoice",
-        "filter-payment-domain",
-        "filter-opted-in",
-        "filter-urgent-sms",
-        "filter-instructions",
-        "filter-truncated",
-        "filter-false-negative",
-        "filter-invalid-event",
-        "filter-invalid-prediction",
-        "filter-timeout",
-        "filter-restart",
-      ]
+      filterIds
         .map(
           (id) =>
             'test("' + id + '",()=>expect(warning).toBe("Posible fraude"));',

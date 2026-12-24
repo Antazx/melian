@@ -11,8 +11,8 @@ import { z } from "zod";
 import { directory, held, missionFile } from "./authority";
 
 const archive = join(directory, "recovery.sqlite");
-export function hasArchive(): boolean {
-  const info = lstatSync(archive, { throwIfNoEntry: false });
+export function hasArchive(path = archive): boolean {
+  const info = lstatSync(path, { throwIfNoEntry: false });
   if (
     info &&
     (!info.isFile() ||
@@ -102,13 +102,16 @@ function digestForCurrent(data: Uint8Array) {
     .digest("hex");
 }
 
-export function readBackup(validate: (db: Database) => string): {
+export function readBackup(
+  validate: (db: Database) => string,
+  path = archive,
+): {
   id: string;
   data: Uint8Array;
   current: boolean;
 } {
-  if (!hasArchive()) throw Error();
-  using db = new Database(archive, { readonly: true });
+  if (!hasArchive(path)) throw Error();
+  using db = new Database(path, { readonly: true });
   integrity(db);
   const rows = db
     .query("SELECT * FROM snapshots ORDER BY rowid DESC LIMIT 2")

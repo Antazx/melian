@@ -17,7 +17,7 @@ import { dirname, join, resolve } from "node:path";
 import { affectedSchema, affectedPlan } from "./impact";
 import { runValidation } from "./validation";
 import { measurement } from "./metrics";
-import { registry, evidenceFor } from "./manifest";
+import { registry, evidenceFor, hasFilter } from "./manifest";
 const { obligations: requiredJobs, localPlan } = registry(false);
 const evidence = evidenceFor(localPlan);
 const affectedManifest = affectedSchema(requiredJobs);
@@ -762,7 +762,9 @@ test("holds cover every affected component even when another change takes preced
 }, 15000);
 
 test("shared validation reconciles affected reports and rejects a substituted evidence directory", async () => {
-  const { file, base, put } = project();
+  const { file, put, commit, base: initial } = project();
+  if (hasFilter) put("src/filter/index.ts", "export {};");
+  const base = hasFilter ? commit() : initial;
   const root = process.cwd();
   try {
     process.chdir(file("."));
