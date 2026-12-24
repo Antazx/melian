@@ -1180,7 +1180,10 @@ test("hosted failures count registered and additional cases without revealing th
   const result = validate(commit(), base);
   expect(result.exitCode).toBe(1);
   const diagnostic = result.stderr.toString().trim();
-  expect(diagnostic).toMatch(/^tests 1 failures by file 1(,0)+ additional 1$/);
+  const positions = rootTests.map((_, index) => Number(index === 0)).join(",");
+  expect(diagnostic).toBe(
+    `tests 1 failures by file ${positions} additional 1 first failure positions ${positions}`,
+  );
 });
 
 test("integration cannot skip new product outputs, migrations or E2E without registered checks", () => {
