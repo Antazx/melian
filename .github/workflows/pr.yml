@@ -135,7 +135,7 @@ jobs:
           done
           echo "Weekly selector hold · $hold" >> "$GITHUB_STEP_SUMMARY"
           status=0
-          receipt=$(env -i HOME="$RUNNER_TEMP/ci-home" PATH=/usr/bin:/bin TMPDIR="$RUNNER_TEMP" \
+          receipt=$(env -i MELIAN_TEST_SHARDS=4 HOME="$RUNNER_TEMP/ci-home" PATH=/usr/bin:/bin TMPDIR="$RUNNER_TEMP" \
             "$bun" --no-install --no-env-file tools/ci/hosted.ts "$MODE" "$HEAD_SHA" "$BASE_SHA" "$RUNNER_TEMP") || status=$?
           if test "$receipt" = verified && test "$status" -le 1; then
             echo "verified=true" >> "$GITHUB_OUTPUT"

@@ -152,11 +152,13 @@ environment variables and Bun's `--no-env-file` option. The command does not
 block network access. The [offline verifier](#offline-validation-on-macos-arm64)
 tests the root checks with a network denial policy. Run full validation where
 macOS allows loop tests to start their own sandbox.
-Independent jobs share a limit of two workers by default. Set
+Local jobs share a limit of two workers by default. Set
 `MELIAN_FULL_JOBS=1` for serial execution or choose a ceiling from 1 to 4.
-At startup the runner reserves one logical CPU and 512 MiB of free memory,
+At startup the local runner reserves one logical CPU and 512 MiB of free memory,
 then budgets 512 MiB per worker, falling back to one worker on small machines.
-This estimate limits concurrent jobs. Each tool manages its own threads and
+Dedicated GitHub runners default to three workers, capped by available
+cores and one slot per 2 GiB of total RAM, with a minimum of one. The
+weekly comparison still requests one worker. These estimates limit concurrent jobs. Each tool manages its own threads and
 memory allocations. Workers have separate temporary homes and JUnit paths.
 A separate required `hooks-tests` job
 runs the integration tests with the real scanner. It fails if the scanner
@@ -212,8 +214,9 @@ the group. Run these checks only in a trusted checkout.
 The [runner tests](tools/ci/full.test.ts) exercise two and four shards of
 synthetic files in disposable repositories. Shard one discovers additional
 tests and excludes files assigned to other shards. Counts are merged only
-when every worker reports. Ordinary suites stay whole until
-[measurement justifies sharding](docs/adr/0002-review-deferred-ci-capabilities.md).
+when every worker reports. Pull requests use [four root shards](docs/ci-benchmark.md)
+when the root suite is required. Set `MELIAN_TEST_SHARDS=4` or `2` for one
+local full or affected run. Leave it unset to keep the suite together.
 Run the [synthetic benchmark laboratory](docs/ci-benchmark.md) with
 `ci:benchmark` to compare partitions and cache policies independently.
 When introducing a product, replace its explicit

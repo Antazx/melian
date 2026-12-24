@@ -88,7 +88,8 @@ such as `tests-1.json` and `tests-2.json`. Every registered file must occur
 exactly once and each report must account for its own files in plan order.
 Every report supplies nonnegative integer queue and execution times
 (`queueMs` and `durationMs`) in milliseconds. The gate sums the validated
-reports. Ordinary local runs use one shard per suite and no service or
+reports. Pull requests split selected root tests into four shards.
+Ordinary local runs use one shard per suite and no service or
 diagnostic retry. [Runner tests](../tools/ci/full.test.ts) exercise two and
 four synthetic shards through the gate. [Gate tests](../tools/ci/gate.test.ts)
 also exercise startup and retry with synthetic evidence.

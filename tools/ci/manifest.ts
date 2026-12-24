@@ -7,17 +7,18 @@ import { execution, fullCommands } from "./commands";
 
 export const products = ["local-filter", "static-demo"] as const;
 const requiredFiles = {
+  // Round-robin order keeps impact, full and weekly on separate workers.
   root: [
     "tools/bootstrap.test.ts",
     "tools/ci/benchmark.test.ts",
     "tools/ci/doctor.test.ts",
     "tools/ci/fast.test.ts",
+    "tools/ci/offline.test.ts",
     "tools/ci/full.test.ts",
-    "tools/ci/gate.test.ts",
     "tools/ci/hooks.test.ts",
     "tools/ci/hosted.test.ts",
     "tools/ci/impact.test.ts",
-    "tools/ci/offline.test.ts",
+    "tools/ci/gate.test.ts",
     "tools/ci/promotion.test.ts",
     "tools/ci/release.test.ts",
     "tools/ci/report.test.ts",
@@ -110,12 +111,20 @@ const targets = {
   changedBranches: 85,
   criticalLines: 95,
 } as const;
+const rootShards = z
+  .enum(["2", "4"])
+  .optional()
+  .safeParse(process.env["MELIAN_TEST_SHARDS"]);
+
 export function partition<T extends ExpectedJob>(
   jobs: T[],
   policy = execution,
 ): T[] {
   return jobs.flatMap((item) => {
-    const parts = z.literal([1, 2, 4]).parse(policy[item.job]?.shards ?? 1);
+    const requested = item.job === "tests" ? Number(rootShards.data ?? 1) : 1;
+    const parts = z
+      .literal([1, 2, 4])
+      .parse(policy[item.job]?.shards ?? requested);
     if (!item.required || parts === 1) return [item];
     if (item.job !== "tests" || parts > item.files.length) throw Error();
     return Array.from({ length: parts }, (_, index) => {
@@ -143,7 +152,9 @@ export const manifest = z.strictObject({
   candidate,
   obligations: z
     .array(obligation)
-    .refine((items) => isDeepStrictEqual(items, localPlan)),
+    .refine(
+      (items) => rootShards.success && isDeepStrictEqual(items, localPlan),
+    ),
 });
 // A provider may partition a suite. Rebuild the expected identities from
 // the registry and require every registered file exactly once.

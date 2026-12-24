@@ -39,9 +39,20 @@ On 2026-12-23, commit `4bd7cd08928171e100b9450bd78b0d2529165e34` ran on native m
 
 Four processes saved 33.8 ms at the median while consuming about 2.3 times the worker CPU and 3.6 times the sum of peak RSS. The hypothetical warm run executed zero tests. The experiment says nothing about the determinism of real suites or their ability to find regressions after reuse.
 
-For the next [deferred capability review](adr/0002-review-deferred-ci-capabilities.md) on 2026-12-30, repeat both experiments.
+Keep fresh test execution. Review caching again on 2026-12-30. Replay input changes and failures against uncached controls before extending the current static cache.
 
-- Defer sharding because the measured speedup came at higher CPU and memory cost under concurrent load. Compare representative suite partitions on a quiet machine and separately on hosted workers.
-- Keep fresh test execution because the synthetic cache cannot establish the safety of real test reuse. Replay input changes and failures against uncached controls before extending the current static cache.
+## Root suite and loop launcher, 2026-12-24
 
-After any future adoption, repeat with the same workload version, Bun, platform, execution mode and resource limits. Compare raw samples, outcomes, p50, p95 and resource costs with the pre-adoption run. Keep both reports outside Git. This experiment date leaves existing obligations and deadlines unchanged.
+On native macOS ARM64 with Bun 1.3.14, the test tree at `10eb9c2` gave these single observations with JUnit and LCOV enabled. The two partitioned trials used the proposed round-robin order and separate output directories. At most three processes ran at once.
+
+| Root shards | Elapsed | Tests | Assertions | Distinct lines hit |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 109.7 s | 197 | 1,959 | 2,307 |
+| 2 | 70.5 s | 197 | 1,959 | 2,307 |
+| 4 | 46.7 s | 197 | 1,959 | 2,307 |
+
+The multiset of file and case names matched. The union of hit file and line pairs matched exactly. Bun reported 2,816 instrumented lines in one process and 2,827 with four shards. It supplies no branch data here. Keep each LCOV report private until the gate combines the results. Reproduce the partition with `MELIAN_TEST_SHARDS=4 MELIAN_FULL_JOBS=3` on [full validation](pull-requests.md), then repeat with two shards and with the shard setting unset.
+
+In a separate four-worker loop comparison, replacing the launcher’s Perl-based checksum command with the system OpenSSL SHA-256 command took 160.0 s against 203.8 s. Both runs passed 167 cases and 1,519 assertions. Both rejected a missing or modified Bun before execution. The launcher checks every invocation.
+
+These local observations are separate from hosted timings. Compare the PR validation artifact with the [previous hosted run](https://github.com/Antazx/melian/actions/runs/51468132073) on the same runner family. Keep serial weekly comparisons, fresh tests, timeouts and the [coverage gate](ci-gate.md) in place.

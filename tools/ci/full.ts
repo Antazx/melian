@@ -64,7 +64,7 @@ async function timedOut(
 }
 
 function testInputs(task: Obligation, plan: Obligation[]) {
-  if (!execution[task.job]?.shards) return [];
+  if (task.job !== "tests") return [];
   if (task.shard !== 1) return task.files.map((path) => "./" + path);
   // Keep normal discovery on shard one, excluding only files assigned elsewhere.
   return plan
@@ -323,7 +323,7 @@ async function executePlan(expected: Selection, home: string) {
       return accepted;
     },
   );
-  if (execution["tests"]?.shards === parts.length) {
+  if (expectedParts > 1 && expectedParts === parts.length) {
     const total = (key: "passed" | "failed" | "skipped") =>
       parts.reduce((sum, part) => sum + part[key], 0);
     console.log(

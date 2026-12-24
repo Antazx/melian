@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import {
   appendFileSync,
   copyFileSync,
@@ -30,12 +30,12 @@ const rootTests = [
   "tools/ci/benchmark.test.ts",
   "tools/ci/doctor.test.ts",
   "tools/ci/fast.test.ts",
+  "tools/ci/offline.test.ts",
   "tools/ci/full.test.ts",
-  "tools/ci/gate.test.ts",
   "tools/ci/hooks.test.ts",
   "tools/ci/hosted.test.ts",
   "tools/ci/impact.test.ts",
-  "tools/ci/offline.test.ts",
+  "tools/ci/gate.test.ts",
   "tools/ci/promotion.test.ts",
   "tools/ci/release.test.ts",
   "tools/ci/report.test.ts",
@@ -52,9 +52,10 @@ afterEach(() => {
 function project(
   cacheArgs: string[] = [],
   settings: Record<string, string> = {},
+  cleanup = fixtures,
 ) {
   const cwd = mkdtempSync(join(tmpdir(), "melian-full-"));
-  fixtures.push(cwd);
+  cleanup.push(cwd);
   const file = (path: string) => join(cwd, path);
   const run = (...args: string[]) =>
     Bun.spawnSync(args, {
@@ -162,9 +163,22 @@ test("synthetic", () => { expect(probe(true)).toBe(1); expect(Bun.file(process.e
   };
 }
 
+// Only readers share this failed run. Mutating tests own separate projects.
+const shared: string[] = [];
+afterAll(() => {
+  for (const cwd of shared) rmSync(cwd, { recursive: true });
+});
+function baseline() {
+  const { check, head } = project([], {}, shared);
+  return { ...check(), head };
+}
+let snapshot: ReturnType<typeof baseline> | undefined;
+function readBaseline() {
+  return (snapshot ??= baseline());
+}
+
 test("check:full declares the candidate, tests and absent products before execution", () => {
-  const { check, head } = project();
-  const { result, plan, report, raw } = check();
+  const { head, result, plan, report, raw } = readBaseline();
   expect(plan.version).toBe(1);
   expect(plan.coverageTargets).toEqual({
     changedLines: 90,
@@ -285,7 +299,7 @@ test("missing hook integration blocks the full run independently of root tests",
 });
 
 test("versioned evidence rejects malformed fields and distinguishes each outcome", () => {
-  const { plan, report } = project().check();
+  const { plan, report } = readBaseline();
   const valid = report("tests");
   const jobs = plan.obligations.map((item) =>
     item.job === "tests" ? { ...item, required: false, files: [] } : item,
@@ -434,7 +448,7 @@ test("child jobs get a temporary home without inherited or dotenv credentials", 
 });
 
 test("full evidence records queue and execution time for each obligation", () => {
-  const { plan, report } = project().check();
+  const { plan, report } = readBaseline();
   for (const { job } of plan.obligations) {
     expect(report(job).queueMs).toBeGreaterThanOrEqual(0);
     expect(report(job).durationMs).toBeGreaterThanOrEqual(0);
@@ -478,16 +492,48 @@ function scheduledProject(limit: string) {
   return { file, check, worker, events, environment };
 }
 
+function metrics(directory: string) {
+  return measurement.parse(
+    JSON.parse(readFileSync(directory + ".metrics.json", "utf8")),
+  );
+}
+
+test("dedicated hosted workers use the available cores within the memory budget", () => {
+  const { file, execute } = project([], {
+    GITHUB_ACTIONS: "true",
+    MELIAN_TEST_SHARDS: "4",
+  });
+  appendFileSync(
+    file("tools/ci/commands.ts"),
+    `
+    import os from "node:os";
+    os.availableParallelism = () => 3;
+    os.totalmem = () => 7 * 1024 ** 3;
+    os.freemem = () => 512 * 1024 ** 2;
+  `,
+  );
+  const sample = metrics(execute().directory);
+  expect(sample.cohort.fullJobs).toBe(3);
+  expect(sample.testShards).toBe(4);
+  expect(
+    sample.jobs
+      .filter(({ job }) => job === "tests")
+      .map((row) => row.executed)
+      .sort(),
+  ).toEqual([3, 4, 4, 4]);
+  appendFileSync(
+    file("tools/ci/commands.ts"),
+    "os.totalmem = () => 3 * 1024 ** 3;",
+  );
+  expect(metrics(execute().directory).cohort.fullJobs).toBe(1);
+});
+
 test("full validation overlaps independent jobs in isolated homes with the same verdicts as serial execution", () => {
   const { file, check, events, environment } = scheduledProject("1");
   const serial = check();
   const ordered = ["format start", "format end", "lint start", "lint end"];
   expect(events()).toEqual(ordered);
   expect(serial.report("lint").queueMs).toBeGreaterThan(0);
-  const metrics = (directory: string) =>
-    measurement.parse(
-      JSON.parse(readFileSync(directory + ".metrics.json", "utf8")),
-    );
   expect(metrics(serial.directory).cohort).toMatchObject({ fullJobs: 1 });
   writeFileSync(file("tmp/events"), "");
   writeFileSync(file("tmp/barrier"), "");
@@ -605,7 +651,13 @@ test("a timeout stops the entire worker group before the next exclusive job", ()
 }, 15000);
 
 test("a malformed shard count cannot remove a required suite from the plan", () => {
-  const { file, run } = project();
+  const settings: Record<string, string> = { MELIAN_TEST_SHARDS: "PRIVATE" };
+  const { file, run } = project([], settings);
+  const invalid = run(process.execPath, "--no-install", "run", "check:full");
+  expect(invalid.exitCode).toBe(2);
+  expect(invalid.stdout.toString()).not.toContain("Evidence:");
+  expect(invalid.stderr.toString()).not.toContain("PRIVATE");
+  delete settings["MELIAN_TEST_SHARDS"];
   appendFileSync(
     file("tools/ci/commands.ts"),
     "execution.tests = { shards: 0 };\n",
@@ -750,7 +802,7 @@ test("synthetic shards merge complete reports only and retain the other workers 
 }, 15000);
 
 test("failed full validation still publishes private job measurements outside the evidence directory", () => {
-  const { directory, plan } = project().check();
+  const { directory, plan } = readBaseline();
   const raw = readFileSync(directory + ".metrics.json", "utf8");
   expect(raw).not.toContain("synthetic-secret");
   expect(raw).not.toContain(directory);
@@ -1084,6 +1136,19 @@ test("hosted integration runs every registered suite for a docs-only candidate",
     JSON.parse(readFileSync(file("tmp/melian-metrics.json"), "utf8")),
   ).toMatchObject({ mode: "full", gate: "passed" });
 }, 15000);
+
+test("hosted failures count registered and additional cases without revealing their input", () => {
+  const { file, commit, validate } = integrationProject();
+  const base = commit();
+  const failure =
+    'import {test} from "bun:test";test("PRIVATE",()=>{throw Error("PRIVATE")});';
+  writeFileSync(file("tools/bootstrap.test.ts"), failure);
+  writeFileSync(file("PRIVATE.test.ts"), failure);
+  const result = validate(commit(), base);
+  expect(result.exitCode).toBe(1);
+  const diagnostic = result.stderr.toString().trim();
+  expect(diagnostic).toMatch(/^tests 1 failures by file 1(,0)+ additional 1$/);
+});
 
 test("integration cannot skip new product outputs, migrations or E2E without registered checks", () => {
   for (const path of [
