@@ -88,7 +88,7 @@ export function fixture(
     if (path === issue) name = "ticket";
     if (path === repo + "/branches/develop") name = "branch";
     writeFileSync(join(home, name), JSON.stringify(value));
-    return `"api --hostname github.com --method GET ${path}${Array.isArray(value) ? " --paginate --slurp" : ""}") cat "$HOME/${name}";;`;
+    return `"api --hostname github.com --method GET ${path}${Array.isArray(value) ? " --paginate --slurp" : ""}") exec /bin/cat "$HOME/${name}";;`;
   });
   writeFileSync(
     join(home, "gh"),
@@ -112,7 +112,7 @@ case "$*" in
   for marker in "$HOME"/.codex/worktrees/*/worker/mutate; do
     if test -f "$marker"; then echo manual > "$(dirname "$marker")/../melian/value.ts"; fi
   done
-  cat "$HOME/reply-0";;
+  exec /bin/cat "$HOME/reply-0";;
 "api --hostname github.com graphql -f query=query { "*)
   if test -f "$HOME/final-read-error" && test ! -f "$HOME/remove-obligation"; then exit 1; fi
   echo '{"data":{"repository":{"nameWithOwner":"Antazx/melian","viewerPermission":"WRITE","defaultBranchRef":{"name":"main"},"branchProtectionRules":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}';;
@@ -141,7 +141,7 @@ case "$*" in
   test ! -f "$HOME/deny" || exit 1
   cp "$HOME/owned" "$HOME/ticket"
   test ! -f "$HOME/interrupt-claim" || kill -KILL "$PPID"
-  if test -f "$HOME/post-reply"; then cat "$HOME/post-reply"; else cat "$HOME/ticket"; fi;;
+  if test -f "$HOME/post-reply"; then exec /bin/cat "$HOME/post-reply"; else exec /bin/cat "$HOME/ticket"; fi;;
 ${cases.join("\n")}
 *) exit 1;;
 esac`,

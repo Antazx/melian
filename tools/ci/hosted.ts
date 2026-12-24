@@ -84,6 +84,16 @@ async function run() {
       if (row.coverage) checks.coverage = row.coverage;
       if (row.safety) (checks.safety ??= []).push(...row.safety);
     }
+    if (row.counts?.failed) {
+      // Only numeric counts in manifest order. Never log paths or test output.
+      const failures = row.counts.byFile.map((entry) => entry.failed);
+      console.error(
+        item.job,
+        item.shard,
+        "failures by file",
+        failures.join(","),
+      );
+    }
     return {
       job: item.job,
       shard: sample.shard,

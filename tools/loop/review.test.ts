@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { runAt } from "./fixture";
@@ -358,6 +358,20 @@ test("late local verification consumes the review budget and preserves assignmen
   expect(result.out).not.toContain('"review":');
 }, 20000);
 
+// The supervisor creates directories before the reviewers receive their input.
+async function waitForReviewRequests(tree: string) {
+  const parent = dirname(tree);
+  for (let i = 0; i < 200; i++) {
+    const ready = readdirSync(parent).filter(
+      (name) =>
+        name.startsWith("review-") && existsSync(join(parent, name, "request")),
+    );
+    if (ready.length === 2) return;
+    await Bun.sleep(20);
+  }
+  throw Error("missing review requests");
+}
+
 test("pause interrupts both independent reviewers and resume requires new reports", async () => {
   const p = candidate({ risk: "security" });
   p.codex("exec sleep 12");
@@ -366,15 +380,7 @@ test("pause interrupts both independent reviewers and resume requires new report
     stderr: "ignore",
   });
   try {
-    for (
-      let i = 0;
-      i < 200 &&
-      readdirSync(dirname(p.tree)).filter((name) => name.startsWith("review-"))
-        .length < 2;
-      i++
-    )
-      await Bun.sleep(20);
-    await Bun.sleep(150);
+    await waitForReviewRequests(p.tree);
     expect(p.requests()).toHaveLength(2);
     expect(p.run("pause", p.id).code).toBe(0);
     expect(
@@ -401,14 +407,7 @@ test("a lost review process resumes without implementation authority or stale ap
     stderr: "ignore",
   });
   try {
-    for (
-      let i = 0;
-      i < 200 &&
-      readdirSync(dirname(p.tree)).filter((name) => name.startsWith("review-"))
-        .length < 2;
-      i++
-    )
-      await Bun.sleep(20);
+    await waitForReviewRequests(p.tree);
     expect(p.run("status").out).not.toContain('"review":');
     proc.kill("SIGKILL");
     await proc.exited;
