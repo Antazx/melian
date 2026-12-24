@@ -137,6 +137,7 @@ test("unprivileged PR and queue validation runs independent jobs and a fixed gat
   }
   const runner = jobs.validate.steps.find((step) => step.id === "run");
   expect(runner?.env?.["MODE"]).toBe("${{ steps.candidate.outputs.mode }}");
+  expect(runner?.run).toContain("env -i MELIAN_TEST_SHARDS=4");
   expect(runner?.run).toContain(
     'tools/ci/hosted.ts "$MODE" "$HEAD_SHA" "$BASE_SHA"',
   );

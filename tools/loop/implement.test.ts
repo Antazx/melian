@@ -84,7 +84,7 @@ echo '{"kind":"ready","checks":{"regression":"red-green","negative":"passed","ty
   expect(p.claim().code).toBe(0);
   const invoke = (...args: string[]) =>
     p.run("implement", p.id, p.target, "--supervised", ...args);
-  const status = () =>
+  const status = (output = p.run("status").out) =>
     z
       .object({
         tree: z.string().optional(),
@@ -92,7 +92,7 @@ echo '{"kind":"ready","checks":{"regression":"red-green","negative":"passed","ty
         next: z.string(),
       })
       .passthrough()
-      .parse(JSON.parse(p.run("status").out));
+      .parse(JSON.parse(output));
   const reply = (value: unknown) =>
     writeFileSync(join(workerHome, "reply"), JSON.stringify(value));
   return {
@@ -318,8 +318,9 @@ test("reject unapproved effects without disclosing raw reports", () => {
     p.reply({ kind: action, secret: "PRIVATE" });
     expect(p.run("implement", p.id, p.target).code).toBe(1);
     expect(p.invoke().code).toBe(1);
-    expect(p.run("status").out).not.toContain("PRIVATE");
-    expect(p.status().reason).toBe("blocked");
+    const status = p.run("status").out;
+    expect(status).not.toContain("PRIVATE");
+    expect(p.status(status).reason).toBe("blocked");
     expect(p.posts()).toBe(1);
     expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.sha);
     expect(readFileSync(join(p.home, "git-calls"), "utf8")).not.toMatch(

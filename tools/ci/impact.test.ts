@@ -290,11 +290,12 @@ test("unknown scope, missing or shallow history and global inputs always require
       "loop-types",
       "loop-tests",
     ]);
+    return plan;
   }
   put("docs/a.md", "# A\n");
-  full("incomplete-history", "--base", "missing");
-  expect(preview("--base", "missing").impact.files).toEqual(["docs/a.md"]);
-  expect(preview("--base", "missing").candidate.coverageBase).toBeNull();
+  const missing = full("incomplete-history", "--base", "missing");
+  expect(missing.impact.files).toEqual(["docs/a.md"]);
+  expect(missing.candidate.coverageBase).toBeNull();
   put("mystery.xyz", "synthetic");
   full("ambiguous");
   put("tools/ci/config.json", "{}");

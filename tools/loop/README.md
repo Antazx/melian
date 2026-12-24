@@ -11,7 +11,7 @@ a fresh human decision before the runner can merge.
 
 ## Provision and test
 
-On macOS ARM64 with npm, Git and shasum, install from the reviewed lockfile.
+On macOS ARM64 with npm, Git, shasum and the system `/usr/bin/openssl`, install from the reviewed lockfile.
 npm verifies package integrity. The launcher checks Bun's SHA-256 and version
 before running TypeScript, with automatic installation disabled.
 

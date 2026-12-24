@@ -113,6 +113,7 @@ if (method === "PATCH" && route === repo + "/issues/3") {
 if (method === "gate") {
   const retarget = marked("retarget") && marked("first-gate");
   writeFileSync(file("first-gate"), "");
+  const { head } = pull();
   respond({
     data: {
       repository: {
@@ -122,9 +123,9 @@ if (method === "gate") {
         pullRequest: {
           id: "PR_42",
           baseRefName: retarget ? "other" : "develop",
-          headRefName: pull().head.ref,
+          headRefName: head.ref,
           baseRefOid: revision("develop"),
-          headRefOid: revision(pull().head.ref),
+          headRefOid: head.sha,
           mergeable: "MERGEABLE",
           mergeStateStatus: "CLEAN",
           isMergeQueueEnabled: false,
@@ -147,7 +148,7 @@ if (method === "GET" && route === repo + "/pulls/42") {
 if (
   method === "PUT" &&
   route === repo + "/pulls/42/merge" &&
-  value("sha") === revision(pull().head.ref) &&
+  value("sha") === pull().head.sha &&
   value("merge_method") === "merge"
 ) {
   const merged = Bun.spawnSync([
@@ -214,10 +215,15 @@ if (marked("actions-offline") && route?.includes("/actions/")) {
   console.error("network is unreachable");
   process.exit(1);
 }
+if (route === repo + "/actions/workflows?per_page=100")
+  respond({
+    total_count: Number(required && !marked("wrong-pr")),
+    workflows:
+      required && !marked("wrong-pr") ? [{ id: 70, state: "active" }] : [],
+  });
 const visible =
   required && (marked("running") || marked("failed") || marked("passed"));
-const branch = pull().head.ref;
-const sha = revision(branch);
+const { ref: branch, sha } = pull().head;
 let conclusion: string | null = null;
 if (marked("failed")) conclusion = "failure";
 if (marked("passed")) conclusion = "success";
@@ -227,12 +233,6 @@ const outcome = {
   status: conclusion ? "completed" : "in_progress",
   conclusion,
 };
-if (route === repo + "/actions/workflows?per_page=100")
-  respond({
-    total_count: Number(required && !marked("wrong-pr")),
-    workflows:
-      required && !marked("wrong-pr") ? [{ id: 70, state: "active" }] : [],
-  });
 if (
   route?.includes("/actions/runs?") &&
   marked("wrong-pr") &&

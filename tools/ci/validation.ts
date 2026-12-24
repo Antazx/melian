@@ -49,6 +49,7 @@ export async function runValidation({
     GITHUB_ACTIONS: hosted ? "true" : undefined,
     MELIAN_EXECUTION: hosted ? "native" : process.env["MELIAN_EXECUTION"],
     MELIAN_COVERAGE_BASE: affected ? undefined : base,
+    MELIAN_TEST_SHARDS: process.env["MELIAN_TEST_SHARDS"],
     MELIAN_FULL_JOBS: serial ? "1" : undefined,
   };
   const args = affected ? [command, "--base", base] : [command];

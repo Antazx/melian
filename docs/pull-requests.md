@@ -92,15 +92,15 @@ the hosted history was unavailable.
 bun=./node_modules/@oven/bun-darwin-aarch64/bin/bun
 head=$(git rev-parse HEAD)
 git merge-base --is-ancestor "$base" "$head"
-MELIAN_COVERAGE_BASE="$base" "$bun" --no-install run check:full
+MELIAN_TEST_SHARDS=4 MELIAN_FULL_JOBS=3 MELIAN_COVERAGE_BASE="$base" "$bun" --no-install run check:full
 "$bun" --no-install test ./tools/ci/hosted.test.ts ./tools/ci/full.test.ts
 ```
 
-Check each exit code. The tests parse the workflow and shell programs,
+Check each exit code. The local worker cap still applies. The tests parse the workflow and shell programs,
 execute the final gate with simulated provider results and run the actual
 adapter against synthetic commits. To reproduce the adapter, create a
 private temporary directory outside the checkout, then run
-`"$bun" --no-install --no-env-file tools/ci/hosted.ts check:full "$head" "$base" "$directory"`.
+`MELIAN_TEST_SHARDS=4 "$bun" --no-install --no-env-file tools/ci/hosted.ts check:full "$head" "$base" "$directory"`.
 For a stack, substitute `check:affected` in the adapter invocation and
 use [the affected command](impact.md) in place of the ancestry and full
 checks above.

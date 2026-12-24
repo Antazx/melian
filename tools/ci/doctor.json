@@ -18,10 +18,9 @@
     },
     "sharding": {
       "opened": "2026-12-23",
-      "decision": "deferred",
-      "evaluated": "2026-12-23",
-      "reason": "Four synthetic shards cut median wall time from 86.8 to 52.9 ms but used 2.3 times the worker CPU and 3.6 times the sum of peak RSS. Repeat on representative suites.",
-      "nextReview": "2026-12-30"
+      "decision": "adopted",
+      "evaluated": "2026-12-24",
+      "reason": "Four root shards with at most three workers took 46.7 s locally versus 70.5 s for two and 109.7 s serial. All 197 cases, 1,959 assertions and 2,307 covered lines matched. Use four on pull requests and compare hosted results separately."
     },
     "caching": {
       "opened": "2026-12-23",

@@ -3,10 +3,19 @@ import { z } from "zod";
 import { execution } from "./commands";
 
 export function processLimit(): number {
+  const hosted = process.env["GITHUB_ACTIONS"] === "true";
   const requested = z
     .string()
     .regex(/^[1-4]$/)
-    .parse(process.env["MELIAN_FULL_JOBS"] ?? "2");
+    .parse(process.env["MELIAN_FULL_JOBS"] ?? (hosted ? "3" : "2"));
+  // macOS may report little free memory even on a fresh dedicated runner.
+  if (hosted) {
+    const slots = Math.floor(os.totalmem() / (2 * 1024 ** 3));
+    return Math.max(
+      1,
+      Math.min(Number(requested), os.availableParallelism(), slots),
+    );
+  }
   const memorySlots = Math.floor(os.freemem() / (512 * 1024 ** 2)) - 1;
   return Math.max(
     1,

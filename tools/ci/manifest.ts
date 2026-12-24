@@ -7,17 +7,18 @@ import { execution, fullCommands } from "./commands";
 
 export const products = ["local-filter", "static-demo"] as const;
 const requiredFiles = {
+  // Round-robin order keeps impact, full and weekly on separate workers.
   root: [
     "tools/bootstrap.test.ts",
     "tools/ci/benchmark.test.ts",
     "tools/ci/doctor.test.ts",
     "tools/ci/fast.test.ts",
+    "tools/ci/offline.test.ts",
     "tools/ci/full.test.ts",
-    "tools/ci/gate.test.ts",
     "tools/ci/hooks.test.ts",
     "tools/ci/hosted.test.ts",
     "tools/ci/impact.test.ts",
-    "tools/ci/offline.test.ts",
+    "tools/ci/gate.test.ts",
     "tools/ci/promotion.test.ts",
     "tools/ci/release.test.ts",
     "tools/ci/report.test.ts",
