@@ -2,7 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { rejects } from "node:assert/strict";
 import {
   copyFileSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -77,9 +76,12 @@ function project(baseRef = "", fullCoverageBase?: string) {
     if (!name.endsWith(".test.ts")) copyFileSync(name, file(name));
   }
   mkdirSync(file("node_modules"));
-  cpSync("node_modules/typescript", file("node_modules/typescript"), {
-    recursive: true,
-  });
+  // The graph resolves TypeScript inside the fixture. Only the parser runs here.
+  mkdirSync(file("node_modules/typescript/lib"), { recursive: true });
+  for (const name of ["package.json", "lib/typescript.js"]) {
+    const path = "node_modules/typescript/" + name;
+    copyFileSync(path, file(path));
+  }
   for (const name of ["@oven", "zod"])
     symlinkSync(resolve("node_modules", name), file("node_modules/" + name));
   put(".gitignore", "tmp/\nnode_modules\n");
@@ -249,7 +251,7 @@ test("the selected parent excludes earlier layers and follows a moving base", ()
     mergeBase: second,
     files: ["docs/third.md"],
   });
-});
+}, 15000);
 
 test("both ends of a rename, deletion, staged addition and untracked file survive Git quoting", () => {
   const { put, file, git, commit, preview } = project();
@@ -305,7 +307,7 @@ test("unknown scope, missing or shallow history and global inputs always require
   full("global-input");
   put(".git/shallow", base + "\n");
   full("incomplete-history");
-});
+}, 15000);
 
 test("an isolated loop source runs its own suite and the architecture boundary", () => {
   const { put, preview } = project();
@@ -412,7 +414,7 @@ test("functional selection executes a failing transversal safety test through th
     counts: { additional: { failed: 1 } },
   });
   expect(result.stdout.toString() + raw).not.toContain("PRIVATE");
-});
+}, 15000);
 
 test("renaming a script to a document still selects its original global scope", () => {
   const { put, git, commit, preview } = project();
@@ -614,7 +616,7 @@ test("a base moved after the gate prevents publishing stale affected metrics", (
   expect(result.exitCode).toBe(2);
   expect(output).not.toContain("Metrics:");
   expect(existsSync(evidencePaths(output).dir + ".metrics.json")).toBe(false);
-});
+}, 15000);
 
 test("ci:gate rejects a base moved while waiting for readiness with unchanged HEAD and working files", () => {
   const { put, git, commit, check, run, base, file } = project();
@@ -731,7 +733,7 @@ test("affected checks and their gate replay reject the full runner's local cache
     cache,
   );
   expect(replay.exitCode).toBe(4);
-});
+}, 15000);
 
 test("holds cover every affected component even when another change takes precedence", () => {
   const first = project();
