@@ -29,6 +29,8 @@ result=$("$bun" --no-install -e '
   console.log(report.failed ? "failed" : "passed");
 ')
 [ "$status" = 0 ] || [ "$result" = failed ] || exit 1
-mkdir "$work/evidence"
-MELIAN_MANIFEST="$work/evidence/manifest.json" "$bun" --no-install ./tools/filter-build.ts
+if [ "$result" = passed ]; then
+  mkdir "$work/evidence"
+  MELIAN_MANIFEST="$work/evidence/manifest.json" "$bun" --no-install ./tools/filter-build.ts
+fi
 printf '{"base":"%s","candidate":"%s","criteria":[1,2,3,4],"result":"%s"}\n' "$1" "$2" "$result"

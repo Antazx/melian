@@ -152,12 +152,17 @@ jobs:
         run: |
           report="$RUNNER_TEMP/melian-summary.md"
           if test -f "$report" && ! test -L "$report"; then
-            if jq -e '.filter != null' "$RUNNER_TEMP/melian-evidence.json" >/dev/null; then
+            evidence="$RUNNER_TEMP/melian-evidence.json"
+            jq -e '(.filter != null) == (.accepted and any(.jobs[]; .job == "local-filter" and .outcome == "passed"))' "$evidence" >/dev/null || exit 1
+            if jq -e '.filter != null' "$evidence" >/dev/null; then
+              test -d "$RUNNER_TEMP/local-filter" && ! test -L "$RUNNER_TEMP/local-filter" || exit 1
               for name in filter.js LICENSE NOTICE; do
                 file="$RUNNER_TEMP/local-filter/$name"
                 test -f "$file" && test -s "$file" && ! test -L "$file" || exit 1
               done
               test "$(shasum -a 256 "$RUNNER_TEMP/local-filter/filter.js" | cut -d ' ' -f 1)" = "$(jq -er .filter.sha256 "$RUNNER_TEMP/melian-evidence.json")" || exit 1
+            else
+              test ! -e "$RUNNER_TEMP/local-filter" && ! test -L "$RUNNER_TEMP/local-filter" || exit 1
             fi
             cat "$report" >> "$GITHUB_STEP_SUMMARY"
             if test "$NPM_HIT" = true; then

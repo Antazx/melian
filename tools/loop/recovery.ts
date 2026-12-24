@@ -78,9 +78,10 @@ export function protect(db: Database, create = false): void {
   }
 }
 
-export function backup(db: Database): void {
+export function backup(db: Database, transition?: () => void): void {
   db.transaction(() => {
     integrity(db);
+    transition?.();
     const verified = held(db) !== "unverified";
     const data = db.serialize();
     db.run("UPDATE recovery.snapshots SET current=NULL");

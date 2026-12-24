@@ -1028,7 +1028,7 @@ function completed(path: string, id: string) {
   return { record, integration: checkpoint.integration };
 }
 
-async function archive(id: string) {
+function archive(id: string) {
   guard();
   if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined || damaged())
     throw Error();
@@ -1050,8 +1050,8 @@ async function archive(id: string) {
     return { src, dest, path: moved ? dest : src };
   }
   const policy = locate("policy.json");
-  const backup = locate("recovery.sqlite");
-  const snapshot = latestBackup(backup.path);
+  const recovery = locate("recovery.sqlite");
+  const snapshot = latestBackup(recovery.path);
   if (!snapshot.current || snapshot.id !== id) throw Error();
   const info = lstatSync(policy.path);
   if (
@@ -1085,13 +1085,16 @@ async function archive(id: string) {
       )
         rejectIncident("tampering");
     } else verifyGrants(record);
-    await writeMission((db) =>
+    using db = new Database(file, { readwrite: true });
+    protect(db);
+    // The intent and its recovery snapshot must survive a crash together.
+    backup(db, () =>
       recordDecision(db, record, "archive", "validated", "archiving", proof),
     );
   }
   if (!folder) mkdirSync(destination, { mode: 0o700 });
   // Move the live database last. A retry resolves each earlier move by identity.
-  for (const item of [policy, backup, locate("mission.sqlite")]) {
+  for (const item of [policy, recovery, locate("mission.sqlite")]) {
     guard();
     if (item.path === item.src) renameSync(item.src, item.dest);
   }
