@@ -314,9 +314,9 @@ function grants(runner = import.meta.dir) {
   };
 }
 
-function verifyGrants(record: Mission) {
+function verifyGrants(record: Mission, runner = import.meta.dir) {
   try {
-    const approved = grants();
+    const approved = grants(runner);
     if (
       approved.scope.issue === record.issue &&
       approved.scope.parent === record.parent &&
@@ -1142,6 +1142,9 @@ function restart(id: string, target: string, args: string[]) {
   const { record, phase } = load(db);
   const prior = latestBackup();
   if (!prior.current || prior.id !== record.id) throw Error();
+  // Never rotate a good snapshot with damaged live state on a denial.
+  const current = progress(db);
+  audit(db);
   protect(db);
   try {
     const [, runner, base] = z
@@ -1154,7 +1157,6 @@ function restart(id: string, target: string, args: string[]) {
     guard(true);
     if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined)
       throw new Denied("runtime");
-    const current = progress(db);
 
     if (
       record.id !== id ||
@@ -1171,7 +1173,13 @@ function restart(id: string, target: string, args: string[]) {
     )
       throw Error();
     const previous = realpathSync(runner);
-    if (grants(previous).policy !== record.policy) rejectIncident("tampering");
+    if (
+      !lstatSync(join(previous, "mission.ts"), {
+        throwIfNoEntry: false,
+      })?.isFile()
+    )
+      throw Error();
+    verifyGrants(record, previous);
     const old = destination(id);
     verifyTree(
       verifyTarget(target),
@@ -1193,7 +1201,7 @@ function restart(id: string, target: string, args: string[]) {
     )
       throw Error();
     // The same protected policy must match both runners at the point of transfer.
-    if (grants(previous).policy !== record.policy) rejectIncident("tampering");
+    verifyGrants(record, previous);
     guard(true);
     backup(db, () => {
       if (held(db) !== "stopped" || load(db).record.id !== id) throw Error();

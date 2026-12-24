@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { test, expect } from "bun:test";
 import {
   readFileSync,
@@ -514,14 +515,55 @@ test("a stopped precommit scope wait can start fresh without a second assignment
   expect(p.status().next).toBe("supervised-implementation");
 }, 20000);
 
-test("a modified grant during replacement needs incident resolution", () => {
+for (const malformed of [false, true])
+  test(
+    "a modified grant during replacement needs incident resolution: " +
+      (malformed ? "malformed" : "changed"),
+    () => {
+      const p = prepared();
+      p.reply({ kind: "wait", reason: "scope" });
+      expect(p.invoke().code).toBe(1);
+      expect(p.run("stop", p.id).code).toBe(0);
+      const path = join(p.state, "policy.json");
+      const original = readFileSync(path, "utf8");
+      writeFileSync(
+        path,
+        malformed
+          ? original.slice(0, -2)
+          : original.replace('"operator"', '"other"'),
+      );
+      expect(
+        p.run(
+          "restart",
+          p.id,
+          p.target,
+          "--approve-restart",
+          import.meta.dir,
+          "a".repeat(40),
+        ).code,
+      ).toBe(1);
+      writeFileSync(path, original);
+      expect(JSON.parse(p.run("status").out)).toMatchObject({
+        incident: "tampering",
+        next: "resolve-incident",
+      });
+    },
+    15000,
+  );
+
+test("a damaged checkpoint cannot rotate the current recovery copy on restart", () => {
   const p = prepared();
   p.reply({ kind: "wait", reason: "scope" });
   expect(p.invoke().code).toBe(1);
   expect(p.run("stop", p.id).code).toBe(0);
-  const path = join(p.state, "policy.json");
-  const original = readFileSync(path, "utf8");
-  writeFileSync(path, original.replace('"operator"', '"other"'));
+  const path = join(p.state, "recovery.sqlite");
+  const snapshot = readFileSync(path);
+  {
+    using db = new Database(join(p.state, "mission.sqlite"), {
+      readwrite: true,
+    });
+    db.run("UPDATE execution SET proof='broken'");
+  }
   expect(
     p.run(
       "restart",
@@ -532,9 +574,5 @@ test("a modified grant during replacement needs incident resolution", () => {
       "a".repeat(40),
     ).code,
   ).toBe(1);
-  writeFileSync(path, original);
-  expect(JSON.parse(p.run("status").out)).toMatchObject({
-    incident: "tampering",
-    next: "resolve-incident",
-  });
+  expect(readFileSync(path).equals(snapshot)).toBe(true);
 }, 15000);
