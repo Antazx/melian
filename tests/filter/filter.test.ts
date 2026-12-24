@@ -380,3 +380,43 @@ test("filter-interrupted-delivery", async () => {
     rmSync(directory, { recursive: true });
   }
 });
+
+test("filter-tracking-autocommit", async () => {
+  const database = new Database(":memory:");
+  const referencia = `evt_${crypto.randomUUID()}`;
+  const options = { tracking: { database, referencia } };
+  const { ports, alerts, attempts } = capture();
+  let calls = 0;
+  const predict = () => {
+    calls++;
+    return Promise.resolve(negative);
+  };
+  const run = () => filterMessage(sms, predict, ports, options);
+  const rejected = new Error("tracking requires autocommit");
+  try {
+    database.run("BEGIN");
+    const initial = await run().catch((error: unknown) => error);
+    database.run("ROLLBACK");
+    expect(initial).toEqual(rejected);
+    expect(calls).toBe(0);
+    expect(alerts).toEqual([]);
+    const running = run();
+    database.run("BEGIN");
+    const interrupted = await running.catch((error: unknown) => error);
+    database.run("ROLLBACK");
+    expect(interrupted).toEqual(rejected);
+    expect(await filterMessage(sms, undefined, ports, options)).toMatchObject({
+      decision: "pending",
+      referencia,
+    });
+    expect(alerts).toEqual([]);
+    expect(await run()).toMatchObject({ decision: "alert" });
+    expect(await run()).toEqual({ decision: "duplicate", referencia });
+    expect({ alerts, attempts }).toEqual({
+      alerts: [["Posible fraude"]],
+      attempts: [],
+    });
+  } finally {
+    database.close();
+  }
+});

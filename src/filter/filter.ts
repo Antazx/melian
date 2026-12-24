@@ -157,7 +157,12 @@ async function evaluate(predict: Predict, timeoutMs: number) {
   }
 }
 
+function requireAutocommit(database: Database) {
+  if (database.inTransaction) throw new Error("tracking requires autocommit");
+}
+
 function begin(database: Database, referencia: string) {
+  requireAutocommit(database);
   database.run(
     "CREATE TABLE IF NOT EXISTS delivery (referencia TEXT PRIMARY KEY, delivered INTEGER NOT NULL CHECK (delivered IN (0, 1))) STRICT",
   );
@@ -187,6 +192,7 @@ export async function filterMessage(
   const recibido = new Date().toISOString();
   const observed = observe(parsed, paymentHost);
   const predictions = await evaluate(predict, timeoutMs);
+  if (state) requireAutocommit(state.database);
   const { signals } = observed;
   const details = { referencia, signals, consent };
   const envelope = {
