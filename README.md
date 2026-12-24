@@ -4,9 +4,11 @@ Melian is an open-source, local-first security project for AI agents. Its goal i
 
 ## Status
 
-The development tools and CI are available on macOS ARM64. The Local
-filter and Static demo are planned. Follow the [CI acceptance guide](docs/ci-acceptance.md)
-to check a contribution and rehearse a release with synthetic inputs.
+The development tools and CI are available on macOS ARM64. The
+[local filter](src/filter/README.md) runs offline on synthetic EML and SMS
+with scripted predictions. The static demo is planned. Follow the
+[CI acceptance guide](docs/ci-acceptance.md) to check a contribution and
+rehearse a release with synthetic inputs.
 
 ## Local bootstrap (macOS ARM64)
 
