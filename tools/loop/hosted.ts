@@ -154,6 +154,7 @@ export function observeCI(
   prior: string[],
   seen: string[],
   checkpoint: (evidence: z.infer<typeof hosted>) => void,
+  approvedMergedRuns: readonly number[] = [],
 ): z.infer<typeof hosted> {
   const expected: string[] = [];
   const observed: string[] = [];
@@ -212,7 +213,10 @@ export function observeCI(
       run.head_branch === branch &&
       (run.event === "push" ||
         (run.event === "pull_request" &&
-          run.pull_requests.some((pr) => pr.number === number))),
+          (run.pull_requests.some((pr) => pr.number === number) ||
+            // GitHub can drop the PR link after merge. Never infer it for a new run.
+            (run.pull_requests.length === 0 &&
+              approvedMergedRuns.includes(run.id))))),
   );
   expected.push(
     ...relevant.map((r) => fingerprint(["run", r.workflow_id, r.event])),

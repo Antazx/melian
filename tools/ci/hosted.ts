@@ -101,7 +101,7 @@ async function run() {
       if (row.safety) (checks.safety ??= []).push(...row.safety);
     }
     if (row.counts?.failed) {
-      // Only numeric counts in manifest order. Never log paths or test output.
+      // Only numeric counts and positions in manifest order. Never log paths or test output.
       const failures = row.counts.byFile.map((entry) => entry.failed);
       console.error(
         item.job,
@@ -110,6 +110,8 @@ async function run() {
         failures.join(","),
         "additional",
         row.counts.additional.failed,
+        "first failure positions",
+        row.counts.byFile.map((entry) => entry.firstFailure ?? 0).join(","),
       );
     }
     return {

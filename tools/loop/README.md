@@ -545,6 +545,30 @@ and during recovery, including after an external merge. It retains newly
 observed obligations even if the next API call fails. Only `next: complete` indicates
 verified closure. The parent and other tickets remain untouched.
 
+GitHub can return an empty `pull_requests` list for an Actions run after
+merge. Only after confirming the merged PR, the runner accepts an empty
+list for a run ID in that PR's approved inventory. The candidate, branch,
+event, complete inventory and fresh results must still match. A nonempty
+list must still include the verified PR.
+
+If an earlier runner stopped at a recorded merge because of this missing
+link, retain its checkout and protected policy. Verify the merge and both
+parents. From a separate, independently reviewed and tested runner checkout
+inspect the fingerprint of a clean copy of the exact reviewed recovery
+commit. Keep the approved value separately. Never compute the approval
+argument from the executing checkout at integration time.
+
+```sh
+./loop fingerprint /reviewed/copy/tools/loop
+./loop integrate MISSION_UUID /absolute/path/to/clone --verify-merged-with /previous/trusted/tools/loop MERGE_SHA APPROVED_FINGERPRINT
+```
+
+This one invocation can verify acceptance, post evidence and confirm closure.
+It cannot request a merge. It checks the original grant and records the
+recovery runner fingerprint without replacing the mission policy. If
+interrupted, inspect the recorded stage and use the same command to
+reconcile pending effects. Keep the original runner for reporting and archive.
+
 After interruption, use `resume MISSION_UUID /absolute/path/to/clone`
 to reconcile the recorded merge, comment, closure or reopening with
 GitHub. Inspect `integration.stage` and the stored revision. An ambiguous

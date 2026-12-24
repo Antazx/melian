@@ -233,9 +233,16 @@ const totals = z.strictObject({
 export const counts = totals.extend({
   additional: totals,
   byFile: z.array(
-    totals.extend({
-      file: testFile,
-    }),
+    totals
+      .extend({
+        file: testFile,
+        firstFailure: z.int().positive().optional(),
+      })
+      .refine(
+        (row) =>
+          row.firstFailure === undefined ||
+          (row.failed > 0 && row.firstFailure <= row.passed + row.skipped + 1),
+      ),
   ),
 });
 export const coverage = z.strictObject({

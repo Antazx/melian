@@ -130,6 +130,12 @@ that runs only the documentation check omits both fields. Integration runs
 the tests even for documentation-only changes. A documentation-only stack
 under an applicable `audit-hold` also runs the full suite and can include
 both fields, including when unavailable hosted history suspends every scope.
+When a suite fails, the log lists failure counts and the first failing
+case position per registered file in manifest order. Positions start at
+one within each file's JUnit report. Zero means no position was reported.
+Reproduce with the same revision, test selection and order. The position
+is diagnostic only. Test names, messages and raw reports stay out of CI logs.
+
 Provisioning and early validation errors can leave no report. They block
 the PR. Only a completed adapter write enables the summary. Upload requires
 the summary step to verify both regular files. Failed jobs can still
