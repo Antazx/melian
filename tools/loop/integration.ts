@@ -26,7 +26,7 @@ import {
 export class IntegrationBudgetExceeded extends Error {}
 
 type Context = {
-  record: { id: string; revision: string; account: string };
+  record: { issue: number; id: string; revision: string; account: string };
   current: Checkpoint;
   target: string;
   args: string[];
@@ -166,7 +166,7 @@ function ready(ctx: Pick<Context, "current">) {
 
 type State = z.infer<typeof integration>;
 type Observation = Pick<Context, "current" | "record" | "observe" | "save">;
-function summary(pr: Ready, state: State) {
+function summary(pr: Ready, state: State, ticket: number) {
   if (!("checks" in state)) throw Error();
   return [
     "Acceptance verified on " +
@@ -186,7 +186,7 @@ function summary(pr: Ready, state: State) {
         "Criteria " + check.criteria.join(", ") + ": " + check.result + ".",
     ),
     "Closing #" +
-      project.issue +
+      ticket +
       " as completed after reproducing the reviewed checks on the integrated revision.",
   ].join("\n");
 }
@@ -207,7 +207,9 @@ export function reconcileIntegration(
   const comment = "comment" in prior ? prior.comment : undefined;
   const posted = prior.stage === "commenting" || !!comment;
   function verify() {
-    const issue = ctx.observe(posted ? summary(pr, prior) : undefined);
+    const issue = ctx.observe(
+      posted ? summary(pr, prior, ctx.record.issue) : undefined,
+    );
     if (
       issue.tip !== revision ||
       (posted && !issue.comment) ||
@@ -341,7 +343,7 @@ function update(
   ctx.authorize();
   ctx.save(state);
   guard();
-  const issue = repo + "/issues/" + project.issue;
+  const issue = repo + "/issues/" + ctx.record.issue;
   runCommand([
     "gh",
     "api",
@@ -424,7 +426,13 @@ export async function integrate(ctx: Context) {
       return ctx.save({ ...state, stage: "failed", revision, checks });
     const checked: State = { ...state, stage: "commenting", revision, checks };
     reconcileIntegration(ctx, state);
-    state = update(ctx, checked, "POST", "-f", "body=" + summary(pr, checked));
+    state = update(
+      ctx,
+      checked,
+      "POST",
+      "-f",
+      "body=" + summary(pr, checked, record.issue),
+    );
   }
   if (state.stage === "commented") {
     ctx.save(state);

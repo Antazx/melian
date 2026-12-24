@@ -22,6 +22,7 @@ type Request = {
 
 type Plan = z.infer<typeof manifest> | z.infer<typeof affectedManifest>;
 type Validation = {
+  dir: string;
   plan: Plan;
   metrics: Measurement;
   jobs: {
@@ -120,5 +121,5 @@ export async function runValidation({
       throw Error();
     return { item, row, sample: job };
   });
-  return { plan, metrics, jobs, decision };
+  return { dir, plan, metrics, jobs, decision };
 }

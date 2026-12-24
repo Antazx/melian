@@ -154,7 +154,16 @@ async function gate() {
     )
       throw Error();
     if (!required) continue;
-    if (record.coverage) coverageReports++;
+    if (record.coverage) {
+      if (
+        plan.obligations.some(
+          (item) => item.job === "local-filter" && item.required,
+        ) !==
+        (typeof record.coverage.criticalLines !== "string")
+      )
+        throw Error();
+      coverageReports++;
+    }
     if (
       record.job === "tests" &&
       record.outcome !== "passed" &&

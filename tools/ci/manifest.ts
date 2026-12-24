@@ -6,6 +6,15 @@ import { isDeepStrictEqual } from "node:util";
 import { execution, fullCommands } from "./commands";
 
 export const products = ["local-filter", "static-demo"] as const;
+const filterTest = "tests/filter/filter.test.ts";
+export const filterFiles = [
+  "src/filter/index.ts",
+  "src/filter/filter.ts",
+  filterTest,
+];
+export const hasFilter = filterFiles.some((path) =>
+  lstatSync(path, { throwIfNoEntry: false }),
+);
 const requiredFiles = {
   // Round-robin order keeps impact, full and weekly on separate workers.
   root: [
@@ -45,7 +54,7 @@ export const testSuite = {
   "hooks-tests": "hooks",
   "loop-tests": "loop",
 } as const;
-const testFile = z.enum(Object.values(requiredFiles).flat());
+const testFile = z.enum([...Object.values(requiredFiles).flat(), filterTest]);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const revision = z.string().regex(/^[a-f0-9]{40}$/);
 const candidate = z.strictObject({
@@ -63,6 +72,19 @@ const identity = {
   shard: z.int().positive().nullable(),
 };
 export const safetyCases = [
+  ...[
+    "filter-invoice",
+    "filter-payment-domain",
+    "filter-opted-in",
+    "filter-urgent-sms",
+    "filter-instructions",
+    "filter-truncated",
+    "filter-false-negative",
+    "filter-invalid-event",
+    "filter-invalid-prediction",
+    "filter-timeout",
+    "filter-restart",
+  ].map((id) => ({ id, file: filterTest })),
   { id: "ci-forced-false-negative", file: "tools/ci/gate.test.ts" },
 ] as const;
 const safety = z.enum(safetyCases.map(({ id }) => id));
@@ -80,31 +102,45 @@ export const obligation = z.strictObject({
   required: z.boolean(),
   reason: z.enum(["full", "never-introduced"]),
 });
-export const obligations: z.infer<typeof obligation>[] = [];
-for (const [job, command] of fullCommands) {
-  const suite = command === "test" ? testSuite[job] : null;
-  obligations.push({
-    job,
-    suite,
-    shard: suite ? 1 : null,
-    files: suite ? requiredFiles[suite] : [],
-    safety: requiredSafety(suite ? requiredFiles[suite] : []),
-    artifact: job + ".json",
-    required: true,
-    reason: "full",
+export function registry(filter: boolean) {
+  const obligations: z.infer<typeof obligation>[] = [];
+  for (const [job, command] of fullCommands) {
+    const suite = command === "test" ? testSuite[job] : null;
+    const files = suite ? [...requiredFiles[suite]] : [];
+    if (filter && suite === "root") files.push(filterTest);
+    obligations.push({
+      job,
+      suite,
+      shard: suite ? 1 : null,
+      files,
+      safety: requiredSafety(files),
+      artifact: job + ".json",
+      required: true,
+      reason: "full",
+    });
+  }
+  for (const job of products) {
+    const active = filter && job === "local-filter";
+    obligations.push({
+      job,
+      suite: null,
+      shard: null,
+      artifact: job + ".json",
+      files: [],
+      safety: [],
+      required: active,
+      reason: active ? "full" : "never-introduced",
+    });
+  }
+  const localPlan = partition(obligations);
+  const manifest = planSchema(localPlan);
+  const gateManifest = manifest.extend({
+    obligations: z
+      .array(obligation)
+      .refine((items) => matchesObligations(items, obligations)),
   });
+  return { obligations, localPlan, manifest, gateManifest };
 }
-for (const job of products)
-  obligations.push({
-    job,
-    suite: null,
-    shard: null,
-    artifact: job + ".json",
-    files: [],
-    safety: [],
-    required: false,
-    reason: "never-introduced",
-  });
 
 const targets = {
   changedLines: 90,
@@ -139,23 +175,23 @@ export function partition<T extends ExpectedJob>(
     });
   });
 }
-const localPlan = partition(obligations);
-
-export const manifest = z.strictObject({
-  coverageTargets: z.strictObject({
-    changedLines: z.literal(targets.changedLines),
-    changedBranches: z.literal(targets.changedBranches),
-    criticalLines: z.literal(targets.criticalLines),
-  }),
-  version: z.literal(1),
-  run: z.uuid(),
-  candidate,
-  obligations: z
-    .array(obligation)
-    .refine(
-      (items) => rootShards.success && isDeepStrictEqual(items, localPlan),
-    ),
-});
+function planSchema(localPlan: ExpectedJob[]) {
+  return z.strictObject({
+    coverageTargets: z.strictObject({
+      changedLines: z.literal(targets.changedLines),
+      changedBranches: z.literal(targets.changedBranches),
+      criticalLines: z.literal(targets.criticalLines),
+    }),
+    version: z.literal(1),
+    run: z.uuid(),
+    candidate,
+    obligations: z
+      .array(obligation)
+      .refine(
+        (items) => rootShards.success && isDeepStrictEqual(items, localPlan),
+      ),
+  });
+}
 // A provider may partition a suite. Rebuild the expected identities from
 // the registry and require every registered file exactly once.
 export function matchesObligations(
@@ -184,11 +220,9 @@ export function matchesObligations(
   return isDeepStrictEqual(items, expected);
 }
 
-export const gateManifest = manifest.extend({
-  obligations: z
-    .array(obligation)
-    .refine((items) => matchesObligations(items, obligations)),
-});
+const current = registry(hasFilter);
+export const { manifest, gateManifest, obligations } = current;
+const { localPlan } = current;
 
 const count = z.int().nonnegative();
 const totals = z.strictObject({
@@ -212,11 +246,23 @@ export const coverage = z.strictObject({
       .refine(({ hit, total }) => hit <= total),
   ]),
   changedBranches: z.literal("unavailable"),
-  criticalLines: z.literal("never-introduced"),
+  criticalLines: z.union([
+    z.literal("never-introduced"),
+    z
+      .strictObject({ hit: count, total: z.int().positive() })
+      .refine(({ hit, total }) => hit <= total),
+  ]),
 });
 
 export function belowTarget(result: z.infer<typeof coverage>): boolean {
   const lines = result.changedLines;
+  const critical = result.criticalLines;
+  if (
+    typeof critical !== "string" &&
+    BigInt(critical.hit) * 100n <
+      BigInt(critical.total) * BigInt(targets.criticalLines)
+  )
+    return true;
   return (
     typeof lines !== "string" &&
     BigInt(lines.hit) * 100n <

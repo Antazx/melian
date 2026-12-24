@@ -56,7 +56,7 @@ export const publication = z.discriminatedUnion("stage", [
 export type Publication = z.infer<typeof publication>;
 type Context = {
   target: string;
-  record: { id: string; account: string; revision: string };
+  record: { issue: number; id: string; account: string; revision: string };
   current: Checkpoint;
   authorize: () => void;
   save: (state: Publication) => Checkpoint;
@@ -120,7 +120,7 @@ function remote(target: string, branch: string) {
   return sha.parse(revision);
 }
 
-const title = "Supervised implementation of #" + project.issue;
+const title = (issue: number) => "Supervised implementation of #" + issue;
 function summary(current: Checkpoint, base: string) {
   const { candidate, review, evidence } = current;
   if (
@@ -192,7 +192,7 @@ export function identify(
     node_id: node,
     state: z.literal(merged ? "closed" : "open"),
     draft: z.literal(!ready),
-    title: z.literal(title),
+    title: z.literal(title(record.issue)),
     body: z.string(),
     user: githubFields({ login: z.literal(record.account) }),
     head: githubFields({
@@ -324,7 +324,7 @@ export function publish(ctx: Context): Checkpoint {
           "-F",
           "draft=true",
           "-f",
-          "title=" + title,
+          "title=" + title(record.issue),
         ];
     const result = runCommand([
       "gh",

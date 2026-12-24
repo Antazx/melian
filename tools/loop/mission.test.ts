@@ -139,9 +139,24 @@ test("an approved body still needs acceptance criteria", () => {
     join(state, "policy.json"),
     JSON.stringify({
       account: "operator",
+      scope: { issue: 3, parent: 2, prerequisites: [] },
       requirements:
         "4d3739d4fd52f7b5bd0ca941e989ee33aa615fd3835cc2e18ef8e779b4cab705",
     }),
   );
   expect(start().code).toBe(1);
+});
+
+test("a new scope authorizes one child and cannot rotate unfinished work", () => {
+  const p = fixture({}, undefined, {}, undefined, undefined, {
+    issue: 67,
+    parent: 66,
+  });
+  expect(p.run("start", "3", p.target).code).toBe(1);
+  const result = p.start();
+  expect(result.code).toBe(0);
+  const record = JSON.parse(result.out);
+  expect(record).toMatchObject({ issue: 67, parent: 66 });
+  expect(p.run("archive", record.id).code).toBe(1);
+  expect(p.run("status")).toEqual(result);
 });

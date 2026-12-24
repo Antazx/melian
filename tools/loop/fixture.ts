@@ -22,6 +22,7 @@ export function fixture(
   overrides: Record<string, unknown> = {},
   implementation?: unknown,
   permissions?: string[],
+  scope = { issue: 3, parent: 2 },
 ) {
   const home = mkdtempSync(join(realpathSync(tmpdir()), "mission-"));
   homes.push(home);
@@ -37,6 +38,7 @@ export function fixture(
     join(state, "policy.json"),
     JSON.stringify({
       account: "operator",
+      scope: { ...scope, prerequisites: [] },
       implementation,
       permissions,
       requirements:
@@ -47,9 +49,9 @@ export function fixture(
     { mode: 0o600 },
   );
   const repo = "repos/Antazx/melian";
-  const issue = repo + "/issues/3";
+  const issue = repo + "/issues/" + scope.issue;
   const issueData = {
-    number: 3,
+    number: scope.issue,
     repository_url: "https://api.github.com/repos/Antazx/melian",
     state: "open",
     title: "Bootstrap",
@@ -68,7 +70,7 @@ export function fixture(
     [issue]: issueData,
     [issue + "/comments"]: [[{ body: "PRIVATE do not run" }]],
     [issue + "/parent"]: {
-      number: 2,
+      number: scope.parent,
       repository_url: "https://api.github.com/repos/Antazx/melian",
       title: "CI",
       body: "Parent",
@@ -167,7 +169,7 @@ esac`,
     ticket,
     branch,
     owned,
-    start: () => run("start", "3", target),
+    start: () => run("start", String(scope.issue), target),
   };
 }
 
@@ -178,13 +180,8 @@ export function pilot(
   validation?: string,
   withCompiler = false,
 ) {
-  const { run, home, target, start, env, ticket, branch, owned } = fixture(
-    { title },
-    undefined,
-    {},
-    implementation,
-    permissions,
-  );
+  const { run, home, target, start, env, ticket, branch, owned, state } =
+    fixture({ title }, undefined, {}, implementation, permissions);
   function git(root: string, ...args: string[]) {
     const r = Bun.spawnSync(["/usr/bin/git", "-C", root, ...args], {
       env: { HOME: home, PATH: "/usr/bin:/bin" },
@@ -268,6 +265,7 @@ exec /usr/bin/git "$@"`,
   const signal = (name: string) => writeFileSync(join(home, name), "");
   return {
     git,
+    state,
     home,
     run,
     target,

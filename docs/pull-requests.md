@@ -32,17 +32,18 @@ must include that parent. Each group has a separate concurrency key by SHA.
 A rebuilt group requires its own evidence. Groups skip the PR download cache.
 
 The full plan runs every registered check, including the root, hook and
-loop suites together. The Local filter and Static demo have no production
-builds yet. The integration adapter checks **both** commits for TypeScript
-under `src/`, E2E or migration paths, Playwright configuration and root
-build, migration or E2E scripts. These signals block integration while the
-capabilities remain unregistered, including on removal. When introducing
-a capability, register its cross-component, production build, E2E and
-migration checks as applicable in [the full plan](../tools/ci/manifest.ts).
-Require immutable artifact IDs, content digests and evidence bound to the
-exact source and inputs for every product before replacing this guard.
-The aggregate CI report cannot serve as product evidence. See
-[verified artifact promotion](adr/0003-promote-verified-artifacts.md).
+loop suites together. When filter code is present the root suite must exercise all
+registered scenarios, with 95% critical line coverage. The filter job
+bundles the entry point and checks the fixed alert. Successful validation
+retains that bundle, LICENSE and NOTICE alongside the candidate and base,
+lockfile and bundle digests, Bun version and platform in the immutable
+validation artifact. The gate requires its ID and digest. This PR artifact
+is for inspection only. Release promotion requires separate evidence.
+
+The integration adapter checks both revisions. Removing the filter or
+adding unregistered TypeScript under `src/`, E2E or migration paths,
+Playwright configuration or root build, migration or E2E scripts blocks
+integration. See [verified artifact promotion](adr/0003-promote-verified-artifacts.md).
 
 ## Local reproduction
 
@@ -147,10 +148,11 @@ The frozen install checks integrity and ignores package scripts. Forks
 skip that cache. The [local task cache](ci-cache.md) stays disabled.
 Keep credentials and sensitive data out of every Actions cache.
 
-The validation job uploads only aggregate JSON with seven-day retention
+The validation job uploads aggregate JSON with seven-day retention
 and a unique run and attempt name. It contains `melian-evidence.json` and
-[the metrics sample](ci-reports.md) in `melian-metrics.json`. It excludes
-payloads, paths, command
+[the metrics sample](ci-reports.md) in `melian-metrics.json`. The filter build adds only
+`local-filter/filter.js`, `LICENSE` and `NOTICE` when applicable. It excludes
+payloads, local paths, command
 output, raw XML and the private receipt. A separate Linux job named
 `ci-gate` runs even on dependency failure. It has no permissions, checkout
 or artifact execution. It requires both provider jobs to succeed, an exact

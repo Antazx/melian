@@ -1,19 +1,34 @@
-import { realpathSync, writeFileSync } from "node:fs";
+import {
+  realpathSync,
+  writeFileSync,
+  mkdirSync,
+  readFileSync,
+  copyFileSync,
+  lstatSync,
+} from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { git, type evidence } from "./manifest";
+import { git, filterFiles, type evidence } from "./manifest";
 import { runValidation } from "./validation";
 
 const revision = z.string().regex(/^[a-f0-9]{40}$/);
 
-// Both products are still marked never-introduced. Require real jobs and
-// immutable build output evidence before accepting the first product change.
+// Inspect both revisions. Removing the filter cannot turn a required build into a skip.
 function needsRegistration(commit: string): boolean {
   const paths = git("ls-tree", "-r", "--name-only", "-z", commit).split("\0");
   if (
+    paths.some((path) => filterFiles.includes(path)) &&
+    !filterFiles.every(
+      (path) =>
+        paths.includes(path) &&
+        lstatSync(path, { throwIfNoEntry: false })?.isFile(),
+    )
+  )
+    return true;
+  if (
     paths.some(
       (path) =>
-        /^src\/.*\.[cm]?tsx?$/s.test(path) ||
+        (/^src\/.*\.[cm]?tsx?$/s.test(path) && !filterFiles.includes(path)) ||
         (!/^docs\/.+\.md$/s.test(path) &&
           /(?:^|[/.])(?:e2e|migrations|playwright\.config)(?:[./]|$)/.test(
             path,
@@ -56,6 +71,7 @@ async function run() {
     plan,
     metrics,
     jobs: verified,
+    dir,
     decision,
   } = await runValidation({
     command,
@@ -111,7 +127,29 @@ async function run() {
     ? null
     : jobs.reduce((sum, item) => sum + (item.tests ?? 0), 0);
   const accepted = decision === "passed" && !git("status", "--porcelain");
+  let filter;
+  if (
+    accepted &&
+    jobs.some((j) => j.job === "local-filter" && j.outcome === "passed")
+  ) {
+    const output = join(root, "local-filter");
+    mkdirSync(output, { mode: 0o700 });
+    const bundle = dir + ".filter.js";
+    if (!lstatSync(bundle).isFile()) throw Error();
+    const bytes = readFileSync(bundle);
+    writeFileSync(join(output, "filter.js"), bytes, { flag: "wx" });
+    for (const name of ["LICENSE", "NOTICE"])
+      copyFileSync(name, join(output, name));
+    filter = {
+      sha256: Bun.SHA256.hash(bytes, "hex"),
+      lock: Bun.SHA256.hash(readFileSync("package-lock.json"), "hex"),
+      bun: Bun.version,
+      platform: process.platform,
+      arch: process.arch,
+    };
+  }
   const report = {
+    filter,
     head,
     base,
     mergeBase,
@@ -136,9 +174,13 @@ async function run() {
       typeof changedLines === "string"
         ? changedLines
         : `${changedLines.hit}/${changedLines.total} · unmeasured files ${changedLines.unmeasuredFiles}`;
+    const critical =
+      typeof criticalLines === "string"
+        ? criticalLines
+        : criticalLines.hit + "/" + criticalLines.total;
     summary.push(
       "",
-      `Changed lines ${lines} · changed branches ${changedBranches} · critical lines ${criticalLines}`,
+      `Changed lines ${lines} · changed branches ${changedBranches} · critical lines ${critical}`,
     );
   }
   if (checks.safety)

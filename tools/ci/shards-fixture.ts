@@ -1,9 +1,9 @@
 import { expect } from "bun:test";
 import type { z } from "zod";
-import { type coverage, evidenceFor, obligations, partition } from "./manifest";
+import { type coverage, evidenceFor, registry, partition } from "./manifest";
 
 export const rootShards = partition(
-  obligations.filter(({ job }) => job === "tests"),
+  registry(false).obligations.filter(({ job }) => job === "tests"),
   { tests: { shards: 2 } },
 );
 

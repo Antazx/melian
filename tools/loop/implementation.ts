@@ -78,6 +78,7 @@ type Assignment = {
   repository: string;
   issue: number;
   parent: number;
+  prerequisites?: { issue: number; revision: string }[] | undefined;
   revision: string;
 };
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
@@ -1105,7 +1106,7 @@ export async function execute(
       specification,
       acceptance,
       decisions: policy.decisions,
-      prerequisites: [],
+      prerequisites: record.prerequisites ?? [],
       worktree: policy.handoff ? "." : path,
       base: record.revision,
       files: policy.files,

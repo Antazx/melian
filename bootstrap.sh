@@ -57,6 +57,12 @@ fi
 
 "$bun" --no-install ./tools/bootstrap.ts > "$scratch/packages"
 while read -r path url digest; do
+  if [ "$#" = 1 ] && [ "$1" = --filter ] && [ -n "${MELIAN_ARCHIVES:-}" ]; then
+    case "$path" in
+      node_modules/@types/bun|node_modules/@types/node|node_modules/bun-types|node_modules/undici-types|node_modules/typescript|node_modules/zod) ;;
+      *) continue ;;
+    esac
+  fi
   install_archive "$path" "$url" "$digest"
 done < "$scratch/packages"
 

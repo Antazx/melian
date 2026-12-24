@@ -11,6 +11,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import type { affectedPlan } from "./impact";
 import type { z } from "zod";
+import * as registered from "./commands";
 import { fullCommands, commandDirectory, execution } from "./commands";
 import { formatCache, cacheDirectory } from "./static-cache";
 import { measureCoverage } from "./coverage";
@@ -84,7 +85,10 @@ async function execute(
 ): Promise<Verdict> {
   const { job, files } = task;
   const report = join(home, "result.xml");
-  const command = fullCommands.find(([id]) => id === job);
+  const command =
+    job === "local-filter" && task.required
+      ? registered.filterCommand
+      : fullCommands.find(([id]) => id === job);
   if (!command && !products.some((product) => product === job)) throw Error();
   if (!command)
     return {

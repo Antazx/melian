@@ -43,7 +43,7 @@ first matching condition below determines the result.
 | 3 | `flaky` | Diagnostic retry passed after failure |
 | 0 | `passed` | Every required job passed and all exclusions match the plan |
 
-A full plan permits `intentionally_skipped` only for the two products marked
+A full plan permits `intentionally_skipped` only for products marked
 `never-introduced`. Only `loop-format` in a full plan can report `cached`.
 Pass the same `--local-cache "$cache"` after both paths to replay a
 [cached run](ci-cache.md). The gate recomputes the current key, checks
@@ -133,7 +133,7 @@ temporary job home. The current policy uses the following measures.
 | --- | --- | --- |
 | Changed lines | 90% | Compare hits with all measured changed executable lines, without rounding. A shortfall fails even with partial data. |
 | Changed branches | 85% | `unavailable`. Require a probe that distinguishes both outcomes and verify branch mapping before enforcing. |
-| Critical validator and policy lines | 95% | `never-introduced`. Register the real product sources and require complete line evidence when introduced. |
+| Critical validator and policy lines | 95% | Require line evidence for the entire filter policy and validator when present. |
 
 For `check:full`, the default base is the merge base of HEAD and the local
 `refs/remotes/origin/develop`. No fetch occurs. For a different base, export
@@ -161,8 +161,7 @@ run does not certify coverage of these files or either product.
 
 ### Activating real safety checks
 
-When a product arrives, replace its `never-introduced` exclusion in the
-same change. Register required commands and files, map each case ID to its
+The Local filter registry activates with its first source or acceptance file. Any missing required file blocks the run. Register required commands and files, map each case ID to its
 owning file in `safetyCases`, and test that deleting or skipping any one
 case blocks the gate. Keep the CI case separate. Run product commands at
 their own boundaries without importing product code into development tools.

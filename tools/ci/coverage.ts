@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { z } from "zod";
-import { coverage, git } from "./manifest";
+import { coverage, git, hasFilter } from "./manifest";
 
 const probe = "tools/ci/coverage-probe.ts";
 
@@ -83,9 +83,16 @@ export function measureCoverage(
           previous.set(line, ran || previous.get(line) === true);
     }
   }
+  const critical = sources.get("src/filter/filter.ts");
+  if (hasFilter && !critical?.size) throw Error();
   const unavailable = {
     changedBranches: "unavailable",
-    criticalLines: "never-introduced",
+    criticalLines: critical
+      ? {
+          hit: [...critical.values()].filter(Boolean).length,
+          total: critical.size,
+        }
+      : "never-introduced",
   };
   if (!base)
     return coverage.parse({

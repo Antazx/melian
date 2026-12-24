@@ -36,7 +36,13 @@ import {
   hasArchive,
 } from "./recovery";
 import { Database } from "bun:sqlite";
-import { readFileSync, realpathSync, lstatSync } from "node:fs";
+import {
+  mkdirSync,
+  renameSync,
+  readFileSync,
+  realpathSync,
+  lstatSync,
+} from "node:fs";
 import {
   directory,
   held,
@@ -60,12 +66,34 @@ import { z } from "zod";
 
 const login = z.string().regex(/^[a-zA-Z0-9-]{1,39}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const ticket = z.int().positive();
+const scopeSchema = z
+  .strictObject({
+    issue: ticket,
+    parent: ticket,
+    prerequisites: z.array(
+      z.strictObject({ issue: ticket, mission: z.uuid() }),
+    ),
+  })
+  .refine(
+    ({ issue, parent, prerequisites }) =>
+      new Set([issue, parent, ...prerequisites.map((p) => p.issue)]).size ===
+      prerequisites.length + 2,
+  );
 const mission = z.strictObject({
   id: z.uuid(),
   account: login,
   repository: z.literal(project.repository),
-  issue: z.literal(project.issue),
-  parent: z.literal(project.parent),
+  issue: ticket,
+  parent: ticket,
+  prerequisites: z
+    .array(
+      z.strictObject({
+        issue: ticket,
+        revision: z.string().regex(/^[a-f0-9]{40}$/),
+      }),
+    )
+    .optional(),
   base: z.literal(project.base),
   revision: z.string().regex(/^[a-f0-9]{40}$/),
   requirements: digest,
@@ -123,11 +151,13 @@ function verifyTarget(input: string) {
 type Closure = { summary?: string };
 function verifyIssue(
   repo: string,
+  scope: z.infer<typeof scopeSchema>,
+  tip: string,
   requirements: string,
   owner?: string,
   closure?: Closure,
 ) {
-  const path = repo + "/issues/" + project.issue;
+  const path = repo + "/issues/" + scope.issue;
   const content = {
     repository_url: z.literal("https://api.github.com/" + repo),
     title: z.string().min(1),
@@ -135,7 +165,7 @@ function verifyIssue(
   };
   const issue = githubFields({
     ...content,
-    number: z.literal(project.issue),
+    number: z.literal(scope.issue),
     pull_request: z.never().optional(),
     state: closure ? z.enum(["open", "closed"]) : z.literal("open"),
     state_reason: z.string().nullable().optional(),
@@ -181,13 +211,46 @@ function verifyIssue(
     });
   const parent = githubFields({
     ...content,
-    number: z.literal(project.parent),
+    number: z.literal(scope.parent),
   }).parse(api(path + "/parent"));
-  // The pilot has no prerequisites. Closure alone cannot prove integration (ADR 0005).
-  z.array(z.array(z.never()))
+  const blockers = z
+    .array(
+      z.array(
+        githubFields({
+          repository_url: content.repository_url,
+          number: ticket,
+          state: z.literal("closed"),
+          state_reason: z.literal("completed"),
+          closed_at: z.iso.datetime(),
+          pull_request: z.never().optional(),
+        }),
+      ),
+    )
     .min(1)
-    .parse(api(path + "/dependencies/blocked_by", true));
+    .parse(api(path + "/dependencies/blocked_by", true))
+    .flat();
+  if (blockers.length !== scope.prerequisites.length) throw Error();
+  const prerequisites = scope.prerequisites.map((prerequisite) => {
+    const blocker = blockers.find((b) => b.number === prerequisite.issue);
+    if (!blocker) throw Error();
+    const archived = completed(
+      join(directory, "completed-" + prerequisite.mission, "mission.sqlite"),
+      prerequisite.mission,
+    );
+    if (
+      archived.record.issue !== blocker.number ||
+      archived.integration.closedAt !== blocker.closed_at
+    )
+      throw Error();
+    const revision = archived.integration.revision;
+    githubFields({
+      status: z.enum(["identical", "ahead"]),
+      merge_base_commit: githubFields({ sha: z.literal(revision) }),
+    }).parse(api(repo + "/compare/" + revision + "..." + tip));
+    return { issue: prerequisite.issue, revision };
+  });
   return {
+    prerequisites,
     comments: hash(comments),
     parentContext: hash(parent),
     issue,
@@ -205,9 +268,10 @@ function grants() {
     (info.mode & 0o077) !== 0
   )
     throw Error();
-  const { account, requirements, implementation, permissions } = z
+  const { account, requirements, implementation, permissions, scope } = z
     .strictObject({
       account: login,
+      scope: scopeSchema,
       requirements: digest,
       implementation: implementationPolicy.optional(),
       permissions: z.array(operation).optional(),
@@ -219,8 +283,10 @@ function grants() {
     requirements,
     implementation,
     permissions,
+    scope,
     policy: hash([
       project,
+      scope,
       account,
       requirements,
       implementation,
@@ -250,7 +316,12 @@ function grants() {
 function verifyGrants(record: Mission) {
   try {
     const approved = grants();
-    if (approved.policy === record.policy) return approved;
+    if (
+      approved.scope.issue === record.issue &&
+      approved.scope.parent === record.parent &&
+      approved.policy === record.policy
+    )
+      return approved;
   } catch {
     /* Unreadable authority cannot be used. */
   }
@@ -272,7 +343,7 @@ function snapshot(
   closure?: Closure,
 ) {
   const target = verifyTarget(input);
-  const { account, requirements, implementation, policy } = grants();
+  const { account, requirements, implementation, policy, scope } = grants();
   verifyIdentity(account);
   const repo = "repos/" + project.repository;
   githubFields({ full_name: z.literal(project.repository) }).parse(api(repo));
@@ -282,12 +353,16 @@ function snapshot(
   }).parse(api(repo + "/branches/" + project.base));
   const { issue, comment, ...context } = verifyIssue(
     repo,
+    scope,
+    branch.commit.sha,
     requirements,
     owner,
     closure,
   );
   const record = mission.parse({
     ...project,
+    issue: scope.issue,
+    parent: scope.parent,
     id,
     account,
     revision: branch.commit.sha,
@@ -916,13 +991,114 @@ function controlMission(
   }
 }
 
-function latestBackup() {
+function latestBackup(path?: string) {
   return readBackup((db) => {
     const { record } = load(db);
     progress(db);
     audit(db);
     return record.id;
-  });
+  }, path);
+}
+
+function completed(path: string, id: string) {
+  const info = lstatSync(path);
+  if (
+    !info.isFile() ||
+    info.uid !== process.getuid?.() ||
+    info.nlink !== 1 ||
+    info.mode & 0o077 ||
+    realpathSync(path) !== path
+  )
+    throw Error();
+  using db = new Database(path, { readonly: true });
+  integrity(db);
+  const { record, phase } = load(db);
+  const checkpoint = progress(db);
+  if (
+    record.id !== id ||
+    phase !== "prepared" ||
+    held(db) ||
+    checkpoint?.integration?.stage !== "done" ||
+    checkpoint.next !== "complete" ||
+    audit(db).some(
+      (entry) => entry.mission !== id || entry.ticket !== record.issue,
+    )
+  )
+    throw Error();
+  return { record, integration: checkpoint.integration };
+}
+
+function archive(id: string) {
+  guard();
+  if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined || damaged())
+    throw Error();
+  const { record } = completed(file, id);
+  const destination = join(directory, "completed-" + z.uuid().parse(id));
+  const folder = lstatSync(destination, { throwIfNoEntry: false });
+  if (
+    folder &&
+    (!folder.isDirectory() ||
+      folder.uid !== process.getuid?.() ||
+      folder.mode & 0o077)
+  )
+    throw Error();
+  function locate(name: string) {
+    const src = join(directory, name);
+    const dest = join(destination, name);
+    const moved = lstatSync(dest, { throwIfNoEntry: false });
+    if (moved && lstatSync(src, { throwIfNoEntry: false })) throw Error();
+    return { src, dest, path: moved ? dest : src };
+  }
+  const policy = locate("policy.json");
+  const recovery = locate("recovery.sqlite");
+  const snapshot = latestBackup(recovery.path);
+  if (!snapshot.current || snapshot.id !== id) throw Error();
+  const info = lstatSync(policy.path);
+  if (
+    !info.isFile() ||
+    info.uid !== process.getuid?.() ||
+    info.mode & 0o077 ||
+    info.nlink !== 1
+  )
+    throw Error();
+  const bytes = readFileSync(policy.path, "utf8");
+  const proof = hash(bytes);
+  const intent = (() => {
+    using db = new Database(file, { readonly: true });
+    return audit(db).at(-1);
+  })();
+  if (intent?.operation === "archive" && intent.outcome === "archiving") {
+    if (intent.evidence !== proof) rejectIncident("tampering");
+  } else {
+    if (folder) throw Error();
+    // The completed pilot predates ticket scopes. Its old grant can only be retired.
+    if (
+      record.issue === 3 &&
+      record.parent === 2 &&
+      record.prerequisites === undefined
+    ) {
+      const old = JSON.parse(bytes);
+      if (
+        old.account !== record.account ||
+        old.requirements !== record.requirements ||
+        old.scope !== undefined
+      )
+        rejectIncident("tampering");
+    } else verifyGrants(record);
+    using db = new Database(file, { readwrite: true });
+    protect(db);
+    // The intent and its recovery snapshot must survive a crash together.
+    backup(db, () =>
+      recordDecision(db, record, "archive", "validated", "archiving", proof),
+    );
+  }
+  if (!folder) mkdirSync(destination, { mode: 0o700 });
+  // Move the live database last. A retry resolves each earlier move by identity.
+  for (const item of [policy, recovery, locate("mission.sqlite")]) {
+    guard();
+    if (item.path === item.src) renameSync(item.src, item.dest);
+  }
+  return { id, state: "archived" };
 }
 
 async function main() {
@@ -1050,6 +1226,13 @@ async function main() {
       return { state: "reactivated" };
     });
   }
+  if (
+    existing &&
+    command === "archive" &&
+    issueArgument &&
+    target === undefined
+  )
+    return exclusive(() => archive(issueArgument));
   if (existing && issueArgument) {
     if ((command === "pause" || command === "stop") && target === undefined) {
       return writeMission((db) => controlMission(db, command, issueArgument));
@@ -1069,41 +1252,49 @@ async function main() {
   if (
     hasArchive() ||
     command !== "start" ||
-    issueArgument !== String(project.issue) ||
+    issueArgument !== String(grants().scope.issue) ||
     !target ||
     rest.length
   )
     throw Error();
   const { record } = snapshot(target);
-  verifyGrants(record);
-  initializeControl();
-  using db = new Database(file, { create: true });
-  db.transaction(() => {
-    db.run(
-      "CREATE TABLE mission(id INTEGER PRIMARY KEY, record TEXT NOT NULL)",
-    );
+  return exclusive(() => {
+    if (
+      lstatSync(file, { throwIfNoEntry: false }) ||
+      hasArchive() ||
+      String(record.issue) !== issueArgument
+    )
+      throw Error();
+    verifyGrants(record);
+    initializeControl();
+    using db = new Database(file, { create: true });
+    db.transaction(() => {
+      db.run(
+        "CREATE TABLE mission(id INTEGER PRIMARY KEY, record TEXT NOT NULL)",
+      );
 
-    db.run(
-      "CREATE TABLE execution(record TEXT NOT NULL, proof TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
-    );
-    db.run(
-      "CREATE TABLE audit(event TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
-    );
-    db.run(
-      "CREATE TABLE operator_control(decision TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
-    );
-    recordDecision(db, record, "start", "validated", "eligible");
-    db.run("INSERT INTO mission VALUES(1, ?)", [JSON.stringify(record)]);
-    db.run(
-      "CREATE TABLE checkpoint(phase TEXT NOT NULL, decision TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
-    );
-    db.run(
-      "INSERT INTO checkpoint(phase,decision) VALUES ('eligible','confirmed')",
-    );
-    protect(db, true);
-  })();
-  backup(db);
-  return record;
+      db.run(
+        "CREATE TABLE execution(record TEXT NOT NULL, proof TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+      );
+      db.run(
+        "CREATE TABLE audit(event TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+      );
+      db.run(
+        "CREATE TABLE operator_control(decision TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+      );
+      recordDecision(db, record, "start", "validated", "eligible");
+      db.run("INSERT INTO mission VALUES(1, ?)", [JSON.stringify(record)]);
+      db.run(
+        "CREATE TABLE checkpoint(phase TEXT NOT NULL, decision TEXT NOT NULL, recorded_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+      );
+      db.run(
+        "INSERT INTO checkpoint(phase,decision) VALUES ('eligible','confirmed')",
+      );
+      protect(db, true);
+    })();
+    backup(db);
+    return record;
+  });
 }
 try {
   console.log(JSON.stringify(await main()));
