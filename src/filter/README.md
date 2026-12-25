@@ -67,8 +67,10 @@ python3.12 -m venv "$venv"
 
 After the normal Bun bootstrap, disconnect networking. Run from the
 repository root with a fresh writable home and both absolute paths.
-The OS network denial is the external control. The worker also disables Hub
-access, rejects observed Python socket attempts and suppresses library output.
+The sandbox denies network access. Before inference, the optional suite
+uses `/usr/bin/perl` to check that a TCP connection to `127.0.0.1:1`
+fails with `EPERM`. Any other result stops the run. The worker also disables
+Hub access, rejects observed Python socket attempts and suppresses library output.
 
 ```sh
 home=$(mktemp -d)

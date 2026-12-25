@@ -574,6 +574,19 @@ const python = process.env["MELIAN_LAYA_PYTHON"];
 const cache = process.env["MELIAN_LAYA_CACHE"];
 if (python || cache) {
   if (!python || !cache) throw Error("incomplete local CPU configuration");
+  const probe = Bun.spawnSync(
+    [
+      "/usr/bin/perl",
+      "-MSocket",
+      "-MErrno=EPERM",
+      "-e",
+      `socket(my $tcp, AF_INET, SOCK_STREAM, 0) or exit 1;
+       connect($tcp, sockaddr_in(1, inet_aton("127.0.0.1"))) and exit 1;
+       exit($! == EPERM ? 0 : 1);`,
+    ],
+    { env: {}, timeout: 5000 },
+  );
+  if (!probe.success) throw Error("OS network denial required");
   test("filter-laya-assets", async () => {
     const directory = mkdtempSync(join(homedir(), "melian-test-"));
     const { ports, alerts, attempts } = capture();
