@@ -7,7 +7,7 @@ const message = z.strictObject({
   truncated: z.boolean().default(false),
 });
 
-const prediction = z.strictObject({
+export const prediction = z.strictObject({
   fraud: z.boolean(),
   commercial: z.boolean(),
   instructions: z.boolean(),
@@ -63,7 +63,9 @@ const templates = {
 };
 
 type Ports = { alert: (text: string) => void };
-type Predict = (() => Promise<unknown>) | undefined;
+type Predict =
+  | ((text: string, signal: AbortSignal, timeoutMs: number) => Promise<unknown>)
+  | undefined;
 type Prediction = z.infer<typeof prediction>;
 type Config = z.infer<typeof configuration>;
 
@@ -140,20 +142,25 @@ type FilterResult =
       predictions: Prediction;
     });
 
-async function evaluate(predict: Predict, timeoutMs: number) {
+async function evaluate(predict: Predict, text: string, timeoutMs: number) {
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeout = new Promise<undefined>((resolve) => {
       timer = setTimeout(() => resolve(undefined), timeoutMs);
     });
     const parsed = prediction.safeParse(
-      await Promise.race([predict?.(), timeout]),
+      await Promise.race([
+        predict?.(text, controller.signal, timeoutMs),
+        timeout,
+      ]),
     );
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
+    controller.abort();
   }
 }
 
@@ -191,7 +198,7 @@ export async function filterMessage(
   if (state?.delivered()) return duplicate;
   const recibido = new Date().toISOString();
   const observed = observe(parsed, paymentHost);
-  const predictions = await evaluate(predict, timeoutMs);
+  const predictions = await evaluate(predict, parsed.text, timeoutMs);
   if (state) requireAutocommit(state.database);
   const { signals } = observed;
   const details = { referencia, signals, consent };
