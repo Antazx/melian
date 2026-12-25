@@ -12,8 +12,7 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, spyOn, test } from "bun:test";
-import { deliverEvent, filterMessage } from "../../src/filter/filter";
-import { layaCpu } from "../../src/filter/laya";
+import { deliverEvent, filterMessage, layaCpu } from "../../src/filter/filter";
 
 const negative = { fraud: false, commercial: false, instructions: false };
 const invoice = {
