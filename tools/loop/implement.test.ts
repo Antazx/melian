@@ -40,7 +40,8 @@ if test -f "$HOME/slow"; then exec sleep 15; fi
 if test -f "$HOME/extra"; then echo preserve > unrelated; fi
 if test -f "$HOME/partial"; then echo 'const value: number = 1' > value.ts; fi
 if test -f "$HOME/denied"; then exit 1; fi
-tsc() { BUN_JSC_useJIT=0 "${process.execPath}" "${import.meta.dir}/node_modules/typescript/bin/tsc" "$@"; }
+# These scalar assignments need only ES5. Avoid parsing the DOM on every check.
+tsc() { BUN_JSC_useJIT=0 "${process.execPath}" "${import.meta.dir}/node_modules/typescript/bin/tsc" --lib es5 "$@"; }
 if test -f "$HOME/reply"; then
  if grep -q '"caseId":"TS2322"' "$HOME/reply"; then
    echo 'const value: number = "1"' > value.ts

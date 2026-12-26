@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { inspectTools } from "./boundaries";
 
 function inspect(cwd: string, ...args: string[]) {
   const result = Bun.spawnSync(
@@ -90,10 +91,13 @@ test("reject a tool importing the filter directly or the demo through a helper",
     writeFileSync(main, 'import "../helper";');
     writeFileSync(shared, 'export { preview } from "../demo";');
     expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
+    // Exercise every spelling with a fresh scan, sharing the TypeScript runtime.
+    const scan = () => inspectTools(tools, false);
+    expect(scan()).toEqual([1, "tool-import-outside-boundary"]);
     writeFileSync(shared, 'void import("../demo");');
-    expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
+    expect(scan()).toEqual([1, "tool-import-outside-boundary"]);
     writeFileSync(shared, "const load = (name: string) => require(name);");
-    expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
+    expect(scan()).toEqual([1, "tool-import-outside-boundary"]);
     for (const load of [
       'import.meta.require("../demo");',
       '(require)("../demo");',
@@ -103,16 +107,17 @@ test("reject a tool importing the filter directly or the demo through a helper",
       'const load = import.meta["require"]; load("../demo");',
     ]) {
       writeFileSync(shared, load);
-      expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
+      expect(scan()).toEqual([1, "tool-import-outside-boundary"]);
     }
     writeFileSync(shared, '/// <reference path="../filter.ts" />');
-    expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
+    expect(scan()).toEqual([1, "tool-import-outside-boundary"]);
     writeFileSync(shared, 'import.meta["require"]("../demo");');
-    expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
+    expect(scan()).toEqual([1, "tool-import-outside-boundary"]);
     writeFileSync(join(root, "filter.d.ts"), "export type Verdict = string;");
     writeFileSync(shared, '/// <reference types="../filter" />');
-    expect(inspect(tools)).toEqual([1, "tool-import-outside-boundary"]);
+    expect(scan()).toEqual([1, "tool-import-outside-boundary"]);
     writeFileSync(shared, '(require)("node:path");');
+    expect(scan()).toEqual([0, ""]);
     expect(inspect(tools)).toEqual([0, ""]);
   } finally {
     rmSync(root, { recursive: true });
