@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha }}
+  # The loop edits the PR after pushing a correction. Both runs must finish.
+  group: ${{ github.event_name }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha }}-${{ github.event.action == 'edited' && github.run_id || 'head' }}
   cancel-in-progress: true
 
 env:

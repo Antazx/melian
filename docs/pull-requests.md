@@ -3,8 +3,11 @@
 [The PR workflow](../.github/workflows/pr.yml) listens to pull requests
 against any base, including stacked branches. Opening, reopening, editing or pushing
 to the PR starts a run. Edits include changes to the target branch. A title
-or description edit also rechecks the PR. A newer run cancels only runs for that PR. No
-additional push trigger runs the same plan. A conflict can prevent GitHub
+or description edit also rechecks the PR. Each edit gets its own concurrency
+group so the loop can update the evidence after a push without cancelling
+the run for that commit. Both validations must succeed. A newer push can
+still cancel a previous push on the same PR. No additional push trigger
+runs the same plan. A conflict can prevent GitHub
 from starting the workflow. Treat a missing check as pending.
 
 ## Which combination runs
