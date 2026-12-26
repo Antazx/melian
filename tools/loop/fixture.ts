@@ -12,6 +12,23 @@ import {
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
+// Resolve the macOS developer tool once. Each simulated mission still runs
+// real Git commands through its own recording and fault-injection script.
+function resolveGit(): string {
+  if (process.platform !== "darwin") return "/usr/bin/git";
+  const result = Bun.spawnSync(["/usr/bin/xcrun", "--find", "git"], {
+    env: { PATH: "/usr/bin:/bin" },
+  });
+  if (!result.success) throw Error("cannot locate system Git");
+  return z
+    .string()
+    .startsWith("/")
+    .endsWith("/git")
+    .parse(result.stdout.toString().trim());
+}
+const systemGit = resolveGit();
+const shellGit = Bun.$.escape(systemGit);
+
 const homes: string[] = [];
 afterEach(() => {
   for (const home of homes.splice(0)) rmSync(home, { recursive: true });
@@ -27,8 +44,8 @@ export function fixture(
   const home = mkdtempSync(join(realpathSync(tmpdir()), "mission-"));
   homes.push(home);
   const target = join(home, "target");
-  Bun.spawnSync(["git", "init", "-q", target]);
-  Bun.spawnSync(["git", "-C", target, "remote", "add", "origin", origin]);
+  Bun.spawnSync([systemGit, "init", "-q", target]);
+  Bun.spawnSync([systemGit, "-C", target, "remote", "add", "origin", origin]);
   const state = join(
     home,
     "Library/Application Support/melian-loop/Antazx/melian",
@@ -183,7 +200,7 @@ export function pilot(
   const { run, home, target, start, env, ticket, branch, owned, state } =
     fixture({ title }, undefined, {}, implementation, permissions);
   function git(root: string, ...args: string[]) {
-    const r = Bun.spawnSync(["/usr/bin/git", "-C", root, ...args], {
+    const r = Bun.spawnSync([systemGit, "-C", root, ...args], {
       env: { HOME: home, PATH: "/usr/bin:/bin" },
     });
     if (r.exitCode !== 0) throw Error(r.stderr.toString());
@@ -232,24 +249,24 @@ case " $* " in
    done
  fi;;
 *" push "*)
- /usr/bin/git -c "url.file://$HOME/remote.insteadOf=https://github.com/Antazx/melian.git" "$@"
+ ${shellGit} -c "url.file://$HOME/remote.insteadOf=https://github.com/Antazx/melian.git" "$@"
  test ! -f "$HOME/interrupt-push" || kill -KILL "$PPID"
  exit 0;;
 *" ls-remote "*)
- exec /usr/bin/git -c "url.file://$HOME/remote.insteadOf=https://github.com/Antazx/melian.git" "$@";;
+ exec ${shellGit} -c "url.file://$HOME/remote.insteadOf=https://github.com/Antazx/melian.git" "$@";;
 *" fetch "*)
  test ! -f "$HOME/fail-fetch" || exit 1
- exec /usr/bin/git -c "url.file://$HOME/remote.insteadOf=https://github.com/Antazx/melian.git" "$@";;
+ exec ${shellGit} -c "url.file://$HOME/remote.insteadOf=https://github.com/Antazx/melian.git" "$@";;
 *" commit "*)
- /usr/bin/git "$@"
+ ${shellGit} "$@"
  test ! -f "$HOME/interrupt-commit" || kill -KILL "$PPID"
  exit 0;;
 *" worktree add "*)
- /usr/bin/git "$@"
+ ${shellGit} "$@"
  test ! -f "$HOME/interrupt-tree" || kill -KILL "$PPID"
  exit 0;;
 esac
-exec /usr/bin/git "$@"`,
+exec ${shellGit} "$@"`,
     { mode: 0o700 },
   );
   git(target, "config", "user.name", "Test");
