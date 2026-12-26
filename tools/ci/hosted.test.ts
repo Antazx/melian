@@ -157,15 +157,43 @@ test("unprivileged PR and queue validation runs independent jobs and a fixed gat
 
 function bindings(values: Map<string, string>) {
   return (text: string) =>
-    text.replace(/\$\{\{ ([\w. |_-]+) \}\}/g, (_, key: string) =>
-      z.string().parse(
-        key
-          .split(" || ")
-          .map((part) => values.get(part))
-          .find(Boolean),
-      ),
-    );
+    text
+      .replace(
+        "${{ github.event.action == 'edited' && github.run_id || 'head' }}",
+        () =>
+          values.get("github.event.action") === "edited"
+            ? z.string().parse(values.get("github.run_id"))
+            : "head",
+      )
+      .replace(/\$\{\{ ([\w. |_-]+) \}\}/g, (_, key: string) =>
+        z.string().parse(
+          key
+            .split(" || ")
+            .map((part) => values.get(part))
+            .find(Boolean),
+        ),
+      );
 }
+
+test("PR edits cannot cancel the pushed revision or another edit", () => {
+  const { concurrency } = pipeline();
+  function group(number: number, action: string, run: number) {
+    return bindings(
+      new Map([
+        ["github.event_name", "pull_request"],
+        ["github.event.pull_request.number", String(number)],
+        ["github.event.action", action],
+        ["github.run_id", String(run)],
+      ]),
+    )(concurrency.group);
+  }
+  const push = group(78, "synchronize", 1);
+  const edit = group(78, "edited", 2);
+  expect(push).not.toBe(group(79, "synchronize", 3));
+  expect(push).toBe(group(78, "synchronize", 4));
+  expect(edit).not.toBe(push);
+  expect(edit).not.toBe(group(78, "edited", 5));
+});
 
 test("fork, same-repository and retargeted events bind the checked revisions and provider outputs", () => {
   const { jobs, env, concurrency } = pipeline();
@@ -205,7 +233,9 @@ test("fork, same-repository and retargeted events bind the checked revisions and
     expect(resolveBinding(env.HEAD_SHA)).toBe(head);
     expect(resolveBinding(env.BASE_SHA)).toBe(base);
     expect(resolveBinding(env.BASE_REF)).toBe("feature/parent");
-    expect(resolveBinding(concurrency.group)).toBe("pull_request-" + number);
+    expect(resolveBinding(concurrency.group)).toBe(
+      `pull_request-${number}-head`,
+    );
     const [left, right] = z
       .tuple([z.string(), z.string()])
       .parse(cache?.if?.split(" == "));
@@ -448,7 +478,7 @@ test("the workflow distinguishes a stack, strict fallback and a group queued beh
           ["github.event.merge_group.head_sha", head],
         ]),
       );
-      expect(bind(concurrency.group)).toBe("merge_group-" + head);
+      expect(bind(concurrency.group)).toBe(`merge_group-${head}-head`);
       expect(bind(env.HEAD_SHA)).toBe(head);
       expect(bind(env.BASE_REF)).toBe(ref);
       expect(bind(env.BASE_SHA)).toBe(parent);
