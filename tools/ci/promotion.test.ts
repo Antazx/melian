@@ -134,55 +134,58 @@ test("Releases promotes only the approved bytes and keeps the previous verified 
   });
 }, 15000);
 
+// Share immutable receipts, even when running a single case in isolation.
+// Every promotion still verifies the checkout and both approved digests.
+let stableCurrent: ReturnType<typeof candidate> | undefined;
+let stablePrevious: ReturnType<typeof candidate> | undefined;
+function currentRelease() {
+  return (stableCurrent ??= candidate("demo-v0.1.10+new"));
+}
+function previousRelease() {
+  return (stablePrevious ??= candidate("demo-v0.1.9"));
+}
+
 test("only an earlier stable patch of the approved product is safe to restore", () => {
-  const current = candidate("demo-v0.1.10+new");
-  const plan = request(current, candidate("demo-v0.1.9"));
-  expect(rehearsePromotion(plan)).toEqual({
+  const current = currentRelease();
+  const previous = previousRelease();
+  expect(rehearsePromotion(request(current, previous))).toEqual({
     kind: "blocked",
     reason: "wrong_destination",
   });
-  const approval = { ...plan.approval, destination: "pages", cost: "free" };
-  const pages = { ...plan, destination: "pages", approval };
-  expect(rehearsePromotion(pages)).toMatchObject({
+  expect(rehearsePromotion(request(current, previous, "pages"))).toMatchObject({
     kind: "promoted",
     destination: "pages",
     active: current.sha256,
   });
-  for (const tag of [
-    "demo-v0.1.10+old",
-    "demo-v0.1.11",
-    "demo-v0.0.9",
-    "demo-v0.1.8-rc.1",
-    "demo-v0.1.8-rc-v0.1.7",
-    "demo-v1.1.1",
-    "demo-v0.1.99999999999999999999",
-  ]) {
-    const previous = candidate(tag);
-    expect(
-      rehearsePromotion({
-        ...pages,
-        previous: previous.bytes,
-        approval: { ...approval, previousSha256: previous.sha256 },
-      }),
-    ).toEqual({ kind: "blocked", reason: "unsafe_rollback" });
-  }
-  const earlier = candidate("demo-v0.1.9-rc.1");
+});
+
+test.each([
+  "demo-v0.1.10+old",
+  "demo-v0.1.11",
+  "demo-v0.0.9",
+  "demo-v0.1.8-rc.1",
+  "demo-v0.1.8-rc-v0.1.7",
+  "demo-v1.1.1",
+  "demo-v0.1.99999999999999999999",
+  "filter-v0.1.8",
+])("reject unsafe rollback to %s", (tag) => {
   expect(
-    rehearsePromotion({
-      ...pages,
-      candidate: earlier.bytes,
-      approval: { ...approval, sha256: earlier.sha256 },
-    }),
-  ).toEqual({ kind: "blocked", reason: "unsafe_rollback" });
-  const filter = candidate("filter-v0.1.8");
+    rehearsePromotion(request(currentRelease(), candidate(tag), "pages")),
+  ).toEqual({
+    kind: "blocked",
+    reason: "unsafe_rollback",
+  });
+});
+
+test("reject rollback from a prerelease", () => {
+  const prerelease = candidate("demo-v0.1.9-rc.1");
   expect(
-    rehearsePromotion({
-      ...pages,
-      previous: filter.bytes,
-      approval: { ...approval, previousSha256: filter.sha256 },
-    }),
-  ).toEqual({ kind: "blocked", reason: "unsafe_rollback" });
-}, 15000);
+    rehearsePromotion(request(prerelease, previousRelease(), "pages")),
+  ).toEqual({
+    kind: "blocked",
+    reason: "unsafe_rollback",
+  });
+});
 
 test("failed readiness or smoke restores and verifies the previous active bytes without concealing the failure", () => {
   const prior = candidate("demo-v0.2.0");
