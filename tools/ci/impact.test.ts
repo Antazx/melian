@@ -35,17 +35,18 @@ function project(baseRef = "", fullCoverageBase?: string) {
     mkdirSync(dirname(file(path)), { recursive: true });
     writeFileSync(file(path), value);
   }
+  const options = {
+    cwd,
+    env: {
+      GITHUB_BASE_REF: baseRef,
+      MELIAN_COVERAGE_BASE: fullCoverageBase,
+      HOME: file("tmp"),
+      PATH: "/usr/bin:/bin",
+      TMPDIR: file("tmp"),
+    },
+  };
   function run(...cmd: string[]) {
-    return Bun.spawnSync(cmd, {
-      cwd,
-      env: {
-        GITHUB_BASE_REF: baseRef,
-        MELIAN_COVERAGE_BASE: fullCoverageBase,
-        HOME: file("tmp"),
-        PATH: "/usr/bin:/bin",
-        TMPDIR: file("tmp"),
-      },
-    });
+    return Bun.spawnSync(cmd, options);
   }
   function git(...args: string[]) {
     const result = run(
@@ -89,21 +90,31 @@ function project(baseRef = "", fullCoverageBase?: string) {
   git("init", "-q");
   const base = commit();
   git("update-ref", "refs/remotes/origin/develop", base);
+  function command(name: string, ...args: string[]) {
+    return [process.execPath, "--no-install", "run", "check:" + name, ...args];
+  }
   function check(name: string, ...args: string[]) {
-    return run(
-      process.execPath,
-      "--no-install",
-      "run",
-      "check:" + name,
-      ...args,
-    );
+    return run(...command(name, ...args));
+  }
+  async function previewRef(ref: string) {
+    const proc = Bun.spawn(command("impact", "--base", ref), {
+      ...options,
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    const [code, output] = await Promise.all([
+      proc.exited,
+      new Response(proc.stdout).text(),
+    ]);
+    expect(code).toBe(0);
+    return affectedManifest.parse(JSON.parse(output)).impact;
   }
   function preview(...args: string[]) {
     const result = check("impact", ...args);
     expect(result.exitCode).toBe(0);
     return affectedManifest.parse(JSON.parse(result.stdout.toString()));
   }
-  return { file, put, git, commit, base, check, preview, run };
+  return { file, put, git, commit, base, check, preview, previewRef, run };
 }
 
 function evidencePaths(output: string) {
@@ -515,8 +526,8 @@ test("computed require calls follow literal imports and fall back for dynamic pa
   expect(preview("--base", parent).impact.reason).toBe("ambiguous");
 });
 
-test("tags and abbreviated hashes cannot replace the requested branch or commit", () => {
-  const { put, git, commit, base, preview } = project();
+test("tags and abbreviated hashes cannot replace the requested branch or commit", async () => {
+  const { put, git, commit, base, previewRef } = project();
   git("branch", "stack", base);
   put("package-lock.json", "{}\n");
   const head = commit();
@@ -524,23 +535,17 @@ test("tags and abbreviated hashes cannot replace the requested branch or commit"
   git("tag", "refs/heads/stack", head);
   git("tag", "refs/remotes/origin/develop", head);
   put("docs/example.md", "# Example\n");
-  for (const ref of [
-    "stack",
-    "refs/heads/stack",
-    "origin/develop",
-    "refs/remotes/origin/develop",
-    base,
-  ]) {
-    expect(preview("--base", ref).impact).toMatchObject({
-      baseHead: base,
-      reason: "global-input",
-    });
-  }
-  for (const ref of [head.slice(0, 12), "refs/tags/stack"]) {
-    expect(preview("--base", ref).impact).toMatchObject({
-      baseHead: null,
-      reason: "incomplete-history",
-    });
+  // Pair read-only CLI calls to bound process load and startup latency.
+  const valid = { baseHead: base, reason: "global-input" };
+  const invalid = { baseHead: null, reason: "incomplete-history" };
+  for (const [refs, expected] of [
+    [["stack", "refs/heads/stack"], valid],
+    [["origin/develop", "refs/remotes/origin/develop"], valid],
+    [[base], valid],
+    [[head.slice(0, 12), "refs/tags/stack"], invalid],
+  ] as const) {
+    const impacts = await Promise.all(refs.map(previewRef));
+    for (const impact of impacts) expect(impact).toMatchObject(expected);
   }
 }, 15000);
 

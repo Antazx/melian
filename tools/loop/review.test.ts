@@ -358,29 +358,47 @@ test("late local verification consumes the review budget and preserves assignmen
   expect(result.out).not.toContain('"review":');
 }, 20000);
 
-// The supervisor creates directories before the reviewers receive their input.
-async function waitForReviewRequests(tree: string) {
-  const parent = dirname(tree);
-  for (let i = 0; i < 200; i++) {
-    const ready = readdirSync(parent).filter(
-      (name) =>
-        name.startsWith("review-") && existsSync(join(parent, name, "request")),
-    );
-    if (ready.length === 2) return;
-    await Bun.sleep(20);
-  }
-  throw Error("missing review requests");
-}
-
-test("pause interrupts both independent reviewers and resume requires new reports", async () => {
-  const p = candidate({ risk: "security" });
-  p.codex("exec sleep 12");
+function startWaitingReview(p: ReturnType<typeof candidate>) {
+  const parent = dirname(p.tree);
+  const existing = new Set(readdirSync(parent));
+  p.codex('test -s "$HOME/request"\ntouch "$HOME/ready"\nexec sleep 12');
   const proc = Bun.spawn(["./loop", "review", p.id, p.target, "--supervised"], {
     env: p.env,
     stderr: "ignore",
   });
+
+  // Preflight runs before dispatch. Keep the four-second delivery deadline
+  // inside the overall test budget, starting with the first new reviewer.
+  async function waitForRequests(count: number) {
+    // Bound a stalled preflight so the caller can still stop the supervisor.
+    const preflightDeadline = performance.now() + 12000;
+    let deliveryDeadline: number | undefined;
+    while (
+      proc.exitCode === null &&
+      proc.signalCode === null &&
+      performance.now() < (deliveryDeadline ?? preflightDeadline)
+    ) {
+      const reviewers = readdirSync(parent).filter(
+        (name) => name.startsWith("review-") && !existing.has(name),
+      );
+      if (reviewers.length) deliveryDeadline ??= performance.now() + 4000;
+      if (
+        reviewers.length === count &&
+        reviewers.every((name) => existsSync(join(parent, name, "ready")))
+      )
+        return;
+      await Bun.sleep(20);
+    }
+    throw Error("missing review requests");
+  }
+  return { proc, waitForRequests };
+}
+
+test("pause interrupts both independent reviewers and resume requires new reports", async () => {
+  const p = candidate({ risk: "security" });
+  const { proc, waitForRequests } = startWaitingReview(p);
   try {
-    await waitForReviewRequests(p.tree);
+    await waitForRequests(2);
     expect(p.requests()).toHaveLength(2);
     expect(p.run("pause", p.id).code).toBe(0);
     expect(
@@ -401,13 +419,9 @@ test("pause interrupts both independent reviewers and resume requires new report
 test("a lost review process resumes without implementation authority or stale approval", async () => {
   const p = candidate();
   expect(p.review().code).toBe(0);
-  p.codex("exec sleep 12");
-  const proc = Bun.spawn(["./loop", "review", p.id, p.target, "--supervised"], {
-    env: p.env,
-    stderr: "ignore",
-  });
+  const { proc, waitForRequests } = startWaitingReview(p);
   try {
-    await waitForReviewRequests(p.tree);
+    await waitForRequests(1);
     expect(p.run("status").out).not.toContain('"review":');
     proc.kill("SIGKILL");
     await proc.exited;
