@@ -370,17 +370,18 @@ function startWaitingReview(p: ReturnType<typeof candidate>) {
   // Preflight runs before dispatch. Keep the four-second delivery deadline
   // inside the overall test budget, starting with the first new reviewer.
   async function waitForRequests(count: number) {
-    let dispatchedAt: number | undefined;
-    while (proc.exitCode === null && proc.signalCode === null) {
+    // Bound a stalled preflight so the caller can still stop the supervisor.
+    const preflightDeadline = performance.now() + 12000;
+    let deliveryDeadline: number | undefined;
+    while (
+      proc.exitCode === null &&
+      proc.signalCode === null &&
+      performance.now() < (deliveryDeadline ?? preflightDeadline)
+    ) {
       const reviewers = readdirSync(parent).filter(
         (name) => name.startsWith("review-") && !existing.has(name),
       );
-      if (reviewers.length) dispatchedAt ??= performance.now();
-      if (
-        dispatchedAt !== undefined &&
-        performance.now() - dispatchedAt >= 4000
-      )
-        break;
+      if (reviewers.length) deliveryDeadline ??= performance.now() + 4000;
       if (
         reviewers.length === count &&
         reviewers.every((name) => existsSync(join(parent, name, "ready")))
