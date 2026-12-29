@@ -1,3 +1,4 @@
+import { retire } from "./retirement";
 import { api, githubFields, TrackerUnavailable } from "./github";
 import { report } from "./report";
 import { publish } from "./publication";
@@ -259,8 +260,10 @@ function verifyIssue(
   };
 }
 
-function grants(runner = import.meta.dir) {
-  const path = join(directory, "policy.json");
+function grants(
+  runner = import.meta.dir,
+  path = join(directory, "policy.json"),
+) {
   const info = lstatSync(path);
   if (
     !info.isFile() ||
@@ -310,6 +313,10 @@ function grants(runner = import.meta.dir) {
       readFileSync(join(runner, "handoff.ts"), "utf8"),
       readFileSync(join(runner, "mission.ts"), "utf8"),
       readFileSync(join(runner, "worktree.ts"), "utf8"),
+      ...(runner === import.meta.dir ||
+      lstatSync(join(runner, "retirement.ts"), { throwIfNoEntry: false })
+        ? [readFileSync(join(runner, "retirement.ts"), "utf8")]
+        : []),
     ]),
   };
 }
@@ -642,6 +649,7 @@ async function runOperation(db: Database, args: string[]) {
     if (
       action === "unknown" ||
       command === "diagnose" ||
+      action === "retire" ||
       !target ||
       issueArgument !== record.id
     )
@@ -1060,10 +1068,10 @@ function completed(path: string, id: string) {
     )
   )
     throw Error();
-  return { record, integration: checkpoint.integration };
+  return { record, integration: checkpoint.integration, checkpoint };
 }
 
-function archive(id: string) {
+function archive(id: string, target?: string) {
   guard();
   if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined || damaged())
     throw Error();
@@ -1133,7 +1141,134 @@ function archive(id: string) {
     guard();
     if (item.path === item.src) renameSync(item.src, item.dest);
   }
-  return { id, state: "archived" };
+  return archived(id, target);
+}
+
+function archived(id: string, input?: string) {
+  const result = { id, state: "archived" };
+  const folder = join(directory, "completed-" + z.uuid().parse(id));
+  const path = join(folder, "mission.sqlite");
+  const policy = join(folder, "policy.json");
+  const recovery = join(folder, "recovery.sqlite");
+  function archiveIdentity() {
+    return [folder, path, policy, recovery].map((name) => {
+      const info = lstatSync(name, { bigint: true });
+      if (
+        realpathSync(name) !== name ||
+        info.uid !== BigInt(process.getuid?.() ?? -1) ||
+        (info.mode & 0o077n) !== 0n ||
+        (name === folder
+          ? !info.isDirectory()
+          : !info.isFile() || info.nlink !== 1n)
+      )
+        throw Error();
+      return [info.dev, info.ino, info.birthtimeNs].map(String);
+    });
+  }
+  const { record, integration, checkpoint } = completed(path, id);
+  try {
+    const identity = hash(archiveIdentity());
+    function validateArchive() {
+      if (hash(archiveIdentity()) !== identity) throw Error();
+      guard();
+      if (
+        process.env["MELIAN_LOOP_READ_ONLY"] !== undefined ||
+        lstatSync(file, { throwIfNoEntry: false })
+      )
+        throw Error();
+      const control = join(directory, "control.sqlite");
+      const info = lstatSync(control);
+      const archiveInfo = lstatSync(folder);
+      if (
+        !info.isFile() ||
+        info.nlink !== 1 ||
+        info.uid !== process.getuid?.() ||
+        realpathSync(control) !== control ||
+        !archiveInfo.isDirectory() ||
+        archiveInfo.uid !== process.getuid?.() ||
+        archiveInfo.mode & 0o077 ||
+        realpathSync(folder) !== folder
+      )
+        throw Error();
+      using controlDb = new Database(control, { readonly: true });
+      integrity(controlDb);
+      const current = completed(path, id);
+      if (
+        hash(current.record) !== hash(record) ||
+        hash(current.checkpoint) !== hash(checkpoint)
+      )
+        throw Error();
+      const snapshot = latestBackup(recovery);
+      const bytes = readFileSync(policy, "utf8");
+      using db = new Database(path, { readonly: true });
+      const history = audit(db);
+      const intent = history.at(-1);
+      using copy = Database.deserialize(snapshot.data, true);
+      const backup = load(copy);
+      if (
+        backup.phase !== "prepared" ||
+        held(copy) ||
+        hash(backup.record) !== hash(record) ||
+        hash(progress(copy)) !== hash(checkpoint) ||
+        hash(audit(copy)) !== hash(history)
+      )
+        throw Error();
+      if (
+        !snapshot.current ||
+        snapshot.id !== id ||
+        intent?.operation !== "archive" ||
+        intent.outcome !== "archiving" ||
+        intent.evidence !== hash(bytes)
+      )
+        throw Error();
+      return z
+        .object({ permissions: z.array(operation).optional() })
+        .parse(JSON.parse(bytes));
+    }
+    const authority = validateArchive();
+    using lock = workerLock();
+    if (!authority.permissions?.includes("retire"))
+      return {
+        ...result,
+        retirement: { state: "retained", reason: "permission-required" },
+      };
+    if (!input)
+      return {
+        ...result,
+        retirement: { state: "pending", reason: "target-required" },
+      };
+    const target = verifyTarget(input);
+    function authorize() {
+      if (!validateArchive().permissions?.includes("retire")) throw Error();
+      const approved = grants(import.meta.dir, policy);
+      if (
+        approved.policy !== record.policy ||
+        approved.account !== record.account ||
+        approved.scope.issue !== record.issue ||
+        approved.scope.parent !== record.parent ||
+        verifyTarget(target) !== target ||
+        hash(target) !== record.target
+      )
+        throw Error();
+      verifyIdentity(record.account);
+    }
+    return {
+      ...result,
+      retirement: retire(
+        target,
+        folder,
+        record,
+        checkpoint,
+        integration,
+        authorize,
+      ),
+    };
+  } catch {
+    return {
+      ...result,
+      retirement: { state: "pending", reason: "verify-control-and-archive" },
+    };
+  }
 }
 
 function initializeMission(
@@ -1406,13 +1541,12 @@ async function main() {
       return { state: "reactivated" };
     });
   }
-  if (
-    existing &&
-    command === "archive" &&
-    issueArgument &&
-    target === undefined
-  )
-    return exclusive(() => archive(issueArgument));
+  if (command === "archive" && issueArgument && rest.length === 0)
+    return exclusive(() =>
+      existing
+        ? archive(issueArgument, target)
+        : archived(issueArgument, target),
+    );
   if (existing && command === "restart" && issueArgument && target)
     return exclusive(() => restart(issueArgument, target, rest));
   if (existing && issueArgument) {

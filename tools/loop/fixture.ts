@@ -261,6 +261,18 @@ case " $* " in
  ${shellGit} "$@"
  test ! -f "$HOME/interrupt-commit" || kill -KILL "$PPID"
  exit 0;;
+*" branch -d -- "*)
+  ${shellGit} "$@" || exit $?
+  test ! -f "$HOME/interrupt-branch" || kill -KILL "$PPID"
+  exit 0;;
+*" worktree remove "*)
+  test ! -f "$HOME/refuse-retirement" || exit 1
+  ${shellGit} "$@" || exit $?
+  test ! -f "$HOME/interrupt-retirement" || kill -KILL "$PPID"
+  case "$*" in
+    */integrated) test ! -f "$HOME/interrupt-before-branch" || kill -KILL "$PPID" ;;
+  esac
+  exit 0;;
 *" worktree add "*)
  ${shellGit} "$@"
  test ! -f "$HOME/interrupt-tree" || kill -KILL "$PPID"

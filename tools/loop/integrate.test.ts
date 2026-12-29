@@ -15,7 +15,7 @@ import {
 import { join } from "node:path";
 import { candidate, passing } from "./candidate";
 
-function ready(script = passing, hosted = false) {
+function ready(script = passing, hosted = false, retirement = true) {
   const p = candidate({}, script, undefined, false, false, 60, [
     "claim",
     "implement",
@@ -23,6 +23,7 @@ function ready(script = passing, hosted = false) {
     "review",
     "publish",
     "integrate",
+    ...(retirement ? ["retire"] : []),
   ]);
   expect(p.review().code).toBe(0);
   if (hosted) {
@@ -567,4 +568,348 @@ test("partial and changed green inventories after closure require operator revie
     integration: { stage: "done", ci: { result: "unverified" } },
   });
   expect(p.calls()).not.toContain("state=open");
+}, 60000);
+
+test("archiving a verified mission retires its worktrees and local branch", () => {
+  const p = ready();
+  const branch = p.git(p.tree, "branch", "--show-current").trim();
+  expect(branch).not.toBe("");
+  p.approve();
+  const archived = p.run("archive", p.id, p.target);
+  expect(archived.code).toBe(0);
+  expect(JSON.parse(archived.out)).toMatchObject({
+    state: "archived",
+    retirement: {
+      state: "removed",
+      resources: [
+        { name: "candidate", state: "removed" },
+        { name: "integrated", state: "removed" },
+        { name: "recheck", state: "absent" },
+        { name: "branch", state: "removed" },
+      ],
+    },
+  });
+  const registered = p.git(p.target, "worktree", "list", "--porcelain");
+  expect(registered).not.toContain(`worktree ${p.tree}\n`);
+  expect(registered).not.toContain(
+    `worktree ${join(p.tree, "..", "integrated")}\n`,
+  );
+  expect(p.git(p.target, "branch", "--list", branch).trim()).toBe("");
+  p.git(p.target, "branch", branch, p.head);
+  const repeated = p.run("archive", p.id, p.target);
+  expect(repeated.code).toBe(0);
+  expect(JSON.parse(repeated.out)).toEqual(JSON.parse(archived.out));
+  expect(p.git(p.target, "rev-parse", branch)).toBe(p.head);
+}, 60000);
+
+test("resuming interrupted retirement preserves a replacement branch at the same commit", () => {
+  const p = ready();
+  const branch = p.git(p.tree, "branch", "--show-current").trim();
+  const head = p.git(p.tree, "rev-parse", "HEAD").trim();
+  p.approve();
+  p.signal("interrupt-retirement");
+  p.run("archive", p.id, p.target);
+  expect(p.git(p.target, "worktree", "list", "--porcelain")).not.toContain(
+    `worktree ${p.tree}\n`,
+  );
+  renameSync(join(p.home, "interrupt-retirement"), join(p.home, "interrupted"));
+  p.git(p.target, "branch", "-m", branch, "saved-mission");
+  p.git(p.target, "branch", branch, head);
+  const resumed = p.run("archive", p.id, p.target);
+  expect(resumed.code).toBe(0);
+  expect(JSON.parse(resumed.out)).toMatchObject({
+    state: "archived",
+    retirement: {
+      state: "retained",
+      reason: "verify-ownership-and-local-work",
+    },
+  });
+  expect(p.git(p.target, "branch", "--list", branch).trim()).toBe(branch);
+  expect(p.git(p.target, "rev-parse", "saved-mission").trim()).toBe(head);
+}, 60000);
+
+test("retirement does not retry a refused removal after the refusal disappears", () => {
+  const p = ready();
+  const branch = p.git(p.tree, "branch", "--show-current");
+  p.approve();
+  p.signal("refuse-retirement");
+  const refused = p.run("archive", p.id, p.target);
+  expect(refused.code).toBe(0);
+  expect(JSON.parse(refused.out)).toMatchObject({
+    state: "archived",
+    retirement: { state: "retained", reason: "git-refused" },
+  });
+  renameSync(join(p.home, "refuse-retirement"), join(p.home, "refused"));
+  const repeated = p.run("archive", p.id, p.target);
+  expect(JSON.parse(repeated.out)).toMatchObject({
+    retirement: { state: "retained", reason: "previous-refusal" },
+  });
+  expect(p.git(p.tree, "branch", "--show-current")).toBe(branch);
+  expect(p.git(p.target, "rev-parse", branch)).toBe(p.head);
+}, 60000);
+
+test("retirement resumes after removal without touching a detached peer", () => {
+  const p = ready();
+  const peer = join(p.home, "peer");
+  const branch = p.git(p.tree, "branch", "--show-current");
+  p.approve();
+  p.git(p.target, "worktree", "add", "--detach", peer, p.head);
+  const writes = p.calls().match(/ (POST|PATCH|PUT) /g) ?? [];
+  p.git(
+    p.remote,
+    "-c",
+    "user.name=Other",
+    "-c",
+    "user.email=other@ci.example",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "followup",
+  );
+  writeFileSync(
+    join(p.home, "branch"),
+    JSON.stringify({
+      name: "develop",
+      commit: { sha: p.git(p.remote, "rev-parse", "develop") },
+    }),
+  );
+  p.signal("interrupt-retirement");
+  p.run("archive", p.id, p.target);
+  expect(p.git(p.target, "worktree", "list", "--porcelain")).not.toContain(
+    `worktree ${p.tree}\n`,
+  );
+  renameSync(join(p.home, "interrupt-retirement"), join(p.home, "interrupted"));
+  const resumed = p.run("archive", p.id, p.target);
+  expect(resumed.code).toBe(0);
+  expect(JSON.parse(resumed.out)).toMatchObject({
+    state: "archived",
+    retirement: { state: "removed", reason: "complete" },
+  });
+  expect(p.git(peer, "rev-parse", "HEAD")).toBe(p.head);
+  expect(p.calls().match(/ (POST|PATCH|PUT) /g) ?? []).toEqual(writes);
+  expect(p.git(p.target, "branch", "--list", branch)).toBe("");
+}, 60000);
+
+test("archive without a retirement grant leaves the exact checkout usable", () => {
+  const p = ready(passing, false, false);
+  p.approve();
+  const archived = p.run("archive", p.id, p.target);
+  expect(archived.code).toBe(0);
+  expect(JSON.parse(archived.out)).toMatchObject({
+    state: "archived",
+    retirement: { state: "retained", reason: "permission-required" },
+  });
+  expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.head);
+}, 60000);
+
+test("a missing target and unavailable origin defer cleanup, then ignored dependency lookalikes block it", () => {
+  const p = ready();
+  p.approve();
+  const archived = p.run("archive", p.id);
+  expect(archived.code).toBe(0);
+  expect(JSON.parse(archived.out)).toMatchObject({
+    retirement: { state: "pending", reason: "target-required" },
+  });
+  p.signal("fail-fetch");
+  const offline = p.run("archive", p.id, p.target);
+  expect(JSON.parse(offline.out)).toMatchObject({
+    retirement: { state: "pending", reason: "verify-remote-integration" },
+  });
+  expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.head);
+  renameSync(join(p.home, "fail-fetch"), join(p.home, "fetch-restored"));
+  const dependency = join(p.tree, "node_modules", "synthetic");
+  mkdirSync(dependency, { recursive: true });
+  const sentinel = join(dependency, "index.js");
+  writeFileSync(sentinel, "locally edited");
+  appendFileSync(
+    join(p.target, ".git", "info", "exclude"),
+    "\nnode_modules/\n",
+  );
+  expect(p.git(p.tree, "status", "--porcelain")).toBe("");
+  const retained = p.run("archive", p.id, p.target);
+  expect(JSON.parse(retained.out)).toMatchObject({
+    retirement: {
+      state: "retained",
+      reason: "verify-ownership-and-local-work",
+    },
+  });
+  expect(readFileSync(sentinel, "utf8")).toBe("locally edited");
+  expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.head);
+}, 60000);
+
+test("a Git operation in the primary checkout preserves every mission resource", () => {
+  const p = ready();
+  p.approve();
+  const lock = join(p.target, ".git", "index.lock");
+  writeFileSync(lock, "busy");
+  const archived = p.run("archive", p.id, p.target);
+  expect(archived.code).toBe(0);
+  expect(JSON.parse(archived.out)).toMatchObject({
+    retirement: {
+      state: "retained",
+      reason: "verify-ownership-and-local-work",
+    },
+  });
+  expect(readFileSync(lock, "utf8")).toBe("busy");
+  expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.head);
+  expect(
+    p.git(join(p.tree, "..", "integrated"), "rev-parse", "--show-toplevel"),
+  ).toBe(join(p.tree, "..", "integrated"));
+}, 60000);
+
+test("a protected branch remains retained when its rule later disappears", () => {
+  const p = ready();
+  const branch = p.git(p.tree, "branch", "--show-current");
+  p.approve();
+  p.signal("protected");
+  const denied = p.run("archive", p.id, p.target);
+  expect(denied.code).toBe(0);
+  expect(JSON.parse(denied.out)).toMatchObject({
+    state: "archived",
+    retirement: { state: "retained", reason: "verify-branch-protection" },
+  });
+  renameSync(join(p.home, "protected"), join(p.home, "unprotected"));
+  const repeated = p.run("archive", p.id, p.target);
+  expect(JSON.parse(repeated.out)).toMatchObject({
+    retirement: { state: "retained", reason: "previous-refusal" },
+  });
+  expect(p.git(p.tree, "branch", "--show-current")).toBe(branch);
+  expect(p.git(p.target, "rev-parse", branch)).toBe(p.head);
+}, 60000);
+
+test("a same-revision replacement checkout never inherits the creation receipt", () => {
+  const p = ready();
+  const branch = p.git(p.tree, "branch", "--show-current");
+  p.approve();
+  p.git(p.target, "worktree", "remove", "--", p.tree);
+  p.git(p.target, "worktree", "add", p.tree, branch);
+  const archived = p.run("archive", p.id, p.target);
+  expect(archived.code).toBe(0);
+  expect(JSON.parse(archived.out)).toMatchObject({
+    retirement: {
+      state: "retained",
+      reason: "verify-ownership-and-local-work",
+    },
+  });
+  expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.head);
+}, 60000);
+
+test("hidden edits in a detached checkout preserve the whole mission", () => {
+  const p = ready();
+  p.approve();
+  const integrated = join(p.tree, "..", "integrated");
+  p.git(integrated, "update-index", "--assume-unchanged", "base");
+  writeFileSync(join(integrated, "base"), "locally edited");
+  expect(p.git(integrated, "status", "--porcelain")).toBe("");
+  const archived = p.run("archive", p.id, p.target);
+  expect(archived.code).toBe(0);
+  expect(JSON.parse(archived.out)).toMatchObject({
+    retirement: {
+      state: "retained",
+      reason: "verify-ownership-and-local-work",
+    },
+  });
+  expect(readFileSync(join(integrated, "base"), "utf8")).toBe("locally edited");
+  expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.head);
+}, 60000);
+
+for (const interruption of ["interrupt-before-branch", "interrupt-branch"]) {
+  test(`archive reconciles ${interruption} without replaying publication`, () => {
+    const p = ready();
+    const branch = p.git(p.tree, "branch", "--show-current");
+    p.approve();
+    const writes = p.calls().match(/ (POST|PATCH|PUT) /g) ?? [];
+    p.signal(interruption);
+    const stopped = p.run("archive", p.id, p.target);
+    expect(stopped.code).not.toBe(0);
+    const registrations = p.git(p.target, "worktree", "list", "--porcelain");
+    expect(registrations).not.toContain(`worktree ${p.tree}\n`);
+    expect(registrations).not.toContain(
+      `worktree ${join(p.tree, "..", "integrated")}\n`,
+    );
+    expect(p.git(p.target, "branch", "--list", branch)).toBe(
+      interruption === "interrupt-before-branch" ? branch : "",
+    );
+    renameSync(join(p.home, interruption), join(p.home, "interrupted"));
+    const resumed = p.run("archive", p.id, p.target);
+    expect(resumed.code).toBe(0);
+    expect(JSON.parse(resumed.out)).toMatchObject({
+      state: "archived",
+      retirement: { state: "removed", reason: "complete" },
+    });
+    expect(p.git(p.target, "branch", "--list", branch)).toBe("");
+    expect(p.calls().match(/ (POST|PATCH|PUT) /g) ?? []).toEqual(writes);
+  }, 60000);
+}
+
+test("an unavailable archived backup defers retirement without losing completion", () => {
+  const p = ready();
+  p.approve();
+  expect(p.run("archive", p.id).code).toBe(0);
+  const folder = join(p.state, "completed-" + p.id);
+  const backup = join(folder, "recovery.sqlite");
+  const saved = join(folder, "saved.sqlite");
+  renameSync(backup, saved);
+  const deferred = p.run("archive", p.id, p.target);
+  expect(deferred.code).toBe(0);
+  expect(JSON.parse(deferred.out)).toMatchObject({
+    state: "archived",
+    retirement: { state: "pending", reason: "verify-control-and-archive" },
+  });
+  expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.head);
+  renameSync(saved, backup);
+  const resumed = p.run("archive", p.id, p.target);
+  expect(JSON.parse(resumed.out)).toMatchObject({
+    state: "archived",
+    retirement: { state: "removed", reason: "complete" },
+  });
+}, 60000);
+
+test("retirement preserves a clean mission branch with a new unpublished tip", () => {
+  const p = ready();
+  p.approve();
+  p.git(
+    p.tree,
+    "-c",
+    "user.name=Local",
+    "-c",
+    "user.email=local@ci.example",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "unpublished",
+  );
+  const changed = p.git(p.tree, "rev-parse", "HEAD");
+  expect(changed).not.toBe(p.head);
+  const archived = p.run("archive", p.id, p.target);
+  expect(JSON.parse(archived.out)).toMatchObject({
+    retirement: {
+      state: "retained",
+      reason: "verify-ownership-and-local-work",
+    },
+  });
+  expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(changed);
+}, 60000);
+
+test("a locked mission checkout keeps staged and untracked work", () => {
+  const p = ready();
+  p.approve();
+  p.git(p.target, "worktree", "lock", p.tree);
+  writeFileSync(join(p.tree, "base"), "staged edit");
+  p.git(p.tree, "add", "--", "base");
+  writeFileSync(join(p.tree, "local.txt"), "untracked edit");
+  const archived = p.run("archive", p.id, p.target);
+  expect(JSON.parse(archived.out)).toMatchObject({
+    retirement: {
+      state: "retained",
+      reason: "verify-ownership-and-local-work",
+    },
+  });
+  expect(p.git(p.tree, "show", ":base")).toBe("staged edit");
+  expect(readFileSync(join(p.tree, "local.txt"), "utf8")).toBe(
+    "untracked edit",
+  );
+  expect(p.git(p.target, "worktree", "list", "--porcelain")).toContain(
+    "locked",
+  );
 }, 60000);

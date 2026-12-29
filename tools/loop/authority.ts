@@ -215,6 +215,7 @@ export const operation = z.enum([
   "review",
   "publish",
   "integrate",
+  "retire",
 ]);
 const sha = z.string().regex(/^[0-9a-f]{40}$/);
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
