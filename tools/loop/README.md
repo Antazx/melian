@@ -79,12 +79,64 @@ under [ADR 0005](../../docs/adr/0005-verify-ticket-completion.md).
 Changed dependencies, missing proof or a reopened issue block work.
 
 Once status shows `complete`, retain the final report and run
-`./loop archive MISSION_UUID`. The exclusive operation moves the private
-policy, recovery snapshots and mission database into `completed-MISSION_UUID`.
-It leaves the project incident controls and archive store in place. Never
-overwrite an active policy. If interrupted, rerun the same archive command.
-The runner checks the recorded policy digest and backup identity before
-finishing pending moves. Provision the next reviewed policy after archive.
+`./loop archive MISSION_UUID /absolute/path/to/primary-checkout`. The exclusive
+operation moves the private policy, recovery snapshots and mission database
+into `completed-MISSION_UUID`, moving the database last. The project incident
+controls and evidence for later prerequisite checks remain in place. Never
+overwrite an active policy.
+
+### Automatic retirement after archive
+
+Only a reviewed policy with the explicit `retire` permission authorizes
+retirement. It is not a standalone command. Use the reviewed runner that
+completed the mission and the original primary checkout. The stored target
+digest alone cannot locate or authorize a checkout. `./loop archive MISSION_UUID`
+still archives without a checkout. It leaves authorized retirement pending.
+Legacy archives without a grant or creation receipts remain usable as evidence.
+
+The runner checks the archived policy, recovery snapshot, completion record,
+operator, closed issue, merged PR, exact merge parents and tree, branch rules
+and a fresh fetch of `origin/develop`. Later commits on `develop` are allowed
+if the recorded merge remains an ancestor. Before each removal it checks
+ownership, worktree registration, revisions, locks and local files. It removes
+only the mission checkout and its recorded detached `integrated` and optional
+`recheck` checkouts. It then asks Git to delete the exact integrated local
+mission branch with `branch -d`. It never forces removal, changes the primary
+checkout, deletes a remote branch or searches for unrelated worktrees to remove.
+
+The isolated worker installs dependencies outside these checkouts. A tracked
+dependency must match its reviewed Git blob and mode, just like any other
+tracked file. There is no provenance for a local dependency installation.
+Untracked or ignored files, including `node_modules`, modified files, links,
+nested repositories and unexpected directories require retention. Preserve
+them for inspection. Do not delete files to make a check pass.
+
+Read `state: archived` separately from `retirement`. Resource states distinguish
+`removed`, `absent`, `retained` and `pending`. An absent optional checkout was
+never created. A completed journal describes the original resources even if
+their names have since been reused.
+
+- For `target-required`, supply the original primary checkout. For pending
+  verification, check the incident controls, worker lock, approved runner,
+  account and origin availability before retrying.
+- For a refusal or ownership mismatch, inspect the retained resources and
+  preserve local work. A recorded refusal is terminal. Rerunning archive does
+  not retry a refused deletion. Missing permission requires a separate review.
+- After interruption, rerun the same archive command before provisioning a
+  new policy. The runner finishes pending archive moves by identity, reconciles
+  recorded removals and checks the remaining resources again. An unresolved
+  removal intent with a present resource requires manual inspection. Recovery
+  never republishes, merges or closes the issue again. `./loop recover UUID`
+  is for a damaged active mission, not archived retirement.
+
+Provision the next reviewed policy after archive. Keep the private archive,
+creation receipts and journal with the project controls. The offline
+`/bin/sh ./verify-retirement.sh BASE_SHA CANDIDATE_SHA` checks closure
+validation, filesystem inventory and interruption decisions in scratch
+storage. Run the native integration and recovery tests separately for actual
+Git registration, authorization, remote evidence, branch deletion and
+interruption behavior.
+
 For the synthetic filter use `verify-filter.sh` for criteria 1–4 with the
 pinned Bun, TypeScript, Bun and Node types, bun-types, undici-types and Zod
 archives. It provisions the subset in scratch, checks types, runs the

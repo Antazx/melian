@@ -16,6 +16,7 @@ import {
 import { reviewPolicy, verifyContents, validate } from "./review";
 import {
   destination,
+  recordOwnership,
   git,
   runCommand,
   verifyTree,
@@ -46,7 +47,7 @@ type Ready = Extract<Publication, { stage: "ready" | "marking" }>;
 const repo = "repos/" + project.repository;
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 
-function pull(ctx: Pick<Context, "record">, pr: Ready) {
+export function pull(ctx: Pick<Context, "record">, pr: Ready) {
   const raw = api(repo + "/pulls/" + pr.number);
   const observed = githubFields({
     merged: z.boolean(),
@@ -149,7 +150,7 @@ function merge(ctx: Context, pr: Ready) {
   ).sha;
 }
 
-function ready(ctx: Pick<Context, "current">) {
+export function ready(ctx: Pick<Context, "current">) {
   const { current } = ctx;
   const pr = current.publication;
   if (
@@ -307,8 +308,10 @@ async function checkMerge(
     [record.revision, current.candidate, current.tree].join(" ")
   )
     throw Error();
-  if (!lstatSync(path, { throwIfNoEntry: false }))
+  if (!lstatSync(path, { throwIfNoEntry: false })) {
     writeGit(target, "worktree", "add", "--detach", path, revision);
+    recordOwnership(target, path);
+  }
   function clean() {
     verifyTree(target, path, null, revision);
     verifyContents(path, revision);
