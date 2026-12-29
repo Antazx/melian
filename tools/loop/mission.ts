@@ -1,4 +1,4 @@
-import { retire } from "./retirement";
+import { retire, retirementReport, type RetirementReport } from "./retirement";
 import { api, githubFields, TrackerUnavailable } from "./github";
 import { report } from "./report";
 import { publish } from "./publication";
@@ -1144,8 +1144,15 @@ function archive(id: string, target?: string) {
   return archived(id, target);
 }
 
-function archived(id: string, input?: string) {
-  const result = { id, state: "archived" };
+function archived(
+  id: string,
+  input?: string,
+): {
+  id: string;
+  state: "archived";
+  retirement: RetirementReport;
+} {
+  const result: { id: string; state: "archived" } = { id, state: "archived" };
   const folder = join(directory, "completed-" + z.uuid().parse(id));
   const path = join(folder, "mission.sqlite");
   const policy = join(folder, "policy.json");
@@ -1230,15 +1237,22 @@ function archived(id: string, input?: string) {
     if (!authority.permissions?.includes("retire"))
       return {
         ...result,
-        retirement: { state: "retained", reason: "permission-required" },
+        retirement: retirementReport(folder, id, {
+          state: "retained",
+          reason: "permission-required",
+        }),
       };
     if (!input)
       return {
         ...result,
-        retirement: { state: "pending", reason: "target-required" },
+        retirement: retirementReport(folder, id, {
+          state: "pending",
+          reason: "target-required",
+        }),
       };
     const target = verifyTarget(input);
     function authorize() {
+      if (!lock.inTransaction) throw Error();
       if (!validateArchive().permissions?.includes("retire")) throw Error();
       const approved = grants(import.meta.dir, policy);
       if (
@@ -1266,7 +1280,10 @@ function archived(id: string, input?: string) {
   } catch {
     return {
       ...result,
-      retirement: { state: "pending", reason: "verify-control-and-archive" },
+      retirement: retirementReport(folder, id, {
+        state: "pending",
+        reason: "verify-control-and-archive",
+      }),
     };
   }
 }

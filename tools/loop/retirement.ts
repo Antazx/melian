@@ -30,6 +30,125 @@ type RecordData = Parameters<typeof pull>[0]["record"];
 type Current = Parameters<typeof ready>[0]["current"];
 type Done = Extract<NonNullable<Current["integration"]>, { stage: "done" }>;
 
+const resourceNames = z.enum([
+  "candidate",
+  "integrated",
+  "recheck",
+  "branch",
+]).options;
+type ResourceName = (typeof resourceNames)[number];
+type Decision =
+  | { state: "removed"; reason: "complete" }
+  | {
+      state: "pending";
+      reason:
+        | "target-required"
+        | "verify-control-and-archive"
+        | "verify-authorization"
+        | "verify-remote-integration";
+    }
+  | {
+      state: "retained";
+      reason:
+        | "permission-required"
+        | "previous-refusal"
+        | "verify-ownership"
+        | "verify-ownership-and-local-work"
+        | "verify-branch-protection"
+        | "git-refused";
+    };
+type Failure = Exclude<
+  Decision["reason"],
+  | "complete"
+  | "target-required"
+  | "verify-control-and-archive"
+  | "permission-required"
+  | "previous-refusal"
+>;
+type ResourceState = Decision["state"] | "absent";
+export type RetirementReport = Decision & {
+  resources: { name: ResourceName; state: ResourceState }[];
+};
+
+function failure(reason: Failure): Decision {
+  if (
+    reason === "verify-authorization" ||
+    reason === "verify-remote-integration"
+  )
+    return { state: "pending", reason };
+  return { state: "retained", reason };
+}
+
+function exists(name: string) {
+  return Boolean(lstatSync(name, { throwIfNoEntry: false }));
+}
+
+function journal(folder: string, id: string) {
+  function marked(name: string, state: string) {
+    const file = join(folder, `${name}.${state}`);
+    if (!exists(file)) return false;
+    const info = lstatSync(file);
+    if (
+      !info.isFile() ||
+      info.nlink !== 1 ||
+      info.uid !== process.getuid?.() ||
+      info.mode & 0o077 ||
+      realpathSync(file) !== file ||
+      readFileSync(file, "utf8") !== id
+    )
+      throw Error();
+    return true;
+  }
+  function mark(name: string, state: string) {
+    guard();
+    writeFileSync(join(folder, `${name}.${state}`), id, {
+      flag: "wx",
+      mode: 0o600,
+      flush: true,
+    });
+    syncDirectory(folder);
+  }
+  return { marked, mark };
+}
+
+export function retirementReport(
+  folder: string,
+  id: string,
+  decision: Decision,
+): RetirementReport {
+  const { marked } = journal(folder, id);
+  try {
+    const info = lstatSync(folder);
+    if (
+      !info.isDirectory() ||
+      info.uid !== process.getuid?.() ||
+      info.mode & 0o077 ||
+      realpathSync(folder) !== folder
+    )
+      throw Error();
+    const resources = resourceNames.map(
+      (name): RetirementReport["resources"][number] => {
+        const intent = marked(name, "removing");
+        const removed = marked(name, "removed");
+        const absent = marked(name, "absent");
+        if ((removed && !intent) || (absent && (intent || name !== "recheck")))
+          throw Error();
+        if (removed) return { name, state: "removed" };
+        if (absent) return { name, state: "absent" };
+        if (decision.state === "removed") throw Error();
+        return { name, state: decision.state };
+      },
+    );
+    return { ...decision, resources };
+  } catch {
+    return {
+      state: "pending",
+      reason: "verify-control-and-archive",
+      resources: resourceNames.map((name) => ({ name, state: "pending" })),
+    };
+  }
+}
+
 function verifyFiles(path: string, revision: string) {
   verifyContents(path, revision);
   verifyInventory(
@@ -138,7 +257,7 @@ export function retire(
   current: Current,
   done: Done,
   authorize: () => void,
-) {
+): RetirementReport {
   const { path, branch } = destination(record.id);
   const ref = `refs/heads/${branch}`;
   const base = `refs/remotes/origin/${project.base}`;
@@ -198,46 +317,14 @@ export function retire(
       revision: merged,
     },
   ];
-  const names = [...resources.map((item) => item.name), "branch"];
-  const exists = (name: string) =>
-    Boolean(lstatSync(name, { throwIfNoEntry: false }));
-  function marker(name: string, state: string) {
-    return join(folder, `${name}.${state}`);
+  const { marked, mark } = journal(folder, record.id);
+  function report(decision: Decision): RetirementReport {
+    return retirementReport(folder, record.id, decision);
   }
-  function marked(name: string, state: string) {
-    const file = marker(name, state);
-    if (!exists(file)) return false;
-    const info = lstatSync(file);
-    if (
-      !info.isFile() ||
-      info.nlink !== 1 ||
-      info.uid !== process.getuid?.() ||
-      info.mode & 0o077 ||
-      realpathSync(file) !== file ||
-      readFileSync(file, "utf8") !== record.id
-    )
-      throw Error();
-    return true;
-  }
-  function mark(name: string, state: string) {
-    guard();
-    writeFileSync(marker(name, state), record.id, {
-      flag: "wx",
-      mode: 0o600,
-      flush: true,
-    });
-    syncDirectory(folder);
-  }
-  function report(state: string, reason: string) {
-    return {
-      state,
-      reason,
-      resources: names.map((name) => {
-        if (marked(name, "removed")) return { name, state: "removed" };
-        if (marked(name, "absent")) return { name, state: "absent" };
-        return { name, state };
-      }),
-    };
+  function verifyCheckout(item: (typeof resources)[number]) {
+    verifyOwnership(target, item.root);
+    verifyTree(target, item.root, item.ref, item.revision);
+    verifyFiles(item.root, item.revision);
   }
   function registered() {
     return git(target, "worktree", "list", "--porcelain", "-z").split("\0");
@@ -293,9 +380,7 @@ export function retire(
         )
       )
         throw Error();
-      verifyOwnership(target, item.root);
-      verifyTree(target, item.root, item.ref, item.revision);
-      verifyFiles(item.root, item.revision);
+      verifyCheckout(item);
       if (item.ref === ref) expectedCheckouts++;
     }
     if (
@@ -315,10 +400,11 @@ export function retire(
   }
 
   if (marked("retirement", "retained"))
-    return report("retained", "previous-refusal");
-  if (marked("branch", "removed")) return report("removed", "complete");
+    return report({ state: "retained", reason: "previous-refusal" });
+  if (marked("branch", "removed"))
+    return report({ state: "removed", reason: "complete" });
 
-  let reason = "verify-authorization";
+  let reason: Failure = "verify-authorization";
   try {
     authorize();
     syncDirectory(folder);
@@ -343,9 +429,9 @@ export function retire(
       "removed"
     ) {
       mark("branch", "removed");
-      return report("removed", "complete");
+      return report({ state: "removed", reason: "complete" });
     }
-    for (const name of names) {
+    for (const name of resourceNames) {
       if (marked(name, "removed") || marked(name, "absent")) continue;
       reason = "verify-remote-integration";
       const tip = evidence();
@@ -354,8 +440,9 @@ export function retire(
       reason = "verify-ownership-and-local-work";
       verifyLocal(tip);
       mark(name, "removing");
-      reason = "git-refused";
       if (name === "branch") {
+        verifyLocal(tip);
+        reason = "git-refused";
         writeGit(
           target,
           "-c",
@@ -371,20 +458,19 @@ export function retire(
       } else {
         const item = resources.find((entry) => entry.name === name);
         if (!item) throw Error();
+        // Another checkout may have changed while the remaining trees were inspected.
+        verifyCheckout(item);
+        reason = "git-refused";
         writeGit(target, "worktree", "remove", "--", item.root);
         if (exists(item.root) || registered().includes(`worktree ${item.root}`))
           throw Error();
       }
       mark(name, "removed");
     }
-    return report("removed", "complete");
+    return report({ state: "removed", reason: "complete" });
   } catch {
-    if (
-      reason === "verify-authorization" ||
-      reason === "verify-remote-integration"
-    )
-      return report("pending", reason);
-    mark("retirement", "retained");
-    return report("retained", reason);
+    const decision = failure(reason);
+    if (decision.state === "retained") mark("retirement", "retained");
+    return report(decision);
   }
 }

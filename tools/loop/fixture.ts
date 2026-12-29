@@ -26,8 +26,11 @@ function resolveGit(): string {
     .endsWith("/git")
     .parse(result.stdout.toString().trim());
 }
-const systemGit = resolveGit();
-const shellGit = Bun.$.escape(systemGit);
+let resolvedGit: string | undefined;
+function fixtureGit() {
+  resolvedGit ??= resolveGit();
+  return resolvedGit;
+}
 
 const homes: string[] = [];
 afterEach(() => {
@@ -41,6 +44,7 @@ export function fixture(
   permissions?: string[],
   scope = { issue: 3, parent: 2 },
 ) {
+  const systemGit = fixtureGit();
   const home = mkdtempSync(join(realpathSync(tmpdir()), "mission-"));
   homes.push(home);
   const target = join(home, "target");
@@ -199,6 +203,8 @@ export function pilot(
 ) {
   const { run, home, target, start, env, ticket, branch, owned, state } =
     fixture({ title }, undefined, {}, implementation, permissions);
+  const systemGit = fixtureGit();
+  const shellGit = Bun.$.escape(systemGit);
   function git(root: string, ...args: string[]) {
     const r = Bun.spawnSync([systemGit, "-C", root, ...args], {
       env: { HOME: home, PATH: "/usr/bin:/bin" },
@@ -262,13 +268,39 @@ case " $* " in
  test ! -f "$HOME/interrupt-commit" || kill -KILL "$PPID"
  exit 0;;
 *" branch -d -- "*)
+  if test -f "$HOME/before-remove-branch"; then
+    kill -KILL "$PPID"
+    exit 1
+  fi
   ${shellGit} "$@" || exit $?
   test ! -f "$HOME/interrupt-branch" || kill -KILL "$PPID"
   exit 0;;
+*" ls-files -v -z "*)
+  case "$PWD $* " in
+    *"/integrated "*)
+      if test -f "$HOME/late-ignored"; then
+        IFS= read -r candidate < "$HOME/late-ignored" || exit 1
+        if test ! -f "$candidate/late.local"; then
+          printf '%s' "pending local work" > "$candidate/late.local" || exit 1
+        fi
+      fi ;;
+  esac
+  exec ${shellGit} "$@";;
 *" worktree remove "*)
+  case "$*" in
+    */melian) resource=candidate ;;
+    */integrated) resource=integrated ;;
+    */recheck) resource=recheck ;;
+    *) resource=other ;;
+  esac
+  if test -f "$HOME/before-remove-$resource"; then
+    kill -KILL "$PPID"
+    exit 1
+  fi
   test ! -f "$HOME/refuse-retirement" || exit 1
   ${shellGit} "$@" || exit $?
   test ! -f "$HOME/interrupt-retirement" || kill -KILL "$PPID"
+  test ! -f "$HOME/after-remove-$resource" || kill -KILL "$PPID"
   case "$*" in
     */integrated) test ! -f "$HOME/interrupt-before-branch" || kill -KILL "$PPID" ;;
   esac
