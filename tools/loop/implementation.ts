@@ -422,6 +422,12 @@ const checkpoint = z
     }).success;
   });
 export type Checkpoint = z.infer<typeof checkpoint>;
+export function chargedTime(
+  current: Checkpoint | undefined,
+  record: Pick<Assignment, "replacement">,
+): number {
+  return current?.elapsedMs ?? record.replacement?.chargedMs ?? 0;
+}
 export function progress(db: Database): Checkpoint | undefined {
   if (
     !db
@@ -723,7 +729,7 @@ export function reconcileExecution(
       candidate,
       attempts: current?.attempts ?? 0,
       failures: current?.failures ?? [],
-      elapsedMs: current?.elapsedMs ?? record.replacement?.chargedMs ?? 0,
+      elapsedMs: chargedTime(current, record),
       skills: [],
       reason: "manual-changes",
       next: "operator-review",
@@ -874,7 +880,7 @@ export async function execute(
       skills: [],
       attempts: 0,
       failures: [],
-      elapsedMs: record.replacement?.chargedMs ?? 0,
+      elapsedMs: chargedTime(previous, record),
       next: "supervised-implementation" as const,
     };
     if (error instanceof TrackerUnavailable)
@@ -1067,7 +1073,7 @@ export async function execute(
     findingDigest: returnedFinding
       ? fingerprint(returnedFinding)
       : previous?.findingDigest,
-    elapsedMs: previous?.elapsedMs ?? record.replacement?.chargedMs ?? 0,
+    elapsedMs: chargedTime(previous, record),
     delegation: previous?.delegation,
     skills: diagnose ? ["diagnosing-bugs"] : [...primarySkills],
   };

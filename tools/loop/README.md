@@ -201,6 +201,8 @@ The replacement starts at `claimed` with the verified assignment and
 previously charged time. It keeps the old records and recovery snapshots
 in the existing restart transaction. Inspect status after interruption.
 If the new UUID is already present, continue with its indicated step.
+If checkout creation stopped before writing ownership receipts, preserve
+the checkout for inspection. Neither claim nor resume can adopt it.
 Never repeat the assignment. Keep the additional files with the original
 policy until archive moves them together. Reviews, publication and
 integration still require their own checks and approvals.

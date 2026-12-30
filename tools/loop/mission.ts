@@ -26,6 +26,7 @@ import {
   implementationPolicy,
   instructions,
   execute,
+  executionHistory,
   reconcileExecution,
   progress,
   savePublication,
@@ -290,6 +291,32 @@ function fileGrant(id: string) {
   return `files-${z.uuid().parse(id)}.json`;
 }
 
+// Keep the original fingerprint order so the previous runner remains verifiable.
+const runnerSources = [
+  "worker-bin/git",
+  "worker-bin/gh",
+  "report.ts",
+  "recovery.ts",
+  "implementation.ts",
+  "review.ts",
+  "github.ts",
+  "publication.ts",
+  "integration.ts",
+  "hosted.ts",
+  "authority.ts",
+  "isolation.ts",
+  "handoff.ts",
+  "mission.ts",
+  "worktree.ts",
+];
+const replacementInputs = [
+  "delivery.ts",
+  "loop",
+  "package.json",
+  "package-lock.json",
+  "tsconfig.json",
+];
+
 function grants(
   replacement?: Mission["replacement"],
   runner = import.meta.dir,
@@ -304,12 +331,15 @@ function grants(
       permissions: z.array(operation).optional(),
     })
     .parse(privateJSON(path));
+  const fileGroups: string[][] = [];
   if (replacement) {
     if (!implementation) throw Error();
+    fileGroups.push([...implementation.files]);
     for (const id of replacement.grants) {
       const additions = implementationPolicy.shape.files.parse(
         privateJSON(join(dirname(path), fileGrant(id))),
       );
+      fileGroups.push(additions);
       implementation.files.push(...additions);
     }
     const files = implementationPolicy.shape.files.parse(implementation.files);
@@ -330,25 +360,18 @@ function grants(
       requirements,
       implementation,
       permissions,
-      ...(replacement ? [replacement] : []),
+      ...(replacement
+        ? [
+            replacement,
+            fileGroups,
+            ...replacementInputs.map((name) =>
+              readFileSync(join(runner, name), "utf8"),
+            ),
+          ]
+        : []),
       instructions,
       reviewInstructions,
-      ...["git", "gh"].map((name) =>
-        readFileSync(join(runner, "worker-bin", name), "utf8"),
-      ),
-      readFileSync(join(runner, "report.ts"), "utf8"),
-      readFileSync(join(runner, "recovery.ts"), "utf8"),
-      readFileSync(join(runner, "implementation.ts"), "utf8"),
-      readFileSync(join(runner, "review.ts"), "utf8"),
-      readFileSync(join(runner, "github.ts"), "utf8"),
-      readFileSync(join(runner, "publication.ts"), "utf8"),
-      readFileSync(join(runner, "integration.ts"), "utf8"),
-      readFileSync(join(runner, "hosted.ts"), "utf8"),
-      readFileSync(join(runner, "authority.ts"), "utf8"),
-      readFileSync(join(runner, "isolation.ts"), "utf8"),
-      readFileSync(join(runner, "handoff.ts"), "utf8"),
-      readFileSync(join(runner, "mission.ts"), "utf8"),
-      readFileSync(join(runner, "worktree.ts"), "utf8"),
+      ...runnerSources.map((name) => readFileSync(join(runner, name), "utf8")),
       ...(runner === import.meta.dir ||
       lstatSync(join(runner, "retirement.ts"), { throwIfNoEntry: false })
         ? [readFileSync(join(runner, "retirement.ts"), "utf8")]
@@ -647,6 +670,7 @@ function reconcileClaim(
     save("creating", "intent"),
   );
   check(true);
+  if (record.replacement) verifyCleanOwnership(target, record);
   save("prepared", "confirmed");
   return status(record, "prepared");
 }
@@ -1032,6 +1056,7 @@ function controlMission(
           const exists = lstatSync(path, { throwIfNoEntry: false });
           if (phase === "verifying" || (phase === "creating" && exists)) {
             verifyTree(root, path, ref, record.revision);
+            if (record.replacement) verifyCleanOwnership(root, record);
             confirmed = "prepared";
           } else {
             if (exists || git(root, "for-each-ref", "--format=%(refname)", ref))
@@ -1389,12 +1414,15 @@ function extendFiles(record: Mission, chargedMs: number) {
   };
 }
 
-function verifyReplacement(target: string, record: Mission, base: string) {
+function verifyCleanOwnership(target: string, record: Mission) {
   const { path, branch } = destination(record.id);
   verifyTree(target, path, "refs/heads/" + branch, record.revision);
   verifyOwnership(target, path);
   verifyBranchOwner(target, record.id);
   verifyFiles(path, record.revision);
+}
+
+function verifyReplacement(target: string, record: Mission, base: string) {
   if (
     git(target, "rev-parse", "--verify", "refs/remotes/origin/develop") !==
       base ||
@@ -1402,21 +1430,26 @@ function verifyReplacement(target: string, record: Mission, base: string) {
   )
     throw Error();
   // Compare to fetched Git objects, never execute a file from the target.
-  const entries = git(
-    target,
-    "ls-tree",
-    "-rz",
-    base,
-    "--",
-    "tools/loop",
+  const inputs = [
+    ...[...runnerSources, "retirement.ts", ...replacementInputs].map(
+      (name) => "tools/loop/" + name,
+    ),
     "AGENTS.md",
-    ".agents/skills",
-  )
+    ...[...Object.keys(instructions), "code-review"].map(
+      (name) => ".agents/skills/" + name + "/SKILL.md",
+    ),
+  ];
+  const entries = git(target, "ls-tree", "-rz", base, "--", ...inputs)
     .split("\0")
     .filter(Boolean);
-  if (!entries.some((entry) => entry.endsWith("\ttools/loop/mission.ts")))
+  const found = new Set(entries.map((entry) => entry.split("\t")[1]));
+  if (
+    entries.length !== inputs.length ||
+    inputs.some((path) => !found.has(path))
+  )
     throw Error();
   verifyBlobs(realpathSync(join(import.meta.dir, "../..")), entries);
+  verifyCleanOwnership(target, record);
 }
 
 // Reuse the confirmed assignment only. Never transfer an edit, verdict or publication.
@@ -1435,7 +1468,7 @@ function restart(id: string, target: string, args: string[]) {
     if (
       hash(load(copy)) !== hash({ record, phase }) ||
       held(copy) !== held(db) ||
-      hash(progress(copy)) !== hash(current) ||
+      hash(executionHistory(copy)) !== hash(executionHistory(db)) ||
       hash(audit(copy)) !== hash(history)
     )
       throw Error();
@@ -1520,8 +1553,10 @@ function restart(id: string, target: string, args: string[]) {
       }) !== hash(record)
     )
       throw Error();
-    if (approval) verifyReplacement(target, record, base);
-    if (approval) verifyIdentity(record.account);
+    if (approval) {
+      verifyIdentity(record.account);
+      verifyReplacement(target, record, base);
+    }
     // Both grants must still match after the network and filesystem checks.
     verifyGrants(record, previous);
     verifyGrants(fresh);
