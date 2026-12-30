@@ -1509,7 +1509,7 @@ function restart(id: string, target: string, args: string[]) {
   try {
     const previousPath = z.string().min(1);
     const revision = z.string().regex(/^[a-f0-9]{40}$/);
-    const [, runner, base, approval, candidate] = z
+    const [mode, runner, base, approval, candidate] = z
       .union([
         z.tuple([z.literal("--approve-restart"), previousPath, revision]),
         z.tuple([z.literal("--approve-files"), previousPath, revision, digest]),
@@ -1533,7 +1533,7 @@ function restart(id: string, target: string, args: string[]) {
       !current ||
       current.publication ||
       current.integration ||
-      (args[0] !== "--approve-files" && base === record.revision)
+      (mode !== "--approve-files" && base === record.revision)
     )
       throw Error();
     const previous = realpathSync(runner);
@@ -1552,7 +1552,7 @@ function restart(id: string, target: string, args: string[]) {
       candidate ?? record.revision,
     );
     let replacement: Mission["replacement"];
-    if (candidate) {
+    if (mode === "--approve-candidate") {
       replacement = replaceCandidate(record, current);
       if (
         candidate !== current.candidate ||
@@ -1565,7 +1565,7 @@ function restart(id: string, target: string, args: string[]) {
         )
       )
         throw Error();
-      verifyUnpublished(target, old.branch);
+      verifyUnpublished(target, old.branch, candidate, base);
     } else {
       if (
         current.reason !== "scope" ||

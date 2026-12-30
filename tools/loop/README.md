@@ -216,7 +216,11 @@ checkout and failed evidence. Inspect ignored files too. Stop the mission
 with its trusted runner and verify `priorStep` with `./loop status`.
 
 Fetch `origin/develop` in the primary clone. Review a separate clean runner
-from that exact new tip. From its `tools/loop` directory, preview the policy
+from that exact new tip. Compare `AGENTS.md` and the skills included in
+the policy fingerprint with the previous runner. Stop if they changed.
+This procedure retains the approved instructions. A mismatch during
+verification can trigger the tampering stop.
+From the new runner's `tools/loop` directory, preview the policy
 with the unchanged grants and the time and attempts already spent.
 
 ```sh
@@ -234,8 +238,11 @@ fingerprint and old candidate SHA. Run from the reviewed integrated runner.
 
 The old base must be the common ancestor where the two histories split.
 Pending files, missing ownership or current backup, exhausted budgets,
-changed scope, prior publication, a remote branch or any PR for that
-branch block replacement. Inspect status after interruption. A successful
+changed scope, a publication checkpoint, a remote mission branch, a PR
+for it or an advertised ref pointing at the candidate block replacement.
+Git cannot prove that a removed ref never existed. Stop for inspection
+if there is other evidence of publication. Inspect status after interruption.
+A successful
 restart preserves the old tables and snapshots and reuses the assignment.
 Claim prepares a clean checkout at the new base. Use the prior diff only
 as a reference for a fresh supervised implementation. Revalidate, confirm

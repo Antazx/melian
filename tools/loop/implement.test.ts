@@ -601,7 +601,6 @@ function stoppedCandidate(p: ReturnType<typeof commitCandidate>) {
 test("candidate restart preserves charges and requires fresh work and review after develop advances", () => {
   const p = candidate({ risk: "permissions" });
   const { restart, elapsedMs, policy } = stoppedCandidate(p);
-  expect(restart(p.sha).code).toBe(1);
   const base = integrateRunner(p);
   expect(
     p.run("restart", p.id, p.target, "--approve-restart", import.meta.dir, base)
@@ -633,17 +632,6 @@ test("candidate restart preserves charges and requires fresh work and review aft
   expect(p.posts()).toBe(1);
   const tree = join(p.home, ".codex/worktrees", "mission-" + id, "melian");
   expect(p.git(tree, "rev-parse", "HEAD")).toBe(base);
-  expect(
-    p.run(
-      "review",
-      id,
-      p.target,
-      "--supervised",
-      "--approve-controls",
-      p.sha,
-      p.head,
-    ).code,
-  ).toBe(1);
   const fresh = commitCandidate(
     { ...p, id, tree, sha: base },
     "echo good > value.ts",
@@ -655,6 +643,9 @@ test("candidate restart preserves charges and requires fresh work and review aft
   expect(JSON.parse(fresh.review().out)).toMatchObject({
     review: { result: "protected" },
   });
+  expect(fresh.review("--approve-controls", p.sha, fresh.head).code).toBe(1);
+  expect(fresh.review("--approve-controls", base, p.head).code).toBe(1);
+  expect(fresh.review("--approve-controls", base, fresh.head).code).toBe(0);
 }, 30000);
 
 test("candidate restart retains an earlier file grant without repeating the assignment", () => {
@@ -669,6 +660,7 @@ test("candidate restart retains an earlier file grant without repeating the assi
     "echo good > value.ts; echo check > check.sh",
   );
   const { restart } = stoppedCandidate(old);
+  expect(restart(p.base).code).toBe(1);
   writeFileSync(join(p.remote, "change"), "independent fix");
   p.git(p.remote, "add", "change");
   const base = advanceDevelop(p);
@@ -700,6 +692,14 @@ test("candidate restart refuses a branch already on the remote", () => {
     id: p.id,
     reason: "stopped",
   });
+}, 20000);
+
+test("candidate restart refuses a candidate advertised under a different ref", () => {
+  const p = candidate({ risk: "permissions" });
+  const { restart } = stoppedCandidate(p);
+  const base = integrateRunner(p);
+  p.git(p.remote, "fetch", p.target, p.head + ":refs/heads/alternate");
+  expect(restart(base).code).toBe(1);
 }, 20000);
 
 test("candidate restart cannot renew an exhausted attempt budget", () => {

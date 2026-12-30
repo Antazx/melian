@@ -174,8 +174,21 @@ function pulls(branch: string) {
     .flat();
 }
 
-export function verifyUnpublished(target: string, branch: string): void {
-  if (remote(target, branch) || pulls(branch).length) throw Error();
+export function verifyUnpublished(
+  target: string,
+  branch: string,
+  candidate: string,
+  base: string,
+): void {
+  const refs = git(target, ...credentials, "ls-remote", "origin").split("\n");
+  if (!refs.includes(base + "\trefs/heads/" + project.base)) throw Error();
+  for (const line of refs) {
+    const [oid, name] = z
+      .tuple([sha, z.string().min(1)])
+      .parse(line.split("\t"));
+    if (oid === candidate || name === "refs/heads/" + branch) throw Error();
+  }
+  if (pulls(branch).length) throw Error();
 }
 
 function digest(body: string) {
@@ -293,7 +306,7 @@ export function publish(ctx: Context): Checkpoint {
         body: state.body,
         expected: state.ci.expected,
       };
-    } else verifyUnpublished(target, branch);
+    } else if (remote(target, branch) || pulls(branch).length) throw Error();
     verify();
     state = intent;
     save(state);
