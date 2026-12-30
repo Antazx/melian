@@ -1,4 +1,9 @@
-import { retire, retirementReport, type RetirementReport } from "./retirement";
+import {
+  retire,
+  retirementReport,
+  verifyFiles,
+  type RetirementReport,
+} from "./retirement";
 import { api, githubFields, TrackerUnavailable } from "./github";
 import { report } from "./report";
 import { publish } from "./publication";
@@ -9,6 +14,8 @@ import {
 } from "./integration";
 import {
   git,
+  verifyOwnership,
+  verifyBranchOwner,
   verifyTree,
   runCommand,
   fetchBase,
@@ -25,7 +32,7 @@ import {
   integrationWriter,
   integrationOutcome,
 } from "./implementation";
-import { reviewInstructions } from "./review";
+import { reviewInstructions, verifyBlobs } from "./review";
 
 import {
   protect,
@@ -102,6 +109,12 @@ const mission = z.strictObject({
   comments: digest,
   parentContext: digest,
   policy: digest,
+  replacement: z
+    .strictObject({
+      grants: z.array(z.uuid()).min(1).max(64),
+      chargedMs: z.int().nonnegative(),
+    })
+    .optional(),
   target: digest,
   state: z.literal("waiting"),
   reason: z.literal("eligible"),
@@ -260,18 +273,28 @@ function verifyIssue(
   };
 }
 
-function grants(
-  runner = import.meta.dir,
-  path = join(directory, "policy.json"),
-) {
+function privateJSON(path: string): unknown {
   const info = lstatSync(path);
   if (
     !info.isFile() ||
     info.nlink !== 1 ||
+    realpathSync(path) !== path ||
     info.uid !== process.getuid?.() ||
     (info.mode & 0o077) !== 0
   )
     throw Error();
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
+function fileGrant(id: string) {
+  return `files-${z.uuid().parse(id)}.json`;
+}
+
+function grants(
+  replacement?: Mission["replacement"],
+  runner = import.meta.dir,
+  path = join(directory, "policy.json"),
+) {
   const { account, requirements, implementation, permissions, scope } = z
     .strictObject({
       account: login,
@@ -280,7 +303,19 @@ function grants(
       implementation: implementationPolicy.optional(),
       permissions: z.array(operation).optional(),
     })
-    .parse(JSON.parse(readFileSync(path, "utf8")));
+    .parse(privateJSON(path));
+  if (replacement) {
+    if (!implementation) throw Error();
+    for (const id of replacement.grants) {
+      const additions = implementationPolicy.shape.files.parse(
+        privateJSON(join(dirname(path), fileGrant(id))),
+      );
+      implementation.files.push(...additions);
+    }
+    const files = implementationPolicy.shape.files.parse(implementation.files);
+    if (new Set(files.map((file) => file.toLowerCase())).size !== files.length)
+      throw Error();
+  }
 
   return {
     account,
@@ -295,6 +330,7 @@ function grants(
       requirements,
       implementation,
       permissions,
+      ...(replacement ? [replacement] : []),
       instructions,
       reviewInstructions,
       ...["git", "gh"].map((name) =>
@@ -323,7 +359,7 @@ function grants(
 
 function verifyGrants(record: Mission, runner = import.meta.dir) {
   try {
-    const approved = grants(runner);
+    const approved = grants(record.replacement, runner);
     if (
       approved.scope.issue === record.issue &&
       approved.scope.parent === record.parent &&
@@ -346,12 +382,14 @@ function verifyIdentity(account: string) {
 function snapshot(
   input: string,
   owner?: string,
-  id: string = crypto.randomUUID(),
+  identity?: Pick<Mission, "id" | "replacement">,
   publishing = false,
   closure?: Closure,
 ) {
   const target = verifyTarget(input);
-  const { account, requirements, implementation, policy, scope } = grants();
+  const { id = crypto.randomUUID(), replacement } = identity ?? {};
+  const { account, requirements, implementation, policy, scope } =
+    grants(replacement);
   verifyIdentity(account);
   const repo = "repos/" + project.repository;
   githubFields({ full_name: z.literal(project.repository) }).parse(api(repo));
@@ -378,6 +416,7 @@ function snapshot(
     ...context,
     target: hash(target),
     policy,
+    replacement,
     state: "waiting",
     reason: "eligible",
     next: "supervised-claim",
@@ -392,7 +431,7 @@ function observeIntegration(root: string, record: Mission, summary?: string) {
   const observed = snapshot(
     root,
     record.account,
-    record.id,
+    record,
     true,
     summary ? { summary } : {},
   );
@@ -568,7 +607,7 @@ function reconcileClaim(
     const { record: observed } = snapshot(
       target,
       owned ? record.account : undefined,
-      record.id,
+      record,
     );
     if (hash(observed) !== hash(record)) throw Error();
   }
@@ -679,7 +718,8 @@ async function runOperation(db: Database, args: string[]) {
       // runner for this call and recheck both grants before each side effect.
       originalRunner = realpathSync(previous);
       verifyGrants(record, originalRunner);
-      if (grants().policy !== approvedPolicy) throw new Denied("grant");
+      if (grants(record.replacement).policy !== approvedPolicy)
+        throw new Denied("grant");
       activeRecord = { ...record, policy: approvedPolicy };
       recordDecision(
         db,
@@ -782,7 +822,7 @@ async function runOperation(db: Database, args: string[]) {
       const observed = snapshot(
         root,
         record.account,
-        record.id,
+        record,
         action === "publish",
       );
       if (hash(observed.record) !== hash(record) || !observed.implementation)
@@ -886,7 +926,7 @@ async function runOperation(db: Database, args: string[]) {
 
 export type MissionProgress = Pick<
   ReturnType<typeof inspect>,
-  "reason" | "next"
+  "reason" | "next" | "replacement"
 >;
 
 function inspect(db: Database) {
@@ -973,7 +1013,7 @@ function controlMission(
         const observed = snapshot(
           root,
           phase === "eligible" ? undefined : record.account,
-          id,
+          record,
         );
         if (hash(observed.record) !== hash(record)) throw Error();
         if (phase === "prepared") {
@@ -1071,6 +1111,12 @@ function completed(path: string, id: string) {
   return { record, integration: checkpoint.integration, checkpoint };
 }
 
+function archiveProof(bytes: string, additions: string[]) {
+  return additions.length
+    ? hash([bytes, ...additions.map(privateJSON)])
+    : hash(bytes);
+}
+
 function archive(id: string, target?: string) {
   guard();
   if (process.env["MELIAN_LOOP_READ_ONLY"] !== undefined || damaged())
@@ -1105,7 +1151,12 @@ function archive(id: string, target?: string) {
   )
     throw Error();
   const bytes = readFileSync(policy.path, "utf8");
-  const proof = hash(bytes);
+  const additions =
+    record.replacement?.grants.map((id) => locate(fileGrant(id))) ?? [];
+  const proof = archiveProof(
+    bytes,
+    additions.map((item) => item.path),
+  );
   const intent = (() => {
     using db = new Database(file, { readonly: true });
     return audit(db).at(-1);
@@ -1137,7 +1188,12 @@ function archive(id: string, target?: string) {
   }
   if (!folder) mkdirSync(destination, { mode: 0o700 });
   // Move the live database last. A retry resolves each earlier move by identity.
-  for (const item of [policy, recovery, locate("mission.sqlite")]) {
+  for (const item of [
+    policy,
+    ...additions,
+    recovery,
+    locate("mission.sqlite"),
+  ]) {
     guard();
     if (item.path === item.src) renameSync(item.src, item.dest);
   }
@@ -1225,7 +1281,13 @@ function archived(
         snapshot.id !== id ||
         intent?.operation !== "archive" ||
         intent.outcome !== "archiving" ||
-        intent.evidence !== hash(bytes)
+        intent.evidence !==
+          archiveProof(
+            bytes,
+            record.replacement?.grants.map((id) =>
+              join(folder, fileGrant(id)),
+            ) ?? [],
+          )
       )
         throw Error();
       return z
@@ -1254,7 +1316,7 @@ function archived(
     function authorize() {
       if (!lock.inTransaction) throw Error();
       if (!validateArchive().permissions?.includes("retire")) throw Error();
-      const approved = grants(import.meta.dir, policy);
+      const approved = grants(record.replacement, import.meta.dir, policy);
       if (
         approved.policy !== record.policy ||
         approved.account !== record.account ||
@@ -1320,6 +1382,43 @@ function initializeMission(
   ]);
 }
 
+function extendFiles(record: Mission, chargedMs: number) {
+  return {
+    grants: [...(record.replacement?.grants ?? []), record.id],
+    chargedMs,
+  };
+}
+
+function verifyReplacement(target: string, record: Mission, base: string) {
+  const { path, branch } = destination(record.id);
+  verifyTree(target, path, "refs/heads/" + branch, record.revision);
+  verifyOwnership(target, path);
+  verifyBranchOwner(target, record.id);
+  verifyFiles(path, record.revision);
+  if (
+    git(target, "rev-parse", "--verify", "refs/remotes/origin/develop") !==
+      base ||
+    git(target, "merge-base", record.revision, base) !== record.revision
+  )
+    throw Error();
+  // Compare to fetched Git objects, never execute a file from the target.
+  const entries = git(
+    target,
+    "ls-tree",
+    "-rz",
+    base,
+    "--",
+    "tools/loop",
+    "AGENTS.md",
+    ".agents/skills",
+  )
+    .split("\0")
+    .filter(Boolean);
+  if (!entries.some((entry) => entry.endsWith("\ttools/loop/mission.ts")))
+    throw Error();
+  verifyBlobs(realpathSync(join(import.meta.dir, "../..")), entries);
+}
+
 // Reuse the confirmed assignment only. Never transfer an edit, verdict or publication.
 function restart(id: string, target: string, args: string[]) {
   using lock = workerLock();
@@ -1330,14 +1429,25 @@ function restart(id: string, target: string, args: string[]) {
   if (!prior.current || prior.id !== record.id) throw Error();
   // Never rotate a good snapshot with damaged live state on a denial.
   const current = progress(db);
-  audit(db);
+  const history = audit(db);
+  if (args[0] === "--approve-files") {
+    using copy = Database.deserialize(prior.data, true);
+    if (
+      hash(load(copy)) !== hash({ record, phase }) ||
+      held(copy) !== held(db) ||
+      hash(progress(copy)) !== hash(current) ||
+      hash(audit(copy)) !== hash(history)
+    )
+      throw Error();
+  }
   protect(db);
   try {
-    const [, runner, base] = z
-      .tuple([
-        z.literal("--approve-restart"),
-        z.string().min(1),
-        z.string().regex(/^[a-f0-9]{40}$/),
+    const previousPath = z.string().min(1);
+    const revision = z.string().regex(/^[a-f0-9]{40}$/);
+    const [, runner, base, approval] = z
+      .union([
+        z.tuple([z.literal("--approve-restart"), previousPath, revision]),
+        z.tuple([z.literal("--approve-files"), previousPath, revision, digest]),
       ])
       .parse(args);
     guard(true);
@@ -1355,7 +1465,7 @@ function restart(id: string, target: string, args: string[]) {
       current.review ||
       current.publication ||
       current.integration ||
-      base === record.revision
+      (!approval && base === record.revision)
     )
       throw Error();
     const previous = realpathSync(runner);
@@ -1373,21 +1483,48 @@ function restart(id: string, target: string, args: string[]) {
       "refs/heads/" + old.branch,
       record.revision,
     );
-    const fresh = snapshot(target, record.account).record;
+    const replacement = approval
+      ? extendFiles(record, current.elapsedMs)
+      : record.replacement && {
+          ...record.replacement,
+          chargedMs: current.elapsedMs,
+        };
+    if (
+      approval &&
+      (current.edits ||
+        current.startedAt !== undefined ||
+        current.evidence ||
+        current.reviewTrace ||
+        current.feedback ||
+        current.failures.length)
+    )
+      throw Error();
+    const fresh = snapshot(target, record.account, {
+      id: crypto.randomUUID(),
+      replacement,
+    }).record;
     const approved = verifyGrants(fresh);
     if (
       fresh.revision !== base ||
+      (approval &&
+        (approved.policy !== approval ||
+          !approved.implementation ||
+          current.elapsedMs >= approved.implementation.seconds * 1000)) ||
       (approved.permissions && !approved.permissions.includes("claim")) ||
       hash({
         ...fresh,
         id,
         revision: record.revision,
         policy: record.policy,
+        replacement: record.replacement,
       }) !== hash(record)
     )
       throw Error();
-    // The same protected policy must match both runners at the point of transfer.
+    if (approval) verifyReplacement(target, record, base);
+    if (approval) verifyIdentity(record.account);
+    // Both grants must still match after the network and filesystem checks.
     verifyGrants(record, previous);
+    verifyGrants(fresh);
     guard(true);
     backup(db, () => {
       if (held(db) !== "stopped" || load(db).record.id !== id) throw Error();
@@ -1482,14 +1619,25 @@ async function main() {
       return writeMission((db) => ({ ...inspect(db), ...suspended() }));
     });
   }
-  if (
-    existing &&
-    command === "fingerprint" &&
-    issueArgument &&
-    target === undefined
-  ) {
-    guard();
-    return grants(realpathSync(issueArgument)).policy;
+  if (existing && command === "fingerprint" && issueArgument) {
+    using db = new Database(file, { readonly: true });
+    const { record } = load(db);
+    if (target === undefined) {
+      guard();
+      return grants(record.replacement, realpathSync(issueArgument)).policy;
+    }
+    guard(true);
+    if (
+      target !== "--add-files" ||
+      rest.length !== 1 ||
+      rest[0] !== record.id ||
+      held(db) !== "stopped"
+    )
+      throw Error();
+    return grants(
+      extendFiles(record, progress(db)?.elapsedMs ?? 0),
+      realpathSync(issueArgument),
+    ).policy;
   }
   if (command === "status" && issueArgument === undefined) {
     const incident = suspended();

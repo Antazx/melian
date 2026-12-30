@@ -73,6 +73,7 @@ type Scope = {
   specification: string;
 };
 type Assignment = {
+  replacement?: { chargedMs: number } | undefined;
   id: string;
   account: string;
   repository: string;
@@ -722,7 +723,7 @@ export function reconcileExecution(
       candidate,
       attempts: current?.attempts ?? 0,
       failures: current?.failures ?? [],
-      elapsedMs: current?.elapsedMs ?? 0,
+      elapsedMs: current?.elapsedMs ?? record.replacement?.chargedMs ?? 0,
       skills: [],
       reason: "manual-changes",
       next: "operator-review",
@@ -873,7 +874,7 @@ export async function execute(
       skills: [],
       attempts: 0,
       failures: [],
-      elapsedMs: 0,
+      elapsedMs: record.replacement?.chargedMs ?? 0,
       next: "supervised-implementation" as const,
     };
     if (error instanceof TrackerUnavailable)
@@ -1066,7 +1067,7 @@ export async function execute(
     findingDigest: returnedFinding
       ? fingerprint(returnedFinding)
       : previous?.findingDigest,
-    elapsedMs: previous?.elapsedMs ?? 0,
+    elapsedMs: previous?.elapsedMs ?? record.replacement?.chargedMs ?? 0,
     delegation: previous?.delegation,
     skills: diagnose ? ["diagnosing-bugs"] : [...primarySkills],
   };

@@ -165,6 +165,46 @@ confirmed assignment carries over. Check status after interruption and
 use the new UUID for a clean worktree and fresh reviews. Never use this
 operation to resume a committed, reviewed or published candidate.
 
+### Correct an omitted file before the first attempt (#95)
+
+Use this route only after the recovery code is integrated into `develop`.
+Keep the old runner, worktree and `policy.json` intact. Check `./loop status`
+for a stopped scope wait with no functional attempt. Inspect the old
+checkout, including ignored files. Pending work, missing creation receipts,
+a stale backup or conflicting ownership block this route.
+
+Fetch `origin/develop` in the primary clone. Review an independent, clean
+copy of the runner at that exact revision. The base may be unchanged when
+it already contains this recovery code. For each authorized replacement,
+create a new private `files-OLD_UUID.json` alongside `policy.json` (0600,
+single link). Supply only a nonempty JSON array of additional literal
+paths, for example `["bootstrap.sh"]`. The combined limit is 64 distinct
+files. No other policy fields can be supplied.
+
+From the reviewed runner, inspect the proposed fingerprint separately.
+
+```sh
+./loop fingerprint /reviewed/copy/tools/loop --add-files OLD_UUID
+```
+
+Obtain approval for the old UUID and runner, the current develop SHA,
+the exact additions and this fingerprint. Never derive the approved
+argument from the executing checkout at restart time.
+
+```sh
+./loop restart OLD_UUID /absolute/path/to/clone --approve-files /previous/trusted/tools/loop DEVELOP_SHA APPROVED_FINGERPRINT
+./loop status
+./loop claim NEW_UUID /absolute/path/to/clone
+```
+
+The replacement starts at `claimed` with the verified assignment and
+previously charged time. It keeps the old records and recovery snapshots
+in the existing restart transaction. Inspect status after interruption.
+If the new UUID is already present, continue with its indicated step.
+Never repeat the assignment. Keep the additional files with the original
+policy until archive moves them together. Reviews, publication and
+integration still require their own checks and approvals.
+
 ## Claim and prepare a worktree
 
 Use a trusted standalone clone and trusted Git configuration, hooks and

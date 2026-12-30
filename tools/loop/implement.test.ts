@@ -6,6 +6,8 @@ import {
   unlinkSync,
   existsSync,
   mkdirSync,
+  cpSync,
+  copyFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { pilot } from "./fixture";
@@ -467,6 +469,200 @@ test("missing checks require a reason and keep the exact candidate waiting for v
     candidate: q.git(q.tree, "rev-parse", "HEAD"),
     evidence: { gaps: ["missing-tool"], acceptance: ["unverified"] },
   });
+}, 20000);
+
+function stoppedForFiles() {
+  const p = prepared();
+  p.reply({ kind: "wait", reason: "scope" });
+  const wait = p.invoke();
+  expect(wait.code).toBe(1);
+  const { elapsedMs } = z
+    .object({ elapsedMs: z.number().positive() })
+    .parse(JSON.parse(wait.out));
+  expect(p.run("stop", p.id).code).toBe(0);
+  const grant = join(p.state, `files-${p.id}.json`);
+  writeFileSync(grant, '["extra.ts"]', { mode: 0o600 });
+  const runner = join(p.remote, "tools/loop");
+  cpSync(import.meta.dir, runner, {
+    recursive: true,
+    filter: (path) => !path.endsWith("/node_modules"),
+  });
+  copyFileSync(
+    join(import.meta.dir, "../../AGENTS.md"),
+    join(p.remote, "AGENTS.md"),
+  );
+  cpSync(
+    join(import.meta.dir, "../../.agents/skills"),
+    join(p.remote, ".agents/skills"),
+    { recursive: true },
+  );
+  p.git(p.remote, "add", "tools/loop", "AGENTS.md", ".agents/skills");
+  p.git(
+    p.remote,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@ci.example",
+    "commit",
+    "-m",
+    "integrate runner",
+  );
+  const base = p.git(p.remote, "rev-parse", "HEAD");
+  writeFileSync(
+    join(p.home, "branch"),
+    JSON.stringify({ name: "develop", commit: { sha: base } }),
+  );
+  p.git(p.target, "fetch", p.remote, "develop:refs/remotes/origin/develop");
+  const fingerprint = () =>
+    p.run("fingerprint", import.meta.dir, "--add-files", p.id);
+  const restart = (approval: string) =>
+    p.run(
+      "restart",
+      p.id,
+      p.target,
+      "--approve-files",
+      import.meta.dir,
+      base,
+      approval,
+    );
+  return { ...p, base, elapsedMs, fingerprint, restart, grant };
+}
+
+test("a reviewed file grant replaces only a clean stopped mission and preserves its charge", () => {
+  const p = stoppedForFiles();
+  const original = readFileSync(join(p.state, "policy.json"), "utf8");
+  const preview = p.fingerprint();
+  expect(preview.code).toBe(0);
+  const approval = z.string().length(64).parse(JSON.parse(preview.out));
+  const result = p.restart(approval);
+  expect(result.code).toBe(0);
+  const { id } = z
+    .object({
+      id: z.uuid(),
+      policy: z.literal(approval),
+      revision: z.literal(p.base),
+      reason: z.literal("claimed"),
+    })
+    .parse(JSON.parse(result.out));
+  expect(id).not.toBe(p.id);
+  expect(JSON.parse(p.run("report").out)).toMatchObject({
+    observed: { chargedMs: p.elapsedMs, attempts: 0 },
+  });
+  expect(readFileSync(join(p.state, "policy.json"), "utf8")).toBe(original);
+  expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.sha);
+  expect(p.run("claim", id, p.target).code).toBe(0);
+  expect(p.posts()).toBe(1);
+  const home = join(p.home, ".codex/worktrees", "mission-" + id, "worker");
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(home, "reply"),
+    JSON.stringify({ kind: "wait", reason: "scope" }),
+  );
+  expect(p.run("implement", id, p.target, "--supervised").code).toBe(1);
+  const request = readFileSync(join(home, "request"), "utf8")
+    .trim()
+    .split("\n")
+    .at(-1);
+  expect(JSON.parse(request ?? "")).toMatchObject({
+    files: ["check.sh", "value.ts", "extra.ts"],
+    limits: { attempts: 4, remainingMs: 60000 - p.elapsedMs },
+  });
+}, 20000);
+
+test("a file grant cannot widen privileges, reuse approval after drift, or lose local work", () => {
+  const p = stoppedForFiles();
+  const approval = z.string().length(64).parse(JSON.parse(p.fingerprint().out));
+  for (const invalid of [
+    [],
+    [".Git/config"],
+    ["*.ts"],
+    ["../other"],
+    ["VALUE.ts"],
+    { permissions: ["publish"], files: ["extra.ts"] },
+  ]) {
+    writeFileSync(p.grant, JSON.stringify(invalid));
+    expect(p.fingerprint().code).toBe(1);
+  }
+  writeFileSync(p.grant, '["other.ts"]');
+  expect(p.restart(approval).code).toBe(1);
+  writeFileSync(p.grant, '["extra.ts"]');
+  expect(p.restart("f".repeat(64)).code).toBe(1);
+  const original = readFileSync(p.ticket, "utf8");
+  writeFileSync(p.ticket, original.replace('"operator"', '"other"'));
+  expect(p.restart(approval).code).toBe(1);
+  writeFileSync(p.ticket, original);
+  const file = join(p.tree, "base");
+  p.git(p.tree, "update-index", "--assume-unchanged", "base");
+  writeFileSync(file, "pending");
+  expect(p.restart(approval).code).toBe(1);
+  expect(readFileSync(file, "utf8")).toBe("pending");
+  expect(p.status()).toMatchObject({
+    id: p.id,
+    reason: "stopped",
+    priorStep: "scope",
+  });
+  expect(p.posts()).toBe(1);
+}, 20000);
+
+test("a file grant requires the integrated runner and current local ownership", () => {
+  const p = stoppedForFiles();
+  const approval = z.string().parse(JSON.parse(p.fingerprint().out));
+  const branch = join(p.home, "branch");
+  const fresh = readFileSync(branch, "utf8");
+  writeFileSync(
+    branch,
+    JSON.stringify({ name: "develop", commit: { sha: p.sha } }),
+  );
+  p.git(p.target, "update-ref", "refs/remotes/origin/develop", p.sha);
+  expect(
+    p.run(
+      "restart",
+      p.id,
+      p.target,
+      "--approve-files",
+      import.meta.dir,
+      p.sha,
+      approval,
+    ).code,
+  ).toBe(1);
+  writeFileSync(branch, fresh);
+  expect(p.restart(approval).code).toBe(1);
+  p.git(p.target, "update-ref", "refs/remotes/origin/develop", p.base);
+  const owner = join(p.state, `mission-${p.id}-melian.owner`);
+  unlinkSync(owner);
+  expect(p.restart(approval).code).toBe(1);
+  expect(p.status()).toMatchObject({ id: p.id, reason: "stopped" });
+  expect(p.posts()).toBe(1);
+}, 20000);
+
+test("a file grant survives interruption after checkout creation without repeating the assignment", () => {
+  const p = stoppedForFiles();
+  const approval = z.string().parse(JSON.parse(p.fingerprint().out));
+  const { id } = z
+    .object({ id: z.uuid() })
+    .parse(JSON.parse(p.restart(approval).out));
+  expect(p.restart(approval).code).toBe(1);
+  p.signal("interrupt-tree");
+  expect(p.run("claim", id, p.target).code).not.toBe(0);
+  expect(p.status()).toMatchObject({ id, reason: "creating" });
+  expect(p.run("claim", id, p.target).code).toBe(0);
+  expect(p.posts()).toBe(1);
+  expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.sha);
+  writeFileSync(p.grant, '["other.ts"]');
+  expect(p.run("implement", id, p.target, "--supervised").code).toBe(1);
+  expect(p.status()).toMatchObject({ incident: "tampering" });
+}, 20000);
+
+test("a file grant refuses a stale same-mission backup without rotating it", () => {
+  const p = stoppedForFiles();
+  const approval = z.string().parse(JSON.parse(p.fingerprint().out));
+  const path = join(p.state, "recovery.sqlite");
+  const stale = readFileSync(path);
+  expect(p.restart("0".repeat(64)).code).toBe(1);
+  writeFileSync(path, stale);
+  expect(p.restart(approval).code).toBe(1);
+  expect(readFileSync(path).equals(stale)).toBe(true);
+  expect(p.status()).toMatchObject({ id: p.id, reason: "stopped" });
 }, 20000);
 
 test("a stopped precommit scope wait can start fresh without a second assignment or lost edits", () => {

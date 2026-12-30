@@ -114,7 +114,7 @@ export function report(
       auditSpanSeconds: span,
       missionBytes,
       attempts: current?.attempts ?? 0,
-      chargedMs: current?.elapsedMs ?? 0,
+      chargedMs: current?.elapsedMs ?? progress.replacement?.chargedMs ?? 0,
     },
     unavailable: ["cpu", "peakMemory", "tokens", "cost"],
     estimates: [],
