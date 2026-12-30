@@ -38,6 +38,14 @@ export function candidate(
     withCompiler,
   );
   expect(p.claim().code).toBe(0);
+  return commitCandidate(p, edit, gap);
+}
+
+export function commitCandidate(
+  p: ReturnType<typeof pilot>,
+  edit: string,
+  gap = false,
+) {
   function codex(body: string) {
     writeFileSync(
       join(p.home, "codex"),

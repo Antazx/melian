@@ -149,7 +149,7 @@ export function retirementReport(
   }
 }
 
-function verifyFiles(path: string, revision: string) {
+export function verifyFiles(path: string, revision: string): void {
   verifyContents(path, revision);
   verifyInventory(
     path,

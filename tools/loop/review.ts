@@ -424,6 +424,10 @@ export function verifyContents(path: string, candidate: string): void {
   const entries = git(path, "ls-tree", "-rz", candidate)
     .split("\0")
     .filter(Boolean);
+  verifyBlobs(path, entries);
+}
+
+export function verifyBlobs(path: string, entries: string[]): void {
   for (const entry of entries) {
     const match = /^(100644|100755) blob ([a-f0-9]{40})\t(.+)$/s.exec(entry);
     if (!match?.[3]) throw Error();
