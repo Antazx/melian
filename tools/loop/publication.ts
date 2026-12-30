@@ -174,6 +174,10 @@ function pulls(branch: string) {
     .flat();
 }
 
+export function verifyUnpublished(target: string, branch: string): void {
+  if (remote(target, branch) || pulls(branch).length) throw Error();
+}
+
 function digest(body: string) {
   return new Bun.CryptoHasher("sha256").update(body).digest("hex");
 }
@@ -289,7 +293,7 @@ export function publish(ctx: Context): Checkpoint {
         body: state.body,
         expected: state.ci.expected,
       };
-    } else if (remote(target, branch) || pulls(branch).length) throw Error();
+    } else verifyUnpublished(target, branch);
     verify();
     state = intent;
     save(state);

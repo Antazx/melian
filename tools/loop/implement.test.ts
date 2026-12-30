@@ -10,7 +10,7 @@ import {
   copyFileSync,
   renameSync,
 } from "node:fs";
-import { check, commitCandidate, passing } from "./candidate";
+import { candidate, check, commitCandidate, passing } from "./candidate";
 import { join } from "node:path";
 import { pilot } from "./fixture";
 import { z } from "zod";
@@ -511,6 +511,24 @@ echo '{"kind":"wait","reason":"scope"}'
   expect(p.run("stop", p.id).code).toBe(0);
   const grant = join(p.state, `files-${p.id}.json`);
   writeFileSync(grant, '["extra.ts"]', { mode: 0o600 });
+  const base = integrateRunner(p, partial);
+  const fingerprint = () =>
+    p.run("fingerprint", import.meta.dir, "--add-files", p.id);
+  const restart = (approval: string) =>
+    p.run(
+      "restart",
+      p.id,
+      p.target,
+      "--approve-files",
+      import.meta.dir,
+      base,
+      approval,
+    );
+  const status = (): unknown => JSON.parse(p.run("status").out);
+  return { ...p, base, elapsedMs, fingerprint, restart, grant, status };
+}
+
+function integrateRunner(p: ReturnType<typeof pilot>, partial = false) {
   const runner = join(p.remote, "tools/loop");
   cpSync(import.meta.dir, runner, {
     recursive: true,
@@ -527,6 +545,10 @@ echo '{"kind":"wait","reason":"scope"}'
   );
   if (partial) unlinkSync(join(runner, "authority.ts"));
   p.git(p.remote, "add", "tools/loop", "AGENTS.md", ".agents/skills");
+  return advanceDevelop(p);
+}
+
+function advanceDevelop(p: ReturnType<typeof pilot>) {
   p.git(
     p.remote,
     "-c",
@@ -543,21 +565,165 @@ echo '{"kind":"wait","reason":"scope"}'
     JSON.stringify({ name: "develop", commit: { sha: base } }),
   );
   p.git(p.target, "fetch", p.remote, "develop:refs/remotes/origin/develop");
-  const fingerprint = () =>
-    p.run("fingerprint", import.meta.dir, "--add-files", p.id);
-  const restart = (approval: string) =>
+  return base;
+}
+
+function stoppedCandidate(p: ReturnType<typeof commitCandidate>) {
+  const { elapsedMs } = z
+    .object({
+      review: z.object({ result: z.literal("protected") }),
+      elapsedMs: z.number().positive(),
+    })
+    .parse(JSON.parse(p.review().out));
+  expect(p.run("stop", p.id).code).toBe(0);
+  const preview = p.run(
+    "fingerprint",
+    import.meta.dir,
+    "--replace-candidate",
+    p.id,
+  );
+  expect(preview.code).toBe(0);
+  const policy = z.string().length(64).parse(JSON.parse(preview.out));
+  const restart = (revision: string, head = p.head, digest = policy) =>
     p.run(
       "restart",
       p.id,
       p.target,
-      "--approve-files",
+      "--approve-candidate",
       import.meta.dir,
-      base,
-      approval,
+      revision,
+      digest,
+      head,
     );
-  const status = (): unknown => JSON.parse(p.run("status").out);
-  return { ...p, base, elapsedMs, fingerprint, restart, grant, status };
+  return { restart, elapsedMs, policy };
 }
+
+test("candidate restart preserves charges and requires fresh work and review after develop advances", () => {
+  const p = candidate({ risk: "permissions" });
+  const { restart, elapsedMs, policy } = stoppedCandidate(p);
+  expect(restart(p.sha).code).toBe(1);
+  const base = integrateRunner(p);
+  expect(
+    p.run("restart", p.id, p.target, "--approve-restart", import.meta.dir, base)
+      .code,
+  ).toBe(1);
+  expect(restart(base, p.sha).code).toBe(1);
+  expect(restart(base, p.head, "0".repeat(64)).code).toBe(1);
+  const pending = join(p.tree, "pending");
+  writeFileSync(pending, "keep");
+  expect(restart(base).code).toBe(1);
+  expect(readFileSync(pending, "utf8")).toBe("keep");
+  renameSync(pending, join(p.home, "preserved"));
+  const result = restart(base);
+  expect(result.code).toBe(0);
+  const { id } = z
+    .object({
+      id: z.uuid(),
+      revision: z.literal(base),
+      policy: z.literal(policy),
+    })
+    .parse(JSON.parse(result.out));
+  expect(id).not.toBe(p.id);
+  expect(restart(base).code).toBe(1);
+  expect(p.git(p.tree, "rev-parse", "HEAD")).toBe(p.head);
+  expect(JSON.parse(p.run("report").out)).toMatchObject({
+    observed: { attempts: 1, chargedMs: elapsedMs },
+  });
+  expect(p.run("claim", id, p.target).code).toBe(0);
+  expect(p.posts()).toBe(1);
+  const tree = join(p.home, ".codex/worktrees", "mission-" + id, "melian");
+  expect(p.git(tree, "rev-parse", "HEAD")).toBe(base);
+  expect(
+    p.run(
+      "review",
+      id,
+      p.target,
+      "--supervised",
+      "--approve-controls",
+      p.sha,
+      p.head,
+    ).code,
+  ).toBe(1);
+  const fresh = commitCandidate(
+    { ...p, id, tree, sha: base },
+    "echo good > value.ts",
+  );
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    attempts: 2,
+    next: "independent-review",
+  });
+  expect(JSON.parse(fresh.review().out)).toMatchObject({
+    review: { result: "protected" },
+  });
+}, 30000);
+
+test("candidate restart retains an earlier file grant without repeating the assignment", () => {
+  const p = stoppedForFiles();
+  const grant = z.string().parse(JSON.parse(p.fingerprint().out));
+  const identity = z.object({ id: z.uuid() });
+  const { id } = identity.parse(JSON.parse(p.restart(grant).out));
+  expect(p.run("claim", id, p.target).code).toBe(0);
+  const tree = join(p.home, ".codex/worktrees", "mission-" + id, "melian");
+  const old = commitCandidate(
+    { ...p, id, tree, sha: p.base },
+    "echo good > value.ts; echo check > check.sh",
+  );
+  const { restart } = stoppedCandidate(old);
+  writeFileSync(join(p.remote, "change"), "independent fix");
+  p.git(p.remote, "add", "change");
+  const base = advanceDevelop(p);
+  const result = restart(base);
+  expect(result.code).toBe(0);
+  const next = identity.parse(JSON.parse(result.out));
+  expect(p.run("claim", next.id, p.target).code).toBe(0);
+  const fresh = join(
+    p.home,
+    ".codex/worktrees",
+    "mission-" + next.id,
+    "melian",
+  );
+  commitCandidate(
+    { ...p, id: next.id, tree: fresh, sha: base },
+    "echo good > value.ts; echo allowed > extra.ts",
+  );
+  expect(p.git(fresh, "show", "HEAD:extra.ts")).toBe("allowed");
+  expect(p.posts()).toBe(1);
+}, 30000);
+
+test("candidate restart refuses a branch already on the remote", () => {
+  const p = candidate({ risk: "permissions" });
+  const { restart } = stoppedCandidate(p);
+  const base = integrateRunner(p);
+  p.git(p.remote, "branch", "codex/mission-" + p.id);
+  expect(restart(base).code).toBe(1);
+  expect(JSON.parse(p.run("status").out)).toMatchObject({
+    id: p.id,
+    reason: "stopped",
+  });
+}, 20000);
+
+test("candidate restart cannot renew an exhausted attempt budget", () => {
+  const p = pilot(
+    {
+      files: ["value.ts"],
+      seconds: 60,
+      attempts: 1,
+      decisions: [],
+      review: { risk: "permissions", checks: [check] },
+    },
+    undefined,
+    "Bootstrap",
+    passing,
+  );
+  expect(p.claim().code).toBe(0);
+  const { restart } = stoppedCandidate(
+    commitCandidate(p, "echo good > value.ts"),
+  );
+  expect(restart(integrateRunner(p)).code).toBe(1);
+  expect(JSON.parse(p.run("report").out)).toMatchObject({
+    observed: { attempts: 1 },
+  });
+}, 20000);
 
 test("a reviewed file grant replaces only a clean stopped mission and preserves its charge", () => {
   const p = stoppedForFiles();

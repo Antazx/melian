@@ -6,7 +6,7 @@ import {
 } from "./retirement";
 import { api, githubFields, TrackerUnavailable } from "./github";
 import { report } from "./report";
-import { publish } from "./publication";
+import { publish, verifyUnpublished } from "./publication";
 import {
   integrate,
   reconcileIntegration,
@@ -24,6 +24,7 @@ import {
 } from "./worktree";
 import {
   implementationPolicy,
+  type Checkpoint,
   instructions,
   execute,
   executionHistory,
@@ -112,9 +113,13 @@ const mission = z.strictObject({
   policy: digest,
   replacement: z
     .strictObject({
-      grants: z.array(z.uuid()).min(1).max(64),
+      grants: z.array(z.uuid()).max(64),
       chargedMs: z.int().nonnegative(),
+      chargedAttempts: z.int().positive().max(10).optional(),
     })
+    .refine(
+      (value) => value.grants.length > 0 || value.chargedAttempts !== undefined,
+    )
     .optional(),
   target: digest,
   state: z.literal("waiting"),
@@ -1414,15 +1419,42 @@ function extendFiles(record: Mission, chargedMs: number) {
   };
 }
 
-function verifyCleanOwnership(target: string, record: Mission) {
-  const { path, branch } = destination(record.id);
-  verifyTree(target, path, "refs/heads/" + branch, record.revision);
-  verifyOwnership(target, path);
-  verifyBranchOwner(target, record.id);
-  verifyFiles(path, record.revision);
+function replaceCandidate(record: Mission, current: Checkpoint) {
+  if (
+    current.reason !== "review-blocked" ||
+    current.next !== "operator-review" ||
+    current.review?.result !== "protected" ||
+    current.feedback?.length ||
+    current.attempts < 1 ||
+    !current.tree ||
+    current.candidate === record.revision
+  )
+    throw Error();
+  return {
+    grants: record.replacement?.grants ?? [],
+    chargedMs: current.elapsedMs,
+    chargedAttempts: current.attempts,
+  };
 }
 
-function verifyReplacement(target: string, record: Mission, base: string) {
+function verifyCleanOwnership(
+  target: string,
+  record: Mission,
+  head = record.revision,
+) {
+  const { path, branch } = destination(record.id);
+  verifyTree(target, path, "refs/heads/" + branch, head);
+  verifyOwnership(target, path);
+  verifyBranchOwner(target, record.id);
+  verifyFiles(path, head);
+}
+
+function verifyReplacement(
+  target: string,
+  record: Mission,
+  base: string,
+  candidate?: string,
+) {
   if (
     git(target, "rev-parse", "--verify", "refs/remotes/origin/develop") !==
       base ||
@@ -1449,7 +1481,7 @@ function verifyReplacement(target: string, record: Mission, base: string) {
   )
     throw Error();
   verifyBlobs(realpathSync(join(import.meta.dir, "../..")), entries);
-  verifyCleanOwnership(target, record);
+  verifyCleanOwnership(target, record, candidate);
 }
 
 // Reuse the confirmed assignment only. Never transfer an edit, verdict or publication.
@@ -1463,7 +1495,7 @@ function restart(id: string, target: string, args: string[]) {
   // Never rotate a good snapshot with damaged live state on a denial.
   const current = progress(db);
   const history = audit(db);
-  if (args[0] === "--approve-files") {
+  if (args[0] === "--approve-files" || args[0] === "--approve-candidate") {
     using copy = Database.deserialize(prior.data, true);
     if (
       hash(load(copy)) !== hash({ record, phase }) ||
@@ -1477,10 +1509,17 @@ function restart(id: string, target: string, args: string[]) {
   try {
     const previousPath = z.string().min(1);
     const revision = z.string().regex(/^[a-f0-9]{40}$/);
-    const [, runner, base, approval] = z
+    const [, runner, base, approval, candidate] = z
       .union([
         z.tuple([z.literal("--approve-restart"), previousPath, revision]),
         z.tuple([z.literal("--approve-files"), previousPath, revision, digest]),
+        z.tuple([
+          z.literal("--approve-candidate"),
+          previousPath,
+          revision,
+          digest,
+          revision,
+        ]),
       ])
       .parse(args);
     guard(true);
@@ -1491,14 +1530,10 @@ function restart(id: string, target: string, args: string[]) {
       record.id !== id ||
       phase !== "prepared" ||
       held(db) !== "stopped" ||
-      current?.reason !== "scope" ||
-      current.candidate !== record.revision ||
-      current.attempts !== 0 ||
-      current.tree ||
-      current.review ||
+      !current ||
       current.publication ||
       current.integration ||
-      (!approval && base === record.revision)
+      (args[0] !== "--approve-files" && base === record.revision)
     )
       throw Error();
     const previous = realpathSync(runner);
@@ -1514,24 +1549,49 @@ function restart(id: string, target: string, args: string[]) {
       verifyTarget(target),
       old.path,
       "refs/heads/" + old.branch,
-      record.revision,
+      candidate ?? record.revision,
     );
-    const replacement = approval
-      ? extendFiles(record, current.elapsedMs)
-      : record.replacement && {
-          ...record.replacement,
-          chargedMs: current.elapsedMs,
-        };
-    if (
-      approval &&
-      (current.edits ||
-        current.startedAt !== undefined ||
-        current.evidence ||
-        current.reviewTrace ||
-        current.feedback ||
-        current.failures.length)
-    )
-      throw Error();
+    let replacement: Mission["replacement"];
+    if (candidate) {
+      replacement = replaceCandidate(record, current);
+      if (
+        candidate !== current.candidate ||
+        git(old.path, "rev-parse", "HEAD^{tree}") !== current.tree ||
+        git(target, "merge-base", record.revision, candidate) !==
+          record.revision ||
+        git(target, "merge-base", base, candidate) !== record.revision ||
+        executionHistory(db).some(
+          (step) => step.publication || step.integration,
+        )
+      )
+        throw Error();
+      verifyUnpublished(target, old.branch);
+    } else {
+      if (
+        current.reason !== "scope" ||
+        current.candidate !== record.revision ||
+        current.attempts !== 0 ||
+        current.tree ||
+        current.review
+      )
+        throw Error();
+      replacement = approval
+        ? extendFiles(record, current.elapsedMs)
+        : record.replacement && {
+            ...record.replacement,
+            chargedMs: current.elapsedMs,
+          };
+      if (
+        approval &&
+        (current.edits ||
+          current.startedAt !== undefined ||
+          current.evidence ||
+          current.reviewTrace ||
+          current.feedback ||
+          current.failures.length)
+      )
+        throw Error();
+    }
     const fresh = snapshot(target, record.account, {
       id: crypto.randomUUID(),
       replacement,
@@ -1542,6 +1602,7 @@ function restart(id: string, target: string, args: string[]) {
       (approval &&
         (approved.policy !== approval ||
           !approved.implementation ||
+          current.attempts >= approved.implementation.attempts ||
           current.elapsedMs >= approved.implementation.seconds * 1000)) ||
       (approved.permissions && !approved.permissions.includes("claim")) ||
       hash({
@@ -1555,7 +1616,7 @@ function restart(id: string, target: string, args: string[]) {
       throw Error();
     if (approval) {
       verifyIdentity(record.account);
-      verifyReplacement(target, record, base);
+      verifyReplacement(target, record, base, candidate);
     }
     // Both grants must still match after the network and filesystem checks.
     verifyGrants(record, previous);
@@ -1663,14 +1724,18 @@ async function main() {
     }
     guard(true);
     if (
-      target !== "--add-files" ||
+      (target !== "--add-files" && target !== "--replace-candidate") ||
       rest.length !== 1 ||
       rest[0] !== record.id ||
       held(db) !== "stopped"
     )
       throw Error();
+    const current = progress(db);
+    if (!current) throw Error();
     return grants(
-      extendFiles(record, progress(db)?.elapsedMs ?? 0),
+      target === "--replace-candidate"
+        ? replaceCandidate(record, current)
+        : extendFiles(record, current.elapsedMs),
       realpathSync(issueArgument),
     ).policy;
   }

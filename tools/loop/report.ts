@@ -4,6 +4,7 @@ import type { Publication } from "./publication";
 import type { Database } from "bun:sqlite";
 import {
   type Checkpoint,
+  chargedAttempts,
   chargedTime,
   executionHistory,
   integrationOutcome,
@@ -114,7 +115,7 @@ export function report(
     observed: {
       auditSpanSeconds: span,
       missionBytes,
-      attempts: current?.attempts ?? 0,
+      attempts: chargedAttempts(current, progress),
       chargedMs: chargedTime(current, progress),
     },
     unavailable: ["cpu", "peakMemory", "tokens", "cost"],
