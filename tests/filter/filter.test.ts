@@ -504,7 +504,7 @@ test("filter-laya-timeout", async () => {
     directory,
     `test "$6" = 150
 : > "$0.started"
-sleep 0.3
+while [ ! -f "$0.release" ]; do sleep 0.05; done
 printf '%s' '${JSON.stringify({ predictions: negative, metrics })}'
 : > "$0.finished"`,
   );
@@ -512,12 +512,23 @@ printf '%s' '${JSON.stringify({ predictions: negative, metrics })}'
     const predict = layaCpu(python, directory, (sample) =>
       measured.push(sample),
     );
-    const result = await filterMessage(sms, predict, ports, { timeoutMs: 150 });
+    let late: ReturnType<typeof predict> | undefined;
+    const result = await filterMessage(
+      sms,
+      (text, signal, timeoutMs) => {
+        late = predict(text, signal, timeoutMs);
+        return late;
+      },
+      ports,
+      { timeoutMs: 150 },
+    );
+    writeFileSync(`${python}.release`, "");
+    expect(await late).toBeUndefined();
     expect(result).toMatchObject({
       decision: "pending",
       estado: "sin evaluar",
+      predictions: null,
     });
-    await Bun.sleep(400);
     expect(existsSync(`${python}.started`)).toBe(true);
     expect(existsSync(`${python}.finished`)).toBe(true);
     expect({ alerts, attempts, measured }).toEqual({
