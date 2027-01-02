@@ -207,6 +207,47 @@ Never repeat the assignment. Keep the additional files with the original
 policy until archive moves them together. Reviews, publication and
 integration still require their own checks and approvals.
 
+## Replace an unpublished candidate after develop advances (#99)
+
+Use this only for `review-blocked` with a `protected` result awaiting
+`operator-review`. Record the current UUID, base, candidate, tree, charges
+and review before stopping. Keep the prior runner, policy, file grants,
+checkout and failed evidence. Inspect ignored files too. Stop the mission
+with its trusted runner and verify `priorStep` with `./loop status`.
+
+Fetch `origin/develop` in the primary clone. Review a separate clean runner
+from that exact new tip. Compare `AGENTS.md` and the skills included in
+the policy fingerprint with the previous runner. Stop if they changed.
+This procedure retains the approved instructions. A mismatch during
+verification can trigger the tampering stop.
+From the new runner's `tools/loop` directory, preview the policy
+with the unchanged grants and the time and attempts already spent.
+
+```sh
+./loop fingerprint "$PWD" --replace-candidate OLD_UUID
+```
+
+Obtain approval for the old UUID and runner, exact new develop SHA,
+fingerprint and old candidate SHA. Run from the reviewed integrated runner.
+
+```sh
+./loop restart OLD_UUID /absolute/path/to/clone --approve-candidate /previous/trusted/tools/loop NEW_DEVELOP_SHA APPROVED_FINGERPRINT OLD_CANDIDATE_SHA
+./loop status
+./loop claim NEW_UUID /absolute/path/to/clone
+```
+
+The old base must be the common ancestor where the two histories split.
+Pending files, missing ownership or current backup, exhausted budgets,
+changed scope, a publication checkpoint, a remote mission branch, a PR
+for it or an advertised ref pointing at the candidate block replacement.
+Git cannot prove that a removed ref never existed. Stop for inspection
+if there is other evidence of publication. Inspect status after interruption.
+A successful
+restart preserves the old tables and snapshots and reuses the assignment.
+Claim prepares a clean checkout at the new base. Use the prior diff only
+as a reference for a fresh supervised implementation. Revalidate, confirm
+the new tree and repeat reviews and approvals for the new pair of commits.
+
 ## Claim and prepare a worktree
 
 Use a trusted standalone clone and trusted Git configuration, hooks and

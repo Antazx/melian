@@ -73,7 +73,9 @@ type Scope = {
   specification: string;
 };
 type Assignment = {
-  replacement?: { chargedMs: number } | undefined;
+  replacement?:
+    | { chargedMs: number; chargedAttempts?: number | undefined }
+    | undefined;
   id: string;
   account: string;
   repository: string;
@@ -422,6 +424,13 @@ const checkpoint = z
     }).success;
   });
 export type Checkpoint = z.infer<typeof checkpoint>;
+export function chargedAttempts(
+  current: Checkpoint | undefined,
+  record: Pick<Assignment, "replacement">,
+): number {
+  return current?.attempts ?? record.replacement?.chargedAttempts ?? 0;
+}
+
 export function chargedTime(
   current: Checkpoint | undefined,
   record: Pick<Assignment, "replacement">,
@@ -727,7 +736,7 @@ export function reconcileExecution(
     if (error instanceof GitUnavailable || error instanceof Denied) throw error;
     save(db, {
       candidate,
-      attempts: current?.attempts ?? 0,
+      attempts: chargedAttempts(current, record),
       failures: current?.failures ?? [],
       elapsedMs: chargedTime(current, record),
       skills: [],
@@ -878,7 +887,7 @@ export async function execute(
     const current = previous ?? {
       candidate: record.revision,
       skills: [],
-      attempts: 0,
+      attempts: chargedAttempts(previous, record),
       failures: [],
       elapsedMs: chargedTime(previous, record),
       next: "supervised-implementation" as const,
@@ -1064,7 +1073,7 @@ export async function execute(
     reason: "running",
     next: "operator-review",
     candidate,
-    attempts: previous?.attempts ?? 0,
+    attempts: chargedAttempts(previous, record),
     failures:
       previous?.reason === "implemented" ||
       previous?.reason === "review-blocked"

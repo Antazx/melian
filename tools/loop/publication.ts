@@ -174,6 +174,23 @@ function pulls(branch: string) {
     .flat();
 }
 
+export function verifyUnpublished(
+  target: string,
+  branch: string,
+  candidate: string,
+  base: string,
+): void {
+  const refs = git(target, ...credentials, "ls-remote", "origin").split("\n");
+  if (!refs.includes(base + "\trefs/heads/" + project.base)) throw Error();
+  for (const line of refs) {
+    const [oid, name] = z
+      .tuple([sha, z.string().min(1)])
+      .parse(line.split("\t"));
+    if (oid === candidate || name === "refs/heads/" + branch) throw Error();
+  }
+  if (pulls(branch).length) throw Error();
+}
+
 function digest(body: string) {
   return new Bun.CryptoHasher("sha256").update(body).digest("hex");
 }
